@@ -29,6 +29,8 @@ const maxBinarySize int64 = 64 << 20
 const statePath = "updates/cfpanel/state.json"
 const checkPath = "updates/cfpanel/check.json"
 
+var ErrChannelChanged = errors.New("CFPanel update channel changed; check the selected version again")
+
 type State struct {
 	ID         string     `json:"id"`
 	Phase      string     `json:"phase"`
@@ -43,6 +45,7 @@ type Info struct {
 	Current     string    `json:"current"`
 	Latest      string    `json:"latest,omitempty"`
 	Target      string    `json:"target"`
+	Channel     string    `json:"channel"`
 	Available   bool      `json:"available"`
 	Installable bool      `json:"installable"`
 	Reason      string    `json:"reason,omitempty"`
@@ -90,22 +93,23 @@ type Plan struct {
 }
 
 type Manager struct {
-	mu         sync.Mutex
-	store      *store.Store
-	current    string
-	target     string
-	executable string
-	client     *http.Client
-	apiBase    string
-	state      State
-	info       Info
-	Channel    string
-	Snapshot   SnapshotFunc
-	CanStart   BusyFunc
-	Shutdown   func()
-	closing    bool
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
+	mu                sync.Mutex
+	store             *store.Store
+	current           string
+	target            string
+	executable        string
+	client            *http.Client
+	apiBase           string
+	state             State
+	info              Info
+	Channel           string
+	channelGeneration uint64
+	Snapshot          SnapshotFunc
+	CanStart          BusyFunc
+	Shutdown          func()
+	closing           bool
+	cancel            context.CancelFunc
+	wg                sync.WaitGroup
 }
 
 func Target() string {
@@ -147,6 +151,36 @@ func Open(s *store.Store, current string) (*Manager, error) {
 }
 
 func Sources() []Source { return append([]Source(nil), sources...) }
+
+func (m *Manager) updateChannelLocked() string {
+	if m.Channel == "" {
+		return "auto"
+	}
+	return m.Channel
+}
+
+func (m *Manager) UpdateChannel() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.updateChannelLocked()
+}
+
+func (m *Manager) SetChannel(channel string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if channel == "" {
+		channel = "auto"
+	}
+	if m.updateChannelLocked() != channel {
+		m.channelGeneration++
+		if m.info.Channel != channel {
+			m.info.Stale, m.info.Installable = true, false
+			m.info.CheckedAt = time.Time{}
+		}
+	}
+	m.Channel = channel
+}
+
 func (m *Manager) State() State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -214,24 +248,37 @@ func (m *Manager) BusyPhase(phase string) bool {
 }
 
 func (m *Manager) Check(ctx context.Context, tag string) (Info, error) {
-	info := Info{Current: m.current, Target: m.target, CheckedAt: time.Now().UTC()}
+	m.mu.Lock()
+	channel, generation := m.updateChannelLocked(), m.channelGeneration
+	m.mu.Unlock()
+	info := Info{Current: m.current, Target: m.target, Channel: channel, CheckedAt: time.Now().UTC()}
 	if !SupportedTarget(m.target) {
 		info.Reason = "CFPanel 自动更新仅提供 Linux amd64/arm64 包"
 		return info, nil
 	}
-	release, err := m.fetchRelease(ctx, tag)
+	release, err := m.fetchReleaseForChannel(ctx, tag, channel)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.channelGeneration != generation {
+		info.Stale, info.Installable = true, false
+		return info, ErrChannelChanged
+	}
 	if err != nil {
-		m.mu.Lock()
-		info = m.info
-		info.Stale, info.Error = true, err.Error()
+		if tag != "" {
+			info.Error, info.Stale = err.Error(), true
+			return info, err
+		}
+		if m.info.Channel == channel {
+			info = m.info
+		}
+		info.Stale, info.Installable, info.Error = true, false, err.Error()
 		if info.Current == "" {
-			info.Current, info.Target, info.CheckedAt = m.current, m.target, time.Now().UTC()
+			info.Current, info.Target, info.Channel, info.CheckedAt = m.current, m.target, channel, time.Now().UTC()
 		}
 		m.info = info
-		if tag == "" {
-			_ = m.store.WriteJSON(checkPath, info)
+		if persistErr := m.store.WriteJSON(checkPath, info); persistErr != nil {
+			return info, errors.Join(err, fmt.Errorf("persist CFPanel release check: %w", persistErr))
 		}
-		m.mu.Unlock()
 		return info, err
 	}
 	info.Latest, info.URL = release.Tag, release.URL
@@ -250,9 +297,7 @@ func (m *Manager) Check(ctx context.Context, tag string) (Info, error) {
 		if err := m.store.WriteJSON(checkPath, info); err != nil {
 			return info, err
 		}
-		m.mu.Lock()
 		m.info = info
-		m.mu.Unlock()
 	}
 	return info, nil
 }
@@ -653,16 +698,20 @@ func (m *Manager) CheckIntervalDue(hours int) bool {
 	}
 	m.mu.Lock()
 	checked := m.info.CheckedAt
+	channelChanged := m.info.Channel != m.updateChannelLocked()
 	m.mu.Unlock()
-	return checked.IsZero() || time.Since(checked) > time.Duration(hours)*time.Hour
+	return channelChanged || checked.IsZero() || time.Since(checked) > time.Duration(hours)*time.Hour
 }
 
 func (m *Manager) CachedInfo() Info {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	info := m.info
-	if info.CheckedAt.IsZero() || time.Since(info.CheckedAt) > 24*time.Hour {
+	if info.Channel != m.updateChannelLocked() || info.CheckedAt.IsZero() || time.Since(info.CheckedAt) > 24*time.Hour {
 		info.Stale = true
+	}
+	if info.Stale {
+		info.Installable = false
 	}
 	return info
 }

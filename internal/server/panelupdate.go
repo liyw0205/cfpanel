@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -25,7 +26,10 @@ func (s *Server) panelUpdateAPI(w http.ResponseWriter, r *http.Request) {
 		info, err := s.App.Updater.Check(r.Context(), r.URL.Query().Get("version"))
 		if err != nil {
 			status := 502
-			if tag := r.URL.Query().Get("version"); tag != "" && !cloudflared.ValidTag(tag) {
+			if errors.Is(err, panelupdate.ErrChannelChanged) {
+				errorResponse(w, err)
+				return
+			} else if tag := r.URL.Query().Get("version"); tag != "" && !cloudflared.ValidTag(tag) {
 				status = 400
 			} else if strings.Contains(err.Error(), "no accessible published") {
 				status = 422

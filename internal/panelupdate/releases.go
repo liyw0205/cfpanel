@@ -60,6 +60,10 @@ func (m *Manager) listReleases(ctx context.Context) ([]Release, error) {
 }
 
 func (m *Manager) fetchRelease(ctx context.Context, tag string) (Release, error) {
+	return m.fetchReleaseForChannel(ctx, tag, m.UpdateChannel())
+}
+
+func (m *Manager) fetchReleaseForChannel(ctx context.Context, tag, channel string) (Release, error) {
 	if tag != "" {
 		if !validVersion(tag) {
 			return Release{}, errors.New("invalid CFPanel release version")
@@ -74,7 +78,6 @@ func (m *Manager) fetchRelease(ctx context.Context, tag string) (Release, error)
 		}
 		return release, nil
 	}
-	channel := m.Channel
 	if channel == "" || channel == "auto" {
 		channel = "stable"
 		if semver.Prerelease(normalizeVersion(m.current)) != "" {

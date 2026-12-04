@@ -19,6 +19,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/auth"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/panelupdate"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 	"github.com/liyw0205/cfpanel/internal/tunnel"
 )
@@ -74,6 +75,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, config.ErrRevision):
 		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, panelupdate.ErrChannelChanged):
+		status, code, message = 409, "update_channel_changed", err.Error()
 	case errors.Is(err, tasks.ErrBusy), errors.Is(err, tasks.ErrIdempotency), errors.Is(err, tasks.ErrCannotCancel):
 		status, code, message = 409, "task_conflict", err.Error()
 	case errors.Is(err, tasks.ErrNotFound):

@@ -102,7 +102,7 @@ func Open(dir, version string) (a *App, err error) {
 		return nil, err
 	}
 	a.Updater.Snapshot = a.Tunnels.PanelUpdateSnapshot
-	a.Updater.Channel = a.Config().Update.Channel
+	a.Updater.SetChannel(a.Config().Update.Channel)
 	a.Updater.CanStart = func() error {
 		if err := a.Tunnels.CheckMigrationRecovery(); err != nil {
 			return err
@@ -173,6 +173,7 @@ func (a *App) Patch(c config.Config, local bool) (config.Config, bool, error) {
 		return config.Config{}, false, err
 	}
 	a.config = c
+	a.Updater.SetChannel(c.Update.Channel)
 	a.mu.Unlock()
 	a.Cloudflared.Invalidate()
 	return a.PublicConfig(), c.Server != a.ListeningServer, nil

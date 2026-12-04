@@ -59,6 +59,7 @@ p { line-height: 24px; margin: 12px 0; overflow-wrap: anywhere; }
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin-bottom: 16px; }
+.settings-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .inline-control { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .inline-control select { flex: 1; }
 .form-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
