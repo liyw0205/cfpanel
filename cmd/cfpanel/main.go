@@ -110,12 +110,19 @@ func run(args []string) error {
 	}
 }
 
-func serve(dir string) error {
+func serve(dir string) (err error) {
 	a, err := app.Open(dir, version)
 	if err != nil {
 		return err
 	}
-	defer a.Close()
+	defer func() {
+		if err != nil && !errors.Is(err, panelupdate.ErrRollbackScheduled) {
+			if recoveryErr := panelupdate.FailedStartup(a.Store, version, err); recoveryErr != nil {
+				err = errors.Join(err, recoveryErr)
+			}
+		}
+		_ = a.Close()
+	}()
 	cfg := a.Config()
 	listener, err := net.Listen("tcp", cfg.Server.Address())
 	if err != nil {

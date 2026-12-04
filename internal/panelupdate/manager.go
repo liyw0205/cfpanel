@@ -90,6 +90,7 @@ type Plan struct {
 	Target     string                        `json:"target"`
 	Critical   map[string]string             `json:"critical"`
 	Running    []tunnel.PanelRuntimeSnapshot `json:"running"`
+	DataBackup *DataBackup                   `json:"dataBackup,omitempty"`
 }
 
 type Manager struct {
@@ -108,6 +109,7 @@ type Manager struct {
 	CanStart          BusyFunc
 	Shutdown          func()
 	closing           bool
+	recovering        bool
 	cancel            context.CancelFunc
 	wg                sync.WaitGroup
 }
@@ -145,6 +147,18 @@ func Open(s *store.Store, current string) (*Manager, error) {
 		m.state.Phase == "restarting" && time.Since(m.state.ChangedAt) > 2*time.Minute {
 		if err := m.finishLocked("interrupted", errors.New("service stopped while CFPanel update was in progress")); err != nil {
 			return nil, err
+		}
+	}
+	if m.state.Phase == "interrupted" && updateIDPattern.MatchString(m.state.ID) {
+		info, err := s.Stat(filepath.Join("updates", "cfpanel", m.state.ID, "plan.json"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				return nil, errors.New("unsafe interrupted CFPanel update plan")
+			}
+			m.recovering = true
 		}
 	}
 	return m, nil
@@ -188,7 +202,7 @@ func (m *Manager) State() State {
 }
 func (m *Manager) Busy() bool {
 	phase := m.State().Phase
-	return phase == "downloading" || phase == "verifying" || phase == "restarting" || phase == "rollback"
+	return m.BusyPhase(phase)
 }
 func (m *Manager) Close() {
 	m.mu.Lock()
@@ -244,7 +258,7 @@ func (m *Manager) finishLocked(phase string, cause error) error {
 }
 
 func (m *Manager) BusyPhase(phase string) bool {
-	return phase == "downloading" || phase == "verifying" || phase == "restarting" || phase == "rollback"
+	return phase == "downloading" || phase == "verifying" || phase == "restarting" || phase == "rollback" || phase == "interrupted" && m.recovering
 }
 
 func (m *Manager) Check(ctx context.Context, tag string) (Info, error) {
@@ -432,7 +446,7 @@ func (m *Manager) prepare(ctx context.Context, id, tag, sourceID string) error {
 	if err := copyFile(m.executable, helper, 0700); err != nil {
 		return err
 	}
-	plan := Plan{Schema: 1, ID: id, DataDir: m.store.Dir, Executable: m.executable, Helper: helper, Staged: staged, OldHash: oldHash, NewHash: newHash, Version: release.Tag, Target: m.target, Critical: critical, Running: running}
+	plan := Plan{Schema: 2, ID: id, DataDir: m.store.Dir, Executable: m.executable, Helper: helper, Staged: staged, OldHash: oldHash, NewHash: newHash, Version: release.Tag, Target: m.target, Critical: critical, Running: running}
 	if err := writePlan(m.store, plan); err != nil {
 		return err
 	}
@@ -472,6 +486,11 @@ func (m *Manager) Finish(id string, tunnels *tunnel.Manager) error {
 	if err := criticalMatches(plan.Critical, m.store); err != nil {
 		return err
 	}
+	if plan.Schema == 2 {
+		if err := verifyData(m.store, plan); err != nil {
+			return err
+		}
+	}
 	if err := tunnels.CompletePanelUpdateRestore(id); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -510,7 +529,16 @@ func dispatchInterruptedRollback(s *store.Store, state State, plan Plan, current
 	if shutdown == nil {
 		return false, errors.New("CFPanel rollback recovery cannot stop the current service")
 	}
-	if err := criticalMatches(plan.Critical, s); err != nil {
+	helper := plan.Executable
+	if plan.Schema == 2 {
+		if err := verifyData(s, plan); err != nil {
+			return false, err
+		}
+		if err := verifyHelperIdentityAt(plan.Helper, plan); err != nil {
+			return false, err
+		}
+		helper = plan.Helper
+	} else if err := criticalMatches(plan.Critical, s); err != nil {
 		return false, err
 	}
 	backupHash, err := hashFile(plan.Executable+".previous-"+plan.ID, maxBinarySize)
@@ -520,7 +548,7 @@ func dispatchInterruptedRollback(s *store.Store, state State, plan Plan, current
 	if start == nil {
 		return false, errors.New("CFPanel rollback helper launcher is unavailable")
 	}
-	if err := start(plan.Executable, s.Dir, plan.ID); err != nil {
+	if err := start(helper, s.Dir, plan.ID); err != nil {
 		return false, fmt.Errorf("start CFPanel rollback recovery helper: %w", err)
 	}
 	shutdown()
@@ -576,6 +604,30 @@ func (m *Manager) ServiceStarted(id string, tunnels *tunnel.Manager) error {
 	if err != nil {
 		return err
 	}
+	if plan.Schema == 2 {
+		stopping, err := waitForReplacementHelper(m.store, plan)
+		if err != nil {
+			return err
+		}
+		if stopping {
+			return nil
+		}
+		m.mu.Lock()
+		err = m.store.ReadJSON(statePath, &state)
+		if err == nil {
+			m.state = state
+		}
+		m.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if state.ID != id {
+			return errors.New("CFPanel update state changed while waiting for its helper")
+		}
+		if state.Phase == "succeeded" {
+			return nil
+		}
+	}
 	currentHash, err := hashFile(m.executable, maxBinarySize)
 	if err != nil {
 		return err
@@ -592,6 +644,13 @@ func (m *Manager) ServiceStarted(id string, tunnels *tunnel.Manager) error {
 		return err
 	}
 	if action == "commit" {
+		client, err := service.Connect(m.store.Dir)
+		if err != nil {
+			return err
+		}
+		if err := verifyNewService(client, plan); err != nil {
+			return err
+		}
 		return m.Finish(id, tunnels)
 	}
 	if err := criticalMatches(plan.Critical, m.store); err != nil {
@@ -612,6 +671,12 @@ func (m *Manager) PendingRuntime() (string, []tunnel.PanelRuntimeSnapshot, bool,
 	state := m.State()
 	if state.Phase != "restarting" && state.Phase != "interrupted" && state.Phase != "rollback" && state.Phase != "rolled_back" {
 		return "", nil, false, nil
+	}
+	if state.Phase == "rolled_back" {
+		pending, err := pendingRollbackRuntime(m.store, state)
+		if err != nil || !pending {
+			return "", nil, false, err
+		}
 	}
 	plan, err := readPlan(m.store.Dir, state.ID)
 	if err != nil {

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gofrs/flock"
+
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/service"
 	"github.com/liyw0205/cfpanel/internal/store"
@@ -25,6 +27,7 @@ import (
 )
 
 var updateIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
+var errHelperActive = errors.New("another helper owns this CFPanel update")
 
 const maxPlanSize = 32 << 20
 const maxRuntimeSnapshots = 256
@@ -118,13 +121,19 @@ func readPlanForTarget(dir, id, target string) (Plan, error) {
 
 func validatePlan(plan Plan, dir, id, target string) error {
 	base := filepath.Join(dir, "updates", "cfpanel", id)
-	if !updateIDPattern.MatchString(id) || plan.Schema != 1 || plan.ID != id || plan.DataDir != dir || plan.Helper != filepath.Join(base, "helper") || plan.Staged != filepath.Join(base, "new-cfpanel") || !filepath.IsAbs(plan.Executable) || !validVersion(plan.Version) || !SupportedTarget(plan.Target) || plan.Target != target || len(plan.Critical) > maxCriticalFiles || len(plan.Running) > maxRuntimeSnapshots {
+	if !updateIDPattern.MatchString(id) || plan.Schema != 1 && plan.Schema != 2 || plan.ID != id || plan.DataDir != dir || plan.Helper != filepath.Join(base, "helper") || plan.Staged != filepath.Join(base, "new-cfpanel") || !filepath.IsAbs(plan.Executable) || !validVersion(plan.Version) || !SupportedTarget(plan.Target) || plan.Target != target || len(plan.Critical) > maxCriticalFiles || len(plan.Running) > maxRuntimeSnapshots {
 		return errors.New("invalid CFPanel update plan")
 	}
 	for _, snapshot := range plan.Running {
 		if len(snapshot.Configuration) == 0 || len(snapshot.Configuration) > maxRuntimeConfiguration {
 			return errors.New("CFPanel runtime configuration exceeds plan limit")
 		}
+	}
+	if plan.Schema == 1 && plan.DataBackup != nil {
+		return errors.New("legacy CFPanel plan cannot contain data recovery metadata")
+	}
+	if plan.DataBackup != nil {
+		return validateData(plan)
 	}
 	return nil
 }
@@ -196,6 +205,81 @@ type rollbackHelperOps struct {
 	verifySelf   func(Plan) error
 }
 
+func lockUpdateHelper(dir, id string) (*flock.Flock, error) {
+	if !updateIDPattern.MatchString(id) {
+		return nil, errors.New("invalid update helper lock identifier")
+	}
+	s := &store.Store{Dir: dir}
+	name := filepath.Join("updates", "cfpanel", id, "helper.lock")
+	info, err := s.Stat(name)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, errors.New("unsafe update helper lock")
+	}
+	lease := flock.New(s.Path(name))
+	ok, err := lease.TryLock()
+	if err != nil || !ok {
+		_ = lease.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, errHelperActive
+	}
+	return lease, nil
+}
+
+func waitForReplacementHelper(s *store.Store, plan Plan) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	return waitForReplacementHelperContext(ctx, s, plan.ID, func(ctx context.Context) (bool, error) {
+		client, err := service.Connect(s.Dir)
+		if err != nil {
+			return false, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+client.Instance.Address+"/readyz", nil)
+		if err != nil {
+			return false, err
+		}
+		transport := &http.Transport{Proxy: nil}
+		defer transport.CloseIdleConnections()
+		health := &http.Client{Transport: transport, Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := health.Do(req)
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode == http.StatusServiceUnavailable, nil
+	})
+}
+
+func waitForReplacementHelperContext(ctx context.Context, s *store.Store, id string, stopping func(context.Context) (bool, error)) (bool, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		lease, err := lockUpdateHelper(s.Dir, id)
+		if err == nil {
+			return false, lease.Close()
+		}
+		if !errors.Is(err, errHelperActive) {
+			return false, err
+		}
+		stop, err := stopping(ctx)
+		if err != nil {
+			return false, err
+		}
+		if stop {
+			return true, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, fmt.Errorf("CFPanel update helper did not finish: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 func RunHelper(dir, id string) error {
 	ops := helperOps{
 		target:       runtime.GOOS + "-" + runtime.GOARCH,
@@ -219,6 +303,11 @@ func runHelper(dir, id string, ops helperOps) error {
 	if err != nil {
 		return err
 	}
+	lease, err := lockUpdateHelper(absolute, id)
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	if ops.waitTimeout <= 0 {
 		ops.waitTimeout = 45 * time.Second
 	}
@@ -232,11 +321,14 @@ func runHelper(dir, id string, ops helperOps) error {
 		ops.rename = os.Rename
 	}
 	oldRestarted := false
+	restartable := true
 	defer func() {
-		if !oldRestarted {
+		if !oldRestarted && restartable {
 			if _, connectErr := ops.connect(absolute); connectErr != nil {
 				if installedHash, hashErr := hashFile(plan.Executable, maxBinarySize); hashErr == nil && installedHash == plan.OldHash {
-					_, _ = ops.start(absolute, plan.Executable)
+					if criticalMatches(plan.Critical, &store.Store{Dir: absolute}) == nil {
+						_, _ = ops.start(absolute, plan.Executable)
+					}
 				}
 			}
 		}
@@ -281,6 +373,15 @@ func runHelper(dir, id string, ops helperOps) error {
 	if _, err := s.Mkdir(filepath.Join("updates", "cfpanel")); err != nil {
 		return failBeforeSwitch(err)
 	}
+	runtimeRecord := struct {
+		Schema  int                           `json:"schema"`
+		DataDir string                        `json:"dataDir"`
+		Update  string                        `json:"updateId"`
+		Running []tunnel.PanelRuntimeSnapshot `json:"running"`
+	}{Schema: 1, DataDir: absolute, Update: id, Running: plan.Running}
+	if err := s.WriteJSON("updates/cfpanel/runtime.json", runtimeRecord); err != nil {
+		return failBeforeSwitch(err)
+	}
 	currentOldHash, err := hashFile(plan.Executable, maxBinarySize)
 	if err != nil || currentOldHash != plan.OldHash {
 		return failBeforeSwitch(errors.New("installed CFPanel binary changed during update"))
@@ -292,14 +393,21 @@ func runHelper(dir, id string, ops helperOps) error {
 	if err := criticalMatches(plan.Critical, s); err != nil {
 		return failBeforeSwitch(err)
 	}
-	runtimeRecord := struct {
-		Schema  int                           `json:"schema"`
-		DataDir string                        `json:"dataDir"`
-		Update  string                        `json:"updateId"`
-		Running []tunnel.PanelRuntimeSnapshot `json:"running"`
-	}{Schema: 1, DataDir: absolute, Update: id, Running: plan.Running}
-	if err := s.WriteJSON("updates/cfpanel/runtime.json", runtimeRecord); err != nil {
-		return failBeforeSwitch(err)
+	if plan.Schema == 2 {
+		if plan.DataBackup == nil {
+			plan.DataBackup, err = captureData(s, plan)
+			if err != nil {
+				return failBeforeSwitch(err)
+			}
+			if err := writePlan(s, plan); err != nil {
+				return failBeforeSwitch(err)
+			}
+		} else if err := verifyData(s, plan); err != nil {
+			return failBeforeSwitch(err)
+		}
+		if err := dataMatches(s, plan); err != nil {
+			return failBeforeSwitch(err)
+		}
 	}
 	replacement := plan.Executable + ".new-" + id
 	backup := plan.Executable + ".previous-" + id
@@ -326,6 +434,7 @@ func runHelper(dir, id string, ops helperOps) error {
 		_ = os.Remove(backup)
 		return failBeforeSwitch(errors.New("cannot atomically replace installed CFPanel executable; stop external supervisors before updating"))
 	}
+	restartable = false
 	switchErr := store.SyncDirectory(filepath.Dir(plan.Executable))
 	s.Close()
 	var newClient *service.Client
@@ -360,6 +469,15 @@ func runHelper(dir, id string, ops helperOps) error {
 		closeErr := s.Close()
 		return errors.Join(fmt.Errorf("persist CFPanel rollback intent: %w", err), startErr, closeErr)
 	}
+	if plan.Schema == 2 {
+		if err := restoreData(s, plan); err != nil {
+			s.Close()
+			return fmt.Errorf("CFPanel data rollback failed: %w", err)
+		}
+	} else if err := criticalMatches(plan.Critical, s); err != nil {
+		s.Close()
+		return err
+	}
 	if err = ops.rename(backup, plan.Executable); err != nil {
 		s.Close()
 		return fmt.Errorf("CFPanel update rollback could not atomically restore the old executable: %w", err)
@@ -376,6 +494,7 @@ func runHelper(dir, id string, ops helperOps) error {
 		return err
 	}
 	s.Close()
+	restartable = true
 	if _, err := ops.start(absolute, plan.Executable); err != nil {
 		return fmt.Errorf("previous CFPanel executable restored but service restart failed: %w", err)
 	}
@@ -403,6 +522,9 @@ func verifyUpdatedHelperIdentity(plan Plan) error {
 		return err
 	}
 	running, err = filepath.EvalSymlinks(running)
+	if err == nil && filepath.Clean(running) == filepath.Clean(plan.Helper) {
+		return verifyHelperIdentityAt(running, plan)
+	}
 	if err != nil || filepath.Clean(running) != filepath.Clean(plan.Executable) {
 		return errors.New("CFPanel rollback helper path does not match its plan")
 	}
@@ -434,6 +556,16 @@ func runRollbackHelper(dir, id string, ops rollbackHelperOps) error {
 	if ops.rename == nil {
 		ops.rename = os.Rename
 	}
+	deadline := time.Now().Add(ops.waitTimeout)
+	lease, err := lockUpdateHelper(absolute, id)
+	for errors.Is(err, errHelperActive) && time.Now().Before(deadline) {
+		ops.sleep(ops.pollInterval)
+		lease, err = lockUpdateHelper(absolute, id)
+	}
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
 	oldStarted := false
 	defer func() {
 		if oldStarted {
@@ -443,7 +575,9 @@ func runRollbackHelper(dir, id string, ops rollbackHelperOps) error {
 			return
 		}
 		if installedHash, hashErr := hashFile(plan.Executable, maxBinarySize); hashErr == nil && installedHash == plan.OldHash {
-			if err := criticalMatches(plan.Critical, &store.Store{Dir: absolute}); err == nil {
+			var state State
+			view := &store.Store{Dir: absolute}
+			if err := view.ReadJSON(statePath, &state); err == nil && state.ID == id && state.Phase == "rolled_back" && criticalMatches(plan.Critical, view) == nil {
 				_, _ = ops.start(absolute, plan.Executable)
 			}
 		}
@@ -451,7 +585,16 @@ func runRollbackHelper(dir, id string, ops rollbackHelperOps) error {
 	if err := ops.verifySelf(plan); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(ops.waitTimeout)
+	view := &store.Store{Dir: absolute}
+	var completed State
+	if view.ReadJSON(statePath, &completed) == nil && completed.ID == id && completed.Phase == "rolled_back" {
+		if hash, err := hashFile(plan.Executable, maxBinarySize); err == nil && hash == plan.OldHash {
+			if _, err := ops.connect(absolute); err == nil {
+				return nil
+			}
+		}
+	}
+	deadline = time.Now().Add(ops.waitTimeout)
 	var s *store.Store
 	for time.Now().Before(deadline) {
 		if _, err := ops.connect(absolute); err == nil {
@@ -480,7 +623,12 @@ func runRollbackHelper(dir, id string, ops rollbackHelperOps) error {
 		s.Close()
 		return errors.New("CFPanel rollback state changed before recovery")
 	}
-	if err := criticalMatches(plan.Critical, s); err != nil {
+	if plan.Schema == 2 && state.Phase == "rollback" {
+		if err := verifyData(s, plan); err != nil {
+			s.Close()
+			return err
+		}
+	} else if err := criticalMatches(plan.Critical, s); err != nil {
 		s.Close()
 		return err
 	}
@@ -505,6 +653,12 @@ func runRollbackHelper(dir, id string, ops rollbackHelperOps) error {
 			s.Close()
 			return err
 		}
+		if plan.Schema == 2 {
+			if err := restoreData(s, plan); err != nil {
+				s.Close()
+				return fmt.Errorf("CFPanel data rollback failed: %w", err)
+			}
+		}
 		if err := ops.rename(backup, plan.Executable); err != nil {
 			s.Close()
 			return fmt.Errorf("cannot restore previous CFPanel executable: %w", err)
@@ -516,6 +670,11 @@ func runRollbackHelper(dir, id string, ops rollbackHelperOps) error {
 	} else if currentHash != plan.OldHash {
 		s.Close()
 		return errors.New("installed CFPanel executable matches neither side of the rollback plan")
+	} else if plan.Schema == 2 && state.Phase == "rollback" {
+		if err := restoreData(s, plan); err != nil {
+			s.Close()
+			return fmt.Errorf("CFPanel data rollback failed: %w", err)
+		}
 	}
 	state.Phase, state.ChangedAt, state.Error = "rolled_back", time.Now().UTC(), "旧版 CFPanel 已恢复"
 	now := time.Now().UTC()

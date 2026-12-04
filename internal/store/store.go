@@ -59,6 +59,13 @@ func (s *Store) Close() error { return s.lock.Close() }
 
 func (s *Store) Path(name string) string { return filepath.Join(s.Dir, name) }
 
+func (s *Store) Stat(name string) (os.FileInfo, error) {
+	if err := s.checkPath(name, true); err != nil {
+		return nil, err
+	}
+	return os.Lstat(s.Path(name))
+}
+
 func (s *Store) Read(name string, limit int64) ([]byte, error) {
 	if err := s.checkPath(name, true); err != nil {
 		return nil, err

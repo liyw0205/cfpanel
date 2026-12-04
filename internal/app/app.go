@@ -45,9 +45,17 @@ func Open(dir, version string) (a *App, err error) {
 	}
 	defer func() {
 		if err != nil {
+			if !errors.Is(err, panelupdate.ErrRollbackScheduled) {
+				if recoveryErr := panelupdate.FailedStartup(s, version, err); recoveryErr != nil {
+					err = errors.Join(err, recoveryErr)
+				}
+			}
 			s.Close()
 		}
 	}()
+	if err := panelupdate.RecoverBeforeOpen(s, version); err != nil {
+		return nil, err
+	}
 	cfg, err := config.Load(s)
 	if err != nil {
 		return nil, err
@@ -105,6 +113,9 @@ func Open(dir, version string) (a *App, err error) {
 	a.Updater.SetChannel(a.Config().Update.Channel)
 	a.Updater.CanStart = func() error {
 		if err := a.Tunnels.CheckMigrationRecovery(); err != nil {
+			return err
+		}
+		if err := a.Tunnels.CheckUpdateRecovery(); err != nil {
 			return err
 		}
 		for _, task := range tm.List() {
