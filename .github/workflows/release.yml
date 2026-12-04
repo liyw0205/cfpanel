@@ -108,6 +108,10 @@ jobs:
         with:
           name: embedded-web
           path: web/dist
+      - name: Build packager for runner
+        run: |
+          mkdir -p build
+          CGO_ENABLED=0 go build -trimpath -o build/package ./scripts/package
       - name: Build and package
         env:
           VERSION: ${{ needs.validate.outputs.version }}
@@ -121,7 +125,7 @@ jobs:
           mkdir -p build dist
           binary="build/cfpanel-${TARGET}${EXTENSION}"
           CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "$binary" ./cmd/cfpanel
-          go run ./scripts/package -binary "$binary" -version "$VERSION" -target "$TARGET" -output "dist/cfpanel-${TARGET}.zip"
+          ./build/package -binary "$binary" -version "$VERSION" -target "$TARGET" -output "dist/cfpanel-${TARGET}.zip"
           (cd dist && sha256sum "cfpanel-${TARGET}.zip" > "cfpanel-${TARGET}.zip.sha256")
       - uses: actions/upload-artifact@v4
         with:

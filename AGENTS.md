@@ -12,7 +12,6 @@
 - Keep plans, runtime state, credentials and logs out of release assets.
 - Keep dashboard authentication separate from Cloudflare authorization.
 - Keep runtime start/stop separate from automatic startup policy.
-- Reference projects and their local paths are recorded in the ignored development docs; do not modify either reference project.
-- Keep public project descriptions independent; use the frontend visual reference recorded in docs, not another project's name.
+- Keep public documentation focused on CFPanel behavior, building and deployment; keep development notes in ignored docs/.
 - Preserve upstream MIT copyright and license notices when adapting source.
 - Use apply_patch for manual edits and report actual verification coverage.

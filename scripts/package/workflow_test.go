@@ -1,0 +1,132 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+type releaseStep struct {
+	Name string            `yaml:"name"`
+	Run  string            `yaml:"run"`
+	Env  map[string]string `yaml:"env"`
+}
+
+type releaseJob struct {
+	Env      map[string]string `yaml:"env"`
+	Steps    []releaseStep     `yaml:"steps"`
+	Strategy struct {
+		Matrix struct {
+			Include []struct {
+				Target    string `yaml:"target"`
+				GOOS      string `yaml:"goos"`
+				GOARCH    string `yaml:"goarch"`
+				GOARM     string `yaml:"goarm"`
+				Extension string `yaml:"extension"`
+			} `yaml:"include"`
+		} `yaml:"matrix"`
+	} `yaml:"strategy"`
+}
+
+func loadReleaseWorkflow(t *testing.T) (map[string]struct {
+	Tags []string `yaml:"tags"`
+}, map[string]releaseJob) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		On map[string]struct {
+			Tags []string `yaml:"tags"`
+		} `yaml:"on"`
+		Jobs map[string]releaseJob `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	return workflow.On, workflow.Jobs
+}
+
+func TestReleaseWorkflowUsesHostPackagerBeforeCrossBuild(t *testing.T) {
+	_, jobs := loadReleaseWorkflow(t)
+	job := jobs["build"]
+	for _, key := range []string{"GOOS", "GOARCH", "GOARM"} {
+		if job.Env[key] != "" {
+			t.Errorf("target %s leaked into the host packager build", key)
+		}
+	}
+	hostBuilt, crossBuilt := false, false
+	for _, step := range job.Steps {
+		if strings.Contains(step.Run, "-o build/package ./scripts/package") {
+			for _, key := range []string{"GOOS", "GOARCH", "GOARM"} {
+				if step.Env[key] != "" {
+					t.Errorf("packager build sets target %s", key)
+				}
+			}
+			hostBuilt = true
+		}
+		if step.Env["GOOS"] == "" && step.Env["GOARCH"] == "" {
+			continue
+		}
+		crossBuilt = true
+		if !hostBuilt || !strings.Contains(step.Run, "./build/package -binary") {
+			t.Error("cross build must use a previously built host packager")
+		}
+		if strings.Contains(step.Run, "go run ") {
+			t.Error("go run in target environment tries to execute a cross-compiled tool")
+		}
+	}
+	if !hostBuilt || !crossBuilt {
+		t.Fatal("missing host packager or target binary build")
+	}
+}
+
+func TestReleaseWorkflowMatchesPackageTargetsAndLocalTestPolicy(t *testing.T) {
+	on, jobs := loadReleaseWorkflow(t)
+	if len(on) != 1 || len(on["push"].Tags) != 1 || on["push"].Tags[0] != "v*" {
+		t.Error("release workflow must only trigger on version tags")
+	}
+	seen := make(map[string]bool)
+	for _, target := range jobs["build"].Strategy.Matrix.Include {
+		if !packageTargets[target.Target] || seen[target.Target] {
+			t.Errorf("unsupported or duplicate package target %q", target.Target)
+		}
+		seen[target.Target] = true
+		wantTarget := target.GOOS + "-" + target.GOARCH
+		if target.GOARCH == "arm" && target.GOARM == "7" {
+			wantTarget += "v7"
+		}
+		wantExtension := ""
+		if target.GOOS == "windows" {
+			wantExtension = ".exe"
+		}
+		if target.Target != wantTarget || target.Extension != wantExtension {
+			t.Errorf("target %q has inconsistent binary settings", target.Target)
+		}
+	}
+	if len(seen) != len(packageTargets) {
+		t.Error("release matrix does not cover every supported package target")
+	}
+	for name, job := range jobs {
+		for _, step := range job.Steps {
+			for _, command := range []string{"go test", "go vet", "run typecheck", "run test", "scripts/check.sh"} {
+				if strings.Contains(step.Run, command) {
+					t.Errorf("job %q runs local-only check %q", name, command)
+				}
+			}
+		}
+	}
+	publish := ""
+	for _, step := range jobs["publish"].Steps {
+		publish += step.Run + "\n"
+	}
+	for _, command := range []string{"sha256sum --check", "SHA256SUMS", "gh release create", "./*.zip", "./*.zip.sha256", "--verify-tag", "--generate-notes"} {
+		if !strings.Contains(publish, command) {
+			t.Errorf("release publication is missing %q", command)
+		}
+	}
+}
