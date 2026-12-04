@@ -433,7 +433,7 @@ func (m *Manager) prepare(ctx context.Context, id, tag, sourceID string) error {
 		return err
 	}
 	plan := Plan{Schema: 1, ID: id, DataDir: m.store.Dir, Executable: m.executable, Helper: helper, Staged: staged, OldHash: oldHash, NewHash: newHash, Version: release.Tag, Target: m.target, Critical: critical, Running: running}
-	if err := m.store.WriteJSON("updates/cfpanel/"+id+"/plan.json", plan); err != nil {
+	if err := writePlan(m.store, plan); err != nil {
 		return err
 	}
 	if err := m.setPhase("restarting", release.Tag, nil); err != nil {
@@ -723,7 +723,7 @@ func (m *Manager) ReleasesForUI(ctx context.Context) ([]map[string]any, error) {
 	}
 	items := make([]map[string]any, 0, len(releases))
 	for _, release := range releases {
-		items = append(items, map[string]any{"tag_name": release.Tag, "html_url": release.URL, "published_at": release.PublishedAt})
+		items = append(items, map[string]any{"tag_name": release.Tag, "html_url": release.URL, "body": release.Body, "published_at": release.PublishedAt})
 	}
 	return items, nil
 }

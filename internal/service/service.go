@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +62,10 @@ func Connect(dir string) (*Client, error) {
 	return c, nil
 }
 func (c *Client) Request(method, path string, body any) ([]byte, error) {
+	return c.RequestContext(context.Background(), method, path, body)
+}
+
+func (c *Client) RequestContext(ctx context.Context, method, path string, body any) ([]byte, error) {
 	var payload io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -69,7 +74,7 @@ func (c *Client) Request(method, path string, body any) ([]byte, error) {
 		}
 		payload = bytes.NewReader(data)
 	}
-	req, err := http.NewRequest(method, "http://"+c.Instance.Address+path, payload)
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+c.Instance.Address+path, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -89,11 +94,14 @@ func (c *Client) Request(method, path string, body any) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (32<<20)+1))
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode >= 400 {
+	if len(data) > 32<<20 {
+		return nil, errors.New("service response exceeds size limit")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var v struct {
 			Error struct {
 				Message string `json:"message"`

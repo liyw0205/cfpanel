@@ -12,7 +12,7 @@ type Source = { id: string; name: string }
 const props = defineProps<{ currentVersion: string; platform: string; channel: string }>()
 const observedVersion = ref(props.currentVersion)
 watch(() => props.currentVersion, version => { observedVersion.value = version })
-const info = ref<UpdateInfo>(), state = ref<UpdateState>({ phase: 'idle' }), sources = ref<Source[]>([]), releases = ref<{ tag_name: string; html_url?: string }[]>([])
+const info = ref<UpdateInfo>(), state = ref<UpdateState>({ phase: 'idle' }), sources = ref<Source[]>([]), releases = ref<{ tag_name: string; html_url?: string; body?: string; published_at?: string }[]>([])
 const selectedVersion = ref(''), selectedSource = ref('direct'), sourceResult = ref<SourceTest>(), sourceError = ref(''), error = ref(''), busy = ref(false), dialogOpen = ref(false), acknowledged = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
 let sourceRequest = 0
@@ -21,6 +21,7 @@ watch([selectedVersion, selectedSource, () => props.channel], () => { sourceRequ
 watch([selectedVersion, () => props.channel], () => { checkRequest++; info.value = undefined; error.value = ''; dialogOpen.value = false; acknowledged.value = false }, { flush: 'sync' })
 const channelLabels: Record<string, string> = { auto: '自动', stable: '稳定版', prerelease: '预发布版' }
 const latestLabel = computed(() => props.channel === 'stable' ? '最新稳定版' : props.channel === 'prerelease' ? '最新预发布版' : '当前渠道最新版本')
+const selectedRelease = computed(() => releases.value.find(release => release.tag_name === selectedVersion.value) || (!selectedVersion.value ? releases.value[0] : undefined))
 const active = computed(() => ['downloading', 'verifying', 'restarting', 'rollback'].includes(state.value.phase))
 const phaseLabels: Record<string, string> = { idle: '空闲', downloading: '下载更新包', verifying: '校验更新包', restarting: '正在重启并恢复隧道', rollback: '正在回滚', succeeded: '更新完成', failed: '更新失败', interrupted: '更新中断', rolled_back: '已回滚' }
 
@@ -42,7 +43,7 @@ async function check() {
 }
 async function loadReleases() {
   busy.value = true; error.value = ''
-  try { releases.value = (await api<{ items: { tag_name: string; html_url?: string }[] }>('panel-update/releases')).items }
+  try { releases.value = (await api<{ items: { tag_name: string; html_url?: string; body?: string; published_at?: string }[] }>('panel-update/releases')).items }
   catch (e) { error.value = e instanceof Error ? e.message : String(e) }
   finally { busy.value = false }
 }
@@ -89,6 +90,7 @@ onUnmounted(() => { sourceRequest++; checkRequest++; if (timer) clearInterval(ti
   <section class="section">
     <div class="section-title"><h2>CFPanel 发布</h2><div class="row"><button class="quiet" :disabled="busy || active" @click="loadReleases"><RefreshCw :size="17"/>版本列表</button><button class="quiet" :disabled="busy || active" @click="check"><RefreshCw :size="17"/>检查更新</button></div></div>
     <div class="form-grid"><label>版本<div class="inline-control"><select v-model="selectedVersion" :disabled="active"><option value="">{{ latestLabel }}</option><option v-for="release in releases" :key="release.tag_name" :value="release.tag_name">{{ release.tag_name }}</option></select><button class="icon-button quiet" title="获取版本列表" :disabled="busy || active" @click="loadReleases"><RefreshCw :size="18"/></button></div></label><label>下载源<div class="inline-control"><select v-model="selectedSource" :disabled="active"><option v-for="source in sources" :key="source.id" :value="source.id">{{ source.name }}</option></select><button class="icon-button quiet" title="检测下载源" :disabled="busy || active" @click="testSource"><RefreshCw :size="18"/></button></div></label></div>
+    <section v-if="selectedRelease" class="release-notes" aria-live="polite"><div class="section-title"><h3>{{ selectedRelease.tag_name }} 更新说明</h3><a v-if="selectedRelease.html_url" :href="selectedRelease.html_url" target="_blank" rel="noreferrer">GitHub Release</a></div><p v-if="selectedRelease.published_at" class="meta">{{ new Date(selectedRelease.published_at).toLocaleString() }}</p><pre v-if="selectedRelease.body">{{ selectedRelease.body }}</pre><p v-else class="empty">此版本没有发布说明。</p></section>
     <dl v-if="sourceResult" class="details" aria-live="polite"><div><dt>探测版本</dt><dd>{{ sourceResult.version }}</dd></div><div><dt>资产</dt><dd class="mono">{{ sourceResult.asset }}</dd></div><div><dt>响应样本</dt><dd>{{ sourceResult.bytes }} B</dd></div><div><dt>耗时</dt><dd>{{ sourceResult.latencyMs }} ms</dd></div></dl>
     <p v-if="sourceError" class="error" role="alert">{{ sourceError }}</p>
     <dl v-if="info" class="details"><div><dt>当前版本</dt><dd>{{ info.current }}</dd></div><div><dt>最新版本</dt><dd>{{ info.latest || '无可访问发布' }}</dd></div><div><dt>检查时间</dt><dd>{{ info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '未检查' }}<span v-if="info.stale" class="badge interrupted">已过期</span></dd></div><div v-if="info.url"><dt>发布页</dt><dd><a :href="info.url" target="_blank" rel="noreferrer">查看发布说明</a></dd></div></dl>

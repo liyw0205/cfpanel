@@ -32,6 +32,7 @@ type Release struct {
 	Draft       bool      `json:"draft"`
 	Prerelease  bool      `json:"prerelease"`
 	URL         string    `json:"html_url"`
+	Body        string    `json:"body"`
 	PublishedAt time.Time `json:"published_at"`
 	Assets      []Asset   `json:"assets"`
 }

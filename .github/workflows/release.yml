@@ -1,0 +1,160 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        shell: bash
+        run: |
+          version="$(tr -d '\r\n' < VERSION)"
+          test "$version" = "$GITHUB_REF_NAME"
+          printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  web:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm --prefix web run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-web
+          path: web/dist/
+          if-no-files-found: error
+
+  build:
+    needs: [validate, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-amd64
+            goos: linux
+            goarch: amd64
+            goarm: ''
+            extension: ''
+          - target: linux-arm64
+            goos: linux
+            goarch: arm64
+            goarm: ''
+            extension: ''
+          - target: linux-armv7
+            goos: linux
+            goarch: arm
+            goarm: '7'
+            extension: ''
+          - target: linux-386
+            goos: linux
+            goarch: '386'
+            goarm: ''
+            extension: ''
+          - target: android-arm64
+            goos: android
+            goarch: arm64
+            goarm: ''
+            extension: ''
+          - target: windows-amd64
+            goos: windows
+            goarch: amd64
+            goarm: ''
+            extension: .exe
+          - target: windows-arm64
+            goos: windows
+            goarch: arm64
+            goarm: ''
+            extension: .exe
+          - target: darwin-amd64
+            goos: darwin
+            goarch: amd64
+            goarm: ''
+            extension: ''
+          - target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+            goarm: ''
+            extension: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-web
+          path: web/dist
+      - name: Build and package
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          GOARM: ${{ matrix.goarm }}
+          TARGET: ${{ matrix.target }}
+          EXTENSION: ${{ matrix.extension }}
+        run: |
+          set -euo pipefail
+          mkdir -p build dist
+          binary="build/cfpanel-${TARGET}${EXTENSION}"
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o "$binary" ./cmd/cfpanel
+          go run ./scripts/package -binary "$binary" -version "$VERSION" -target "$TARGET" -output "dist/cfpanel-${TARGET}.zip"
+          (cd dist && sha256sum "cfpanel-${TARGET}.zip" > "cfpanel-${TARGET}.zip.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cfpanel-${{ matrix.target }}
+          path: |
+            dist/cfpanel-${{ matrix.target }}.zip
+            dist/cfpanel-${{ matrix.target }}.zip.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [validate, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cfpanel-*
+          path: dist
+          merge-multiple: true
+      - name: Verify packages and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          for checksum in *.zip.sha256; do
+            sha256sum --check "$checksum"
+          done
+          sha256sum *.zip > SHA256SUMS
+          flags=()
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$VERSION" ./*.zip ./*.zip.sha256 SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" \
+            --generate-notes "${flags[@]}"

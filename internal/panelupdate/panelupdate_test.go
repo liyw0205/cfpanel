@@ -870,6 +870,26 @@ func TestPrereleaseChannelAndSourceURLPolicy(t *testing.T) {
 	}
 }
 
+func TestReleasesForUIIncludesReleaseNotes(t *testing.T) {
+	manager := &Manager{
+		apiBase: "https://api.github.com/repos/liyw0205/cfpanel",
+		client: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if request.URL.Path != "/repos/liyw0205/cfpanel/releases" {
+				return response(request, http.StatusNotFound, nil), nil
+			}
+			body := `[{"tag_name":"v1.2.0","html_url":"https://github.com/liyw0205/cfpanel/releases/tag/v1.2.0","body":"## Changes\n- improved update recovery"},{"tag_name":"v1.1.0","body":"old notes"}]`
+			return response(request, http.StatusOK, []byte(body)), nil
+		})},
+	}
+	items, err := manager.ReleasesForUI(context.Background())
+	if err != nil || len(items) != 2 {
+		t.Fatalf("release listing: %#v %v", items, err)
+	}
+	if items[0]["body"] != "## Changes\n- improved update recovery" || items[1]["body"] != "old notes" {
+		t.Fatalf("release notes were lost: %#v", items)
+	}
+}
+
 func TestMalformedReleaseTagRejected(t *testing.T) {
 	for _, value := range []string{"", "../v1.0.0", "v1.0", "v1.0.0-"} {
 		if validVersion(value) {

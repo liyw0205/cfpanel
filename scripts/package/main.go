@@ -19,6 +19,11 @@ import (
 )
 
 var publicFiles = []string{"README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"}
+var packageTargets = map[string]bool{
+	"linux-amd64": true, "linux-arm64": true, "linux-armv7": true, "linux-386": true,
+	"android-arm64": true, "windows-amd64": true, "windows-arm64": true,
+	"darwin-amd64": true, "darwin-arm64": true,
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -43,14 +48,19 @@ func run() error {
 }
 
 func packageRelease(binary, version, target, output string) error {
-	if !validPackageVersion(version) || target == "" || len(target) > 64 || strings.ContainsAny(target, "/\\") {
+	if !validPackageVersion(version) || !packageTargets[target] {
 		return errors.New("invalid package version or target")
+	}
+	binaryEntry := "bin/cfpanel"
+	if strings.HasPrefix(target, "windows-") {
+		binaryEntry += ".exe"
 	}
 	info, err := os.Lstat(binary)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0111 == 0 {
+	requiresUnixExecutableBit := !strings.HasPrefix(target, "windows-")
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || (requiresUnixExecutableBit && info.Mode().Perm()&0111 == 0) {
 		return errors.New("binary must be a regular executable file")
 	}
 	for _, name := range publicFiles {
@@ -80,7 +90,7 @@ func packageRelease(binary, version, target, output string) error {
 	tmpName := tmp.Name()
 	defer os.Remove(tmpName)
 	zipWriter := zip.NewWriter(tmp)
-	files := []struct{ archive, local string }{{"bin/cfpanel", binary}, {"VERSION", ""}}
+	files := []struct{ archive, local string }{{binaryEntry, binary}, {"VERSION", ""}}
 	for _, name := range publicFiles {
 		files = append(files, struct{ archive, local string }{name, name})
 	}
@@ -128,7 +138,7 @@ func packageRelease(binary, version, target, output string) error {
 	if err != nil {
 		return err
 	}
-	if err := validateArchive(archive, version); err != nil {
+	if err := validatePackageArchive(archive, version, target); err != nil {
 		return err
 	}
 	dst, err := os.OpenFile(output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
@@ -197,11 +207,22 @@ func validPackageVersion(version string) bool {
 }
 
 func validateArchive(data []byte, version string) error {
+	return validatePackageArchive(data, version, "linux-amd64")
+}
+
+func validatePackageArchive(data []byte, version, target string) error {
+	if !packageTargets[target] {
+		return errors.New("unsupported package target")
+	}
 	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return err
 	}
-	want := map[string]bool{"bin/cfpanel": true, "VERSION": true, "README.md": true, "LICENSE": true, "THIRD_PARTY_NOTICES.md": true}
+	binaryEntry := "bin/cfpanel"
+	if strings.HasPrefix(target, "windows-") {
+		binaryEntry += ".exe"
+	}
+	want := map[string]bool{binaryEntry: true, "VERSION": true, "README.md": true, "LICENSE": true, "THIRD_PARTY_NOTICES.md": true}
 	seen := map[string]bool{}
 	for _, file := range reader.File {
 		if file.Name == "" || filepath.IsAbs(file.Name) || strings.Contains(file.Name, "\\") || filepath.Clean(file.Name) != file.Name || strings.HasPrefix(file.Name, "../") || !want[file.Name] || seen[file.Name] {

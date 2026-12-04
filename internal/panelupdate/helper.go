@@ -1,25 +1,36 @@
 package panelupdate
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/service"
 	"github.com/liyw0205/cfpanel/internal/store"
 	"github.com/liyw0205/cfpanel/internal/tunnel"
 )
 
 var updateIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
+
+const maxPlanSize = 32 << 20
+const maxRuntimeSnapshots = 256
+const maxRuntimeConfiguration = 64 << 10
+const healthTimeout = 10 * time.Second
+const maxVersionOutput = 256
 
 func copyFile(source, destination string, mode os.FileMode) error {
 	info, err := os.Lstat(source)
@@ -83,7 +94,15 @@ func readPlanForTarget(dir, id, target string) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	data, err := os.ReadFile(path)
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return Plan{}, err
+	}
+	name, err := filepath.Rel(absolute, path)
+	if err != nil {
+		return Plan{}, err
+	}
+	data, err := (&store.Store{Dir: absolute}).Read(name, maxPlanSize)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -91,12 +110,37 @@ func readPlanForTarget(dir, id, target string) (Plan, error) {
 	if err := json.Unmarshal(data, &plan); err != nil {
 		return Plan{}, err
 	}
-	absolute, _ := filepath.Abs(dir)
-	base := filepath.Join(absolute, "updates", "cfpanel", id)
-	if plan.Schema != 1 || plan.ID != id || plan.DataDir != absolute || plan.Helper != filepath.Join(base, "helper") || plan.Staged != filepath.Join(base, "new-cfpanel") || !filepath.IsAbs(plan.Executable) || !validVersion(plan.Version) || !SupportedTarget(plan.Target) || plan.Target != target || len(plan.Critical) > 512 || len(plan.Running) > 256 {
-		return Plan{}, errors.New("invalid CFPanel update plan")
+	if err := validatePlan(plan, absolute, id, target); err != nil {
+		return Plan{}, err
 	}
 	return plan, nil
+}
+
+func validatePlan(plan Plan, dir, id, target string) error {
+	base := filepath.Join(dir, "updates", "cfpanel", id)
+	if !updateIDPattern.MatchString(id) || plan.Schema != 1 || plan.ID != id || plan.DataDir != dir || plan.Helper != filepath.Join(base, "helper") || plan.Staged != filepath.Join(base, "new-cfpanel") || !filepath.IsAbs(plan.Executable) || !validVersion(plan.Version) || !SupportedTarget(plan.Target) || plan.Target != target || len(plan.Critical) > maxCriticalFiles || len(plan.Running) > maxRuntimeSnapshots {
+		return errors.New("invalid CFPanel update plan")
+	}
+	for _, snapshot := range plan.Running {
+		if len(snapshot.Configuration) == 0 || len(snapshot.Configuration) > maxRuntimeConfiguration {
+			return errors.New("CFPanel runtime configuration exceeds plan limit")
+		}
+	}
+	return nil
+}
+
+func writePlan(s *store.Store, plan Plan) error {
+	if err := validatePlan(plan, s.Dir, plan.ID, plan.Target); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(plan, "", "  ")
+	if err != nil {
+		return err
+	}
+	if len(data)+1 > maxPlanSize {
+		return errors.New("CFPanel update plan exceeds size limit")
+	}
+	return s.Write(filepath.Join("updates", "cfpanel", plan.ID, "plan.json"), append(data, '\n'))
 }
 
 func verifyHelperIdentity(plan Plan) error {
@@ -507,22 +551,47 @@ func completeNewService(client *service.Client, id string) error {
 }
 
 func verifyNewService(client *service.Client, plan Plan) error {
+	ctx, cancel := context.WithTimeout(context.Background(), healthTimeout)
+	defer cancel()
+	return verifyNewServiceContext(ctx, client, plan)
+}
+
+func verifyNewServiceContext(ctx context.Context, client *service.Client, plan Plan) error {
 	if client == nil {
 		return errors.New("updated CFPanel service did not start")
 	}
+	host, rawPort, err := net.SplitHostPort(client.Instance.Address)
+	port, portErr := strconv.Atoi(rawPort)
+	ip := net.ParseIP(host)
+	if err != nil || portErr != nil || ip == nil || !ip.IsLoopback() || port < 1 || port > 65535 || len(client.Instance.ID) != 64 || client.Dir != plan.DataDir {
+		return errors.New("updated CFPanel local control identity is invalid")
+	}
 	transport := &http.Transport{Proxy: nil}
-	health := &http.Client{Timeout: 3 * time.Second, Transport: transport}
-	resp, err := health.Get("http://" + client.Instance.Address + "/readyz")
+	defer transport.CloseIdleConnections()
+	health := &http.Client{Timeout: 3 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+client.Instance.Address+"/readyz", nil)
 	if err != nil {
-		transport.CloseIdleConnections()
+		return err
+	}
+	resp, err := health.Do(req)
+	if err != nil {
 		return fmt.Errorf("updated CFPanel readiness request failed: %w", err)
 	}
-	resp.Body.Close()
-	transport.CloseIdleConnections()
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("updated CFPanel readiness returned HTTP %d", resp.StatusCode)
 	}
-	data, err := client.Request("GET", "/api/status", nil)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1025))
+	if err != nil {
+		return fmt.Errorf("updated CFPanel readiness response failed: %w", err)
+	}
+	var ready struct {
+		Ready bool `json:"ready"`
+	}
+	if len(data) > 1024 || json.Unmarshal(data, &ready) != nil || !ready.Ready {
+		return errors.New("updated CFPanel service is not ready")
+	}
+	data, err = client.RequestContext(ctx, "GET", "/api/status", nil)
 	if err != nil {
 		return err
 	}
@@ -532,15 +601,40 @@ func verifyNewService(client *service.Client, plan Plan) error {
 		Port       int    `json:"port"`
 		InstanceID string `json:"instanceId"`
 	}
-	if json.Unmarshal(data, &info) != nil || info.Version != plan.Version || info.DataDir != plan.DataDir || info.InstanceID != client.Instance.ID || info.Port < 1 {
+	if json.Unmarshal(data, &info) != nil || info.Version != plan.Version || info.DataDir != plan.DataDir || info.InstanceID != client.Instance.ID || info.Port != port {
 		return errors.New("updated CFPanel identity check failed")
 	}
-	version, err := exec.Command(plan.Executable, "version").Output()
+	s := &store.Store{Dir: plan.DataDir}
+	data, err = s.Read("config.json", 1<<20)
+	if err != nil {
+		return err
+	}
+	saved := config.Default()
+	if json.Unmarshal(data, &saved) != nil || saved.Validate() != nil || saved.Server.Port != port {
+		return errors.New("updated CFPanel saved listener identity check failed")
+	}
+	cmd := exec.CommandContext(ctx, plan.Executable, "version")
+	output := &versionOutput{}
+	cmd.Stdout = output
+	cmd.WaitDelay = 100 * time.Millisecond
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil {
 		return fmt.Errorf("updated CFPanel version command failed: %w", err)
 	}
-	if strings.TrimSpace(string(version)) != plan.Version {
+	if strings.TrimSpace(output.buffer.String()) != plan.Version {
 		return errors.New("updated CFPanel executable reports a different version")
 	}
-	return criticalMatches(plan.Critical, &store.Store{Dir: plan.DataDir})
+	return criticalMatchesContext(ctx, plan.Critical, s)
+}
+
+type versionOutput struct{ buffer bytes.Buffer }
+
+func (v *versionOutput) Write(p []byte) (int, error) {
+	if v.buffer.Len()+len(p) > maxVersionOutput {
+		return 0, errors.New("CFPanel version output exceeds size limit")
+	}
+	return v.buffer.Write(p)
 }

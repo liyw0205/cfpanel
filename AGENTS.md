@@ -4,7 +4,7 @@
 - Read local docs/README.md and its linked plans before implementation.
 - The user has resumed implementation: follow docs/README.md and track verified progress in docs/implementation-status.md. The full P1-P7 objective is not complete.
 - Do not commit, push, tag or publish without explicit user authorization.
-- The user has authorized making cfpanel public and timely commits/pushes of verified development progress. Tags and Releases still need explicit authorization.
+- The user authorized timely commits/pushes of verified progress and a tag-triggered workflow that builds and publishes multi-platform Releases. This does not authorize creating/pushing a release tag or publishing a Release from this session.
 - Do not start a goal unless the user explicitly requests one.
 - Default listen port is 19119. Do not silently select another port.
 - Runtime data defaults to the startup working directory's .cfpanel.

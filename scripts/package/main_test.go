@@ -43,6 +43,49 @@ func TestValidateArchiveRequiresExactWhitelistAndVersion(t *testing.T) {
 	if err := validateArchive(makeArchive(valid), "v1.2.3"); err == nil {
 		t.Fatal("accepted mismatched package version")
 	}
+	windows := map[string]string{"bin/cfpanel.exe": "binary", "VERSION": "v1.2.3\n", "README.md": "readme", "LICENSE": "license", "THIRD_PARTY_NOTICES.md": "notices"}
+	if err := validatePackageArchive(makeArchive(windows), "v1.2.3", "windows-amd64"); err != nil {
+		t.Fatalf("valid Windows package rejected: %v", err)
+	}
+	if err := validatePackageArchive(makeArchive(windows), "v1.2.3", "linux-amd64"); err == nil {
+		t.Fatal("accepted Windows binary path for a Linux package")
+	}
+}
+
+func TestPackageReleaseUsesPlatformExecutableName(t *testing.T) {
+	root := t.TempDir()
+	previous, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(previous) })
+	for _, name := range publicFiles {
+		if err := os.WriteFile(name, []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	binary := filepath.Join(root, "cfpanel.exe")
+	if err := os.WriteFile(binary, []byte("windows fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(root, "cfpanel-windows-amd64.zip")
+	if err := packageRelease(binary, "v1.2.3", "windows-amd64", archivePath); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := zip.OpenReader(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	for _, file := range archive.File {
+		if file.Name == "bin/cfpanel.exe" {
+			return
+		}
+	}
+	t.Fatal("Windows archive does not contain bin/cfpanel.exe")
 }
 
 func TestPackageReleaseCreatesDeterministicWhitelistArchive(t *testing.T) {

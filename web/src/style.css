@@ -49,6 +49,10 @@ p { line-height: 24px; margin: 12px 0; overflow-wrap: anywhere; }
 .content:focus { outline: none; }
 .page-heading h1 { margin-bottom: 16px; }
 .section { padding: 24px 0; border-top: 1px solid var(--line); min-width: 0; }
+.release-notes { margin: 20px 0; padding: 16px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.release-notes .section-title { margin-bottom: 8px; }
+.release-notes h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+.release-notes pre { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 12px; background: #edf2ef; border: 1px solid var(--line); border-radius: 4px; }
 .section-title { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
 .section-title h2 { margin: 0; }
 .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; padding: 16px 0 32px; }
