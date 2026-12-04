@@ -12,7 +12,7 @@
 - Keep plans, runtime state, credentials and logs out of release assets.
 - Keep dashboard authentication separate from Cloudflare authorization.
 - Keep runtime start/stop separate from automatic startup policy.
-- Reference EdgePick and linux-scripts/cf.sh without modifying either repo.
-- Reference locations are $HOME/edgepick and $HOME/linux-scripts/cf.sh; record these paths in the ignored development docs.
-- Preserve license notices when adapting EdgePick source.
+- Reference projects and their local paths are recorded in the ignored development docs; do not modify either reference project.
+- Keep public project descriptions independent; use the frontend visual reference recorded in docs, not another project's name.
+- Preserve upstream MIT copyright and license notices when adapting source.
 - Use apply_patch for manual edits and report actual verification coverage.

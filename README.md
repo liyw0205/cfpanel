@@ -30,3 +30,7 @@ Run the second command in another terminal from the same working directory to re
 ## Development Status
 
 This is a development preview. Local Go tests and browser fixtures cover authentication, tunnel operations, migration recovery, download verification, and update rollback. Linux packages are cross-built for amd64/arm64, but real Linux/systemd and Cloudflare end-to-end acceptance remain incomplete. No Release assets have been published yet.
+
+## References
+
+- [StyleKit Neumorphism](https://www.stylekit.top/zh/styles/neumorphism): visual direction for the management interface.
