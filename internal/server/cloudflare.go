@@ -1,0 +1,427 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflared"
+	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+	"github.com/liyw0205/cfpanel/internal/tunnel"
+)
+
+func (s *Server) startTask(w http.ResponseWriter, r *http.Request, kind, target string, params any, work tasks.Work) {
+	t, err := s.App.Tasks.Start(kind, target, r.Header.Get("Idempotency-Key"), params, work)
+	if err != nil {
+		errorResponse(w, err)
+		return
+	}
+	respond(w, 202, t)
+}
+func (s *Server) cloudflareAPI(w http.ResponseWriter, r *http.Request) {
+	a := s.App
+	switch {
+	case r.URL.Path == "/api/cloudflare/status" && r.Method == "GET":
+		respond(w, 200, a.Cloudflare.Status())
+	case r.URL.Path == "/api/cloudflare/login" && r.Method == "POST":
+		if !a.Cloudflared.Status(r.Context()).Usable {
+			errorResponse(w, cloudflared.ErrUnavailable)
+			return
+		}
+		s.startTask(w, r, "cloudflare.login", "cloudflare", nil, a.Cloudflare.Login)
+	case strings.HasPrefix(r.URL.Path, "/api/cloudflare/login/") && r.Method == "GET":
+		t, err := a.Tasks.Get(strings.TrimPrefix(r.URL.Path, "/api/cloudflare/login/"))
+		if err != nil || t.Kind != "cloudflare.login" {
+			errorResponse(w, tasks.ErrNotFound)
+			return
+		}
+		respond(w, 200, t)
+	case r.URL.Path == "/api/cloudflare/logout" && r.Method == "POST":
+		var b struct {
+			Confirm bool `json:"confirm"`
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		if !b.Confirm {
+			fail(w, 400, "invalid_input", "explicit confirmation required")
+			return
+		}
+		s.startTask(w, r, "cloudflare.clear", "cloudflare", b, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			if err := run.Phase("clearing_local_authorization", false); err != nil {
+				return nil, err
+			}
+			if err := a.Cloudflare.Clear(); err != nil {
+				return nil, err
+			}
+			return map[string]any{"cleared": true, "tunnelCredentialsPreserved": true}, nil
+		})
+	case r.URL.Path == "/api/cloudflare/cert/import" && r.Method == "POST":
+		data, ok := credentialUpload(w, r)
+		if !ok {
+			return
+		}
+		if _, err := cloudflared.ParseOriginCert(data); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		h := sha256.Sum256(data)
+		s.startTask(w, r, "cloudflare.import", "cloudflare", hex.EncodeToString(h[:]), func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return a.Cloudflare.Import(ctx, run, data)
+		})
+	default:
+		fail(w, 404, "not_found", "Cloudflare endpoint not found")
+	}
+}
+
+func credentialUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, cloudflared.CredentialLimit+(16<<10))
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		fail(w, 415, "content_type", "multipart/form-data required")
+		return nil, false
+	}
+	reader, err := r.MultipartReader()
+	if err != nil {
+		fail(w, 400, "invalid_input", "invalid multipart upload")
+		return nil, false
+	}
+	part, err := reader.NextPart()
+	if err != nil {
+		fail(w, 400, "invalid_input", "one credential file required")
+		return nil, false
+	}
+	defer part.Close()
+	if part.FormName() != "file" || part.FileName() == "" {
+		fail(w, 400, "invalid_input", "file field required")
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(part, cloudflared.CredentialLimit+1))
+	if err != nil || len(b) > cloudflared.CredentialLimit {
+		fail(w, 413, "upload_too_large", "credential limit is 64 KiB")
+		return nil, false
+	}
+	if _, err := reader.NextPart(); err != io.EOF {
+		fail(w, 400, "invalid_input", "only one file accepted")
+		return nil, false
+	}
+	return b, true
+}
+
+func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
+	a := s.App
+	if r.URL.Path == "/api/tunnels" && r.Method == "GET" {
+		snapshot := a.Cloudflare.Snapshot()
+		respond(w, 200, map[string]any{"items": a.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error})
+		return
+	}
+	if r.URL.Path == "/api/tunnels" && r.Method == "POST" {
+		var input tunnel.Input
+		if !decode(w, r, &input) {
+			return
+		}
+		if err := tunnel.ValidateInput(input); err != nil {
+			fail(w, 400, "invalid_input", err.Error())
+			return
+		}
+		s.startTask(w, r, "tunnel.create", "tunnel:create:"+strings.ToLower(input.Name), input, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return a.Tunnels.Create(ctx, run, input)
+		})
+		return
+	}
+	if r.URL.Path == "/api/tunnels/refresh" && r.Method == "POST" {
+		s.startTask(w, r, "cloudflare.refresh", "cloudflare", nil, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			if err := run.Phase("reading_remote_tunnels", true); err != nil {
+				return nil, err
+			}
+			snapshot, err := a.Cloudflare.Refresh(ctx)
+			return map[string]any{"count": len(snapshot.Items), "stale": snapshot.Stale}, err
+		})
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/tunnels/"), "/")
+	if len(parts) == 2 && parts[0] == "refresh" && r.Method == "POST" {
+		fail(w, 404, "not_found", "tunnel endpoint not found")
+		return
+	}
+	if len(parts) > 0 && cloudflared.ValidUUID(parts[0]) {
+		id := parts[0]
+		if len(parts) == 3 && parts[1] == "logs" && parts[2] == "events" && r.Method == "GET" {
+			s.tunnelLogEvents(w, r, id)
+			return
+		}
+		if len(parts) == 3 && parts[1] == "credentials" && parts[2] == "import" && r.Method == "POST" {
+			revision, err := strconv.ParseInt(r.URL.Query().Get("revision"), 10, 64)
+			if err != nil || revision < 1 {
+				fail(w, 400, "invalid_input", "revision required")
+				return
+			}
+			adopt := r.URL.Query().Get("confirmAdopt") == "true"
+			origin, protocol := r.URL.Query().Get("originUrl"), r.URL.Query().Get("protocol")
+			data, ok := credentialUpload(w, r)
+			if !ok {
+				return
+			}
+			if _, err := cloudflared.ParseTunnelCredentials(data, id); err != nil {
+				errorResponse(w, err)
+				return
+			}
+			h := sha256.Sum256(data)
+			params := map[string]any{"revision": revision, "hash": hex.EncodeToString(h[:]), "adopt": adopt, "origin": origin, "protocol": protocol}
+			s.startTask(w, r, "tunnel.credentials", id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return a.Tunnels.ImportCredentials(ctx, run, id, revision, data, adopt, origin, protocol)
+			})
+			return
+		}
+		if len(parts) == 1 && r.Method == "GET" {
+			item, err := a.Tunnels.Get(id)
+			if err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			respond(w, 200, item)
+			return
+		}
+		if len(parts) == 1 && r.Method == "DELETE" {
+			var body struct {
+				Revision    int64  `json:"revision"`
+				ConfirmName string `json:"confirmName"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			item, err := a.Tunnels.Get(id)
+			if err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			if body.Revision != item.Revision {
+				errorResponse(w, config.ErrRevision)
+				return
+			}
+			if body.ConfirmName != item.Name {
+				fail(w, 400, "invalid_input", "confirmation name does not match tunnel")
+				return
+			}
+			s.startTask(w, r, "tunnel.delete", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return a.Tunnels.Delete(ctx, run, id, body.Revision, body.ConfirmName)
+			})
+			return
+		}
+		if len(parts) == 1 && r.Method == "PATCH" {
+			var body tunnel.Patch
+			if !decode(w, r, &body) {
+				return
+			}
+			item, err := a.Tunnels.Get(id)
+			if err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			if body.Revision != item.Revision {
+				errorResponse(w, config.ErrRevision)
+				return
+			}
+			s.startTask(w, r, "tunnel.configure", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return a.Tunnels.Patch(run, id, body)
+			})
+			return
+		}
+		if len(parts) == 2 && (parts[1] == "start" || parts[1] == "stop" || parts[1] == "restart") && r.Method == "POST" {
+			var body struct {
+				Revision int64 `json:"revision"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			item, err := a.Tunnels.Get(id)
+			if err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			if body.Revision != item.Revision {
+				errorResponse(w, config.ErrRevision)
+				return
+			}
+			kind := "tunnel." + parts[1]
+			s.startTask(w, r, kind, id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				switch parts[1] {
+				case "start":
+					return a.Tunnels.Start(ctx, run, id, body.Revision)
+				case "stop":
+					return a.Tunnels.Stop(run, id, body.Revision)
+				default:
+					return a.Tunnels.Restart(ctx, run, id, body.Revision)
+				}
+			})
+			return
+		}
+		if len(parts) == 2 && parts[1] == "autostart" && r.Method == "PUT" {
+			var body struct {
+				Revision int64 `json:"revision"`
+				Enabled  bool  `json:"enabled"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			item, err := a.Tunnels.Get(id)
+			if err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			if body.Revision != item.Revision {
+				errorResponse(w, config.ErrRevision)
+				return
+			}
+			s.startTask(w, r, "tunnel.autostart", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return a.Tunnels.SetAutoStart(run, id, body.Revision, body.Enabled)
+			})
+			return
+		}
+		if len(parts) == 2 && parts[1] == "dns" && r.Method == "POST" {
+			var body struct {
+				Revision         int64  `json:"revision"`
+				Domain           string `json:"domain"`
+				Overwrite        bool   `json:"overwrite"`
+				ConfirmOverwrite bool   `json:"confirmOverwrite"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			if !tunnel.ValidDomain(body.Domain) {
+				fail(w, 400, "invalid_input", "invalid DNS hostname")
+				return
+			}
+			item, err := a.Tunnels.Get(id)
+			if err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			if body.Revision != item.Revision {
+				errorResponse(w, config.ErrRevision)
+				return
+			}
+			if body.Overwrite && !body.ConfirmOverwrite {
+				fail(w, 400, "invalid_input", "DNS overwrite requires explicit confirmation")
+				return
+			}
+			s.startTask(w, r, "tunnel.dns", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return a.Tunnels.DNS(ctx, run, id, body.Revision, body.Domain, body.Overwrite)
+			})
+			return
+		}
+		if len(parts) == 2 && parts[1] == "logs" && r.Method == "GET" {
+			limit := 200
+			if raw := r.URL.Query().Get("limit"); raw != "" {
+				value, err := strconv.Atoi(raw)
+				if err != nil {
+					fail(w, 400, "invalid_input", "invalid log limit")
+					return
+				}
+				limit = value
+			}
+			if limit < 1 || limit > 1000 {
+				fail(w, 400, "invalid_input", "log limit must be between 1 and 1000")
+				return
+			}
+			result, err := a.Tunnels.Logs(id, limit)
+			if err != nil {
+				errorResponse(w, err)
+				return
+			}
+			respond(w, 200, result)
+			return
+		}
+	}
+	fail(w, 404, "not_found", "tunnel endpoint not found")
+}
+
+func (s *Server) tunnelLogEvents(w http.ResponseWriter, r *http.Request, id string) {
+	limit := 200
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 1000 {
+			fail(w, 400, "invalid_input", "invalid log limit")
+			return
+		}
+		limit = value
+	}
+	if _, err := s.App.Tunnels.Get(id); err != nil {
+		errorResponse(w, tasks.ErrNotFound)
+		return
+	}
+	f, ok := w.(http.Flusher)
+	if !ok {
+		fail(w, 500, "stream_unavailable", "log streaming is unavailable")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	lastHeartbeat := time.Now()
+	cursor := r.Header.Get("Last-Event-ID")
+	if len(cursor) > 512 {
+		cursor = ""
+	}
+	for {
+		if !s.local(r) {
+			if _, ok := s.App.Auth.Check(sessionKey(r)); !ok {
+				return
+			}
+		}
+		result, err := s.App.Tunnels.LogsSince(id, cursor, limit)
+		if err != nil {
+			data, marshalErr := json.Marshal(map[string]any{"lines": []string{}, "error": "tunnel log is unavailable"})
+			if marshalErr != nil {
+				return
+			}
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+			_, _ = fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", data)
+			f.Flush()
+			return
+		}
+		lines, _ := result["lines"].([]string)
+		next, _ := result["cursor"].(string)
+		reset, _ := result["reset"].(bool)
+		if reset || len(lines) > 0 {
+			data, marshalErr := json.Marshal(result)
+			if marshalErr != nil {
+				return
+			}
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+			event := "append"
+			if reset {
+				event = "snapshot"
+			}
+			if _, err := fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", next, event, data); err != nil {
+				return
+			}
+			f.Flush()
+			cursor = next
+			lastHeartbeat = time.Now()
+		} else if time.Since(lastHeartbeat) >= 15*time.Second {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			f.Flush()
+			lastHeartbeat = time.Now()
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.App.Shutdown:
+			return
+		case <-ticker.C:
+		}
+	}
+}

@@ -1,0 +1,40 @@
+# Local plans and working notes must never enter Git or release packages.
+/docs/
+/.ai-memory/
+
+# Runtime state, downloaded executables and credentials.
+.cfpanel/
+.cloudflared/
+/cloudflared
+/cloudflared.exe
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+*.local
+
+# Generated outputs.
+/cfpanel
+/bin/
+/build/
+/dist/
+/web/dist/
+/node_modules/
+/web/node_modules/
+/test-results/
+/playwright-report/
+/web/test-results/
+/web/playwright-report/
+/coverage/
+*.test
+*.prof
+coverage.out
+
+# Editors and operating systems.
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp

@@ -1,0 +1,190 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/auth"
+	"github.com/liyw0205/cfpanel/internal/cloudflared"
+	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/panelupdate"
+	"github.com/liyw0205/cfpanel/internal/store"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+	"github.com/liyw0205/cfpanel/internal/tunnel"
+)
+
+type App struct {
+	Store                *store.Store
+	Auth                 *auth.Manager
+	Tasks                *tasks.Manager
+	Cloudflared          *cloudflared.Manager
+	Cloudflare           *cloudflared.Account
+	Tunnels              *tunnel.Manager
+	Updater              *panelupdate.Manager
+	PanelUpdateRestoreID string
+	Version              string
+	InstanceID           string
+	StartedAt            time.Time
+	ListeningServer      config.Server
+	StartupRecovered     bool
+	Shutdown             chan struct{}
+	mu                   sync.RWMutex
+	config               config.Config
+	control              string
+	shutdownOnce         sync.Once
+}
+
+func Open(dir, version string) (a *App, err error) {
+	s, err := store.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			s.Close()
+		}
+	}()
+	cfg, err := config.Load(s)
+	if err != nil {
+		return nil, err
+	}
+	am, err := auth.Open(s)
+	if err != nil {
+		return nil, err
+	}
+	if am.NeedsSetup() {
+		if _, err := am.SetupCode(false); err != nil {
+			return nil, err
+		}
+	}
+	key, err := s.Read("control.key", 1024)
+	if errors.Is(err, os.ErrNotExist) {
+		key = []byte(store.Secret())
+		err = s.Write("control.key", key)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != 64 {
+		return nil, errors.New("invalid local control key")
+	}
+	tm, err := tasks.Open(s)
+	if err != nil {
+		return nil, err
+	}
+	a = &App{Store: s, Auth: am, Tasks: tm, Version: version, InstanceID: store.Secret(), StartedAt: time.Now().UTC(), ListeningServer: cfg.Server, Shutdown: make(chan struct{}), config: cfg, control: string(key)}
+	cf, err := cloudflared.New(s, a.Config)
+	if err != nil {
+		tm.Close()
+		return nil, err
+	}
+	a.Cloudflared = cf
+	a.Cloudflare, err = cloudflared.NewAccount(s, cf)
+	if err != nil {
+		tm.Close()
+		return nil, err
+	}
+	a.Tunnels, err = tunnel.New(s, a.Cloudflare, cf, a.Config)
+	if err != nil {
+		tm.Close()
+		return nil, err
+	}
+	cf.SwitchRuntime = a.Tunnels.SwitchBinary
+	cf.BeforeInstall = a.Tunnels.CheckUpdateRecovery
+	a.Updater, err = panelupdate.Open(s, version)
+	if err != nil {
+		tm.Close()
+		_ = a.Tunnels.Close()
+		return nil, err
+	}
+	a.Updater.Snapshot = a.Tunnels.PanelUpdateSnapshot
+	a.Updater.Channel = a.Config().Update.Channel
+	a.Updater.CanStart = func() error {
+		if err := a.Tunnels.CheckMigrationRecovery(); err != nil {
+			return err
+		}
+		for _, task := range tm.List() {
+			if task.State == "queued" || task.State == "running" || task.State == "waiting_user" || task.State == "cancelling" {
+				return tasks.ErrBusy
+			}
+		}
+		return nil
+	}
+	a.Updater.Shutdown = a.RequestShutdown
+	recoveryCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	a.StartupRecovered, err = a.Tunnels.Recover(recoveryCtx, tm)
+	if err == nil {
+		updateID, snapshots, hasPanelUpdate, pendingErr := a.Updater.PendingRuntime()
+		if pendingErr != nil {
+			err = pendingErr
+		} else if hasPanelUpdate {
+			a.PanelUpdateRestoreID = updateID
+			err = a.Tunnels.RestorePanelUpdate(recoveryCtx, updateID, snapshots)
+		}
+	}
+	cancel()
+	if err != nil {
+		a.Updater.Close()
+		tm.Close()
+		_ = a.Tunnels.Close()
+		return nil, fmt.Errorf("startup recovery: %w", err)
+	}
+	return a, nil
+}
+func (a *App) Config() config.Config { a.mu.RLock(); defer a.mu.RUnlock(); return a.config }
+func (a *App) PublicConfig() config.Config {
+	c := a.Config()
+	c.Cloudflared.ExternalPath = ""
+	return c
+}
+func (a *App) Patch(c config.Config, local bool) (config.Config, bool, error) {
+	a.mu.Lock()
+	if err := a.Tunnels.CheckMigrationRecovery(); err != nil {
+		a.mu.Unlock()
+		return config.Config{}, false, err
+	}
+	if c.Revision != a.config.Revision {
+		a.mu.Unlock()
+		return config.Config{}, false, config.ErrRevision
+	}
+	runtimeChanged := c.Runtime.Mode != a.config.Runtime.Mode || c.Runtime.SystemdScope != a.config.Runtime.SystemdScope
+	if a.Updater.Busy() || a.Tasks.Busy("cloudflared") || a.Tasks.UsingCLI() || (runtimeChanged && a.Tunnels.HasManagedTunnels()) {
+		a.mu.Unlock()
+		return config.Config{}, false, tasks.ErrBusy
+	}
+	if !local {
+		if c.Cloudflared.ExternalPath != "" {
+			a.mu.Unlock()
+			return config.Config{}, false, errors.New("external path can only be configured locally")
+		}
+		c.Cloudflared.ExternalPath = a.config.Cloudflared.ExternalPath
+	}
+	c.Revision++
+	if err := c.Validate(); err != nil {
+		a.mu.Unlock()
+		return config.Config{}, false, err
+	}
+	if err := a.Store.WriteJSON("config.json", c); err != nil {
+		a.mu.Unlock()
+		return config.Config{}, false, err
+	}
+	a.config = c
+	a.mu.Unlock()
+	a.Cloudflared.Invalidate()
+	return a.PublicConfig(), c.Server != a.ListeningServer, nil
+}
+func (a *App) CheckControl(key string) bool { return auth.ConstantEqual(key, a.control) }
+func (a *App) RequestShutdown()             { a.shutdownOnce.Do(func() { close(a.Shutdown) }) }
+func (a *App) Close() error {
+	a.Updater.Close()
+	a.Tasks.Close()
+	if err := a.Tunnels.Close(); err != nil {
+		_ = a.Store.Close()
+		return err
+	}
+	return a.Store.Close()
+}

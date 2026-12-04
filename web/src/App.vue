@@ -1,0 +1,187 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ArrowRight, Cloud, CloudDownload, Eye, EyeOff, FolderInput, KeyRound, LayoutDashboard, LogOut, Menu, Network, RefreshCw, Save, Settings, ShieldCheck, X } from '@lucide/vue'
+import { ApiError, api, setCSRF } from './api'
+import { notify, reportError } from './feedback'
+import ToastHost from './components/ToastHost.vue'
+import TaskList from './components/TaskList.vue'
+import CloudflareView from './components/CloudflareView.vue'
+import TunnelsView from './components/TunnelsView.vue'
+import EditorDialog from './components/EditorDialog.vue'
+import LegacyMigration from './components/LegacyMigration.vue'
+import PanelUpdateView from './components/PanelUpdateView.vue'
+import type { AuthorizationStatus, BinaryStatus, Config, RemoteSnapshot, SourceTest, Status, Task, UpdateInfo } from './types'
+
+const state = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
+const page = ref('overview'), mobileNav = ref(false), busy = ref(false), connected = ref(false), showToken = ref(false)
+const auth = reactive({ setupCode: '', token: '', tokenConfirm: '' })
+const tokenChange = reactive({ oldToken: '', newToken: '', newTokenConfirm: '' })
+const authError = ref(''), updateError = ref(''), configError = ref('')
+const config = ref<Config>(), status = ref<Status>(), binary = ref<BinaryStatus>()
+const cloudflare = ref<AuthorizationStatus>(), tunnelSnapshot = ref<RemoteSnapshot>()
+const tasks = ref<Task[]>([]), update = ref<UpdateInfo>(), sources = ref<{ id: string; name: string }[]>([]), releases = ref<{ tag_name: string }[]>([])
+const selectedVersion = ref(''), selectedSource = ref('direct'), sourceResult = ref<SourceTest>(), sourceError = ref('')
+const installOpen = ref(false), restartRunning = ref(true), confirmStopped = ref(false)
+const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 'tunnels', name: '隧道管理', icon: Network }, { id: 'migration', name: '旧脚本迁移', icon: FolderInput }, { id: 'cloudflare', name: 'Cloudflare 授权', icon: Cloud }, { id: 'cloudflared', name: 'cloudflared', icon: CloudDownload }, { id: 'panel-update', name: '面板更新', icon: RefreshCw }, { id: 'settings', name: '设置', icon: Settings }, { id: 'account', name: '管理认证', icon: ShieldCheck }]
+const title = computed(() => nav.find(item => item.id === page.value)?.name || '概览')
+const running = computed(() => tasks.value.filter(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
+const binaryBusy = computed(() => running.value.some(task => task.targetId === 'cloudflared'))
+const binaryMaintenance = computed(() => running.value.some(task => task.kind === 'cloudflared.install' && !task.canCancel))
+const runningTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => ['running', 'starting', 'backoff', 'stopping'].includes(item.localRuntimeState)).length || 0)
+const accountBusy = computed(() => running.value.some(task => task.targetId === 'cloudflare'))
+const authorizationLabels: Record<string, string> = { missing: '未授权', invalid: '证书无效', unverified: '待验证', authorized: '已授权', unknown: '状态未知' }
+let events: EventSource | undefined
+let retryKey = '', retryParams = ''
+let lastTaskState = ''
+let sourceRequest = 0
+watch([selectedVersion, selectedSource], () => { sourceRequest++; sourceResult.value = undefined; sourceError.value = '' }, { flush: 'sync' })
+
+function restorePage() { const p = location.pathname.slice(1); if (nav.some(item => item.id === p)) page.value = p }
+watch(page, value => { mobileNav.value = false; if (state.value === 'ready' && location.pathname !== `/${value}`) history.pushState(null, '', `/${value}`) })
+function unauthorized() { state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; events?.close(); connected.value = false }
+async function refresh() {
+  const [s, c, b, t, src, cf, tunnels] = await Promise.all([api<Status>('status'), api<Config>('config'), api<BinaryStatus>('cloudflared/status'), api<{ items: Task[] }>('tasks'), api<{ items: { id: string; name: string }[] }>('update/sources'), api<AuthorizationStatus>('cloudflare/status'), api<RemoteSnapshot>('tunnels')])
+  status.value = s; config.value = c; binary.value = b; tasks.value = t.items; sources.value = src.items
+  cloudflare.value = cf; tunnelSnapshot.value = tunnels
+}
+async function initialize() {
+  state.value = 'loading'; authError.value = ''
+  try {
+    const info = await api<{ setupRequired: boolean }>('auth/state')
+    if (info.setupRequired) { state.value = 'setup'; return }
+    try { const session = await api<{ csrf: string }>('auth/session'); setCSRF(session.csrf); await refresh(); state.value = 'ready' }
+    catch (e) { if (e instanceof ApiError && e.status === 401) state.value = 'login'; else throw e }
+  } catch (e) { authError.value = e instanceof Error ? e.message : String(e); state.value = 'offline' }
+}
+function validToken(token: string) { return Array.from(token).length >= 8 && new TextEncoder().encode(token).length <= 128 }
+function generateToken() { auth.token = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''); auth.tokenConfirm = auth.token; showToken.value = true }
+async function submitAuth() {
+  busy.value = true; authError.value = ''
+  try {
+    if (state.value === 'setup' && (!validToken(auth.token) || auth.token !== auth.tokenConfirm)) throw new Error('Token 至少 8 个字符、最多 128 字节，且两次输入一致')
+    const session = await api<{ csrf: string }>(state.value === 'setup' ? 'auth/setup' : 'auth/login', 'POST', state.value === 'setup' ? auth : { token: auth.token })
+    setCSRF(session.csrf); Object.assign(auth, { setupCode: '', token: '', tokenConfirm: '' }); await refresh(); state.value = 'ready'
+  } catch (e) { authError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+}
+async function logout() { try { await api('auth/logout', 'POST'); unauthorized() } catch (e) { reportError(e) } }
+async function changeToken() {
+  busy.value = true
+  try { if (!validToken(tokenChange.newToken) || tokenChange.newToken !== tokenChange.newTokenConfirm) throw new Error('新 Token 不符合长度要求或两次输入不一致'); await api('auth/token', 'PUT', tokenChange); Object.assign(tokenChange, { oldToken: '', newToken: '', newTokenConfirm: '' }); unauthorized(); notify('Token 已修改，请重新登录') } catch (e) { reportError(e) } finally { busy.value = false }
+}
+async function saveConfig() {
+  busy.value = true; configError.value = ''
+  try { const result = await api<{ config: Config; restartRequired: boolean }>('config', 'PATCH', config.value); config.value = result.config; notify(result.restartRequired ? '配置已保存，重启后生效' : '配置已保存') } catch (e) { configError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+}
+async function checkUpdate() {
+  busy.value = true; updateError.value = ''
+  try { update.value = await api<UpdateInfo>(`cloudflared/update${selectedVersion.value ? `?version=${encodeURIComponent(selectedVersion.value)}` : ''}`) } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+}
+async function loadReleases() {
+  busy.value = true; updateError.value = ''
+  try { releases.value = (await api<{ items: { tag_name: string }[] }>('cloudflared/releases')).items } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+}
+async function install() {
+  busy.value = true; updateError.value = ''
+  const body = { version: update.value?.latest || selectedVersion.value, source: selectedSource.value, restartRunning: restartRunning.value, confirmStopped: confirmStopped.value }, fingerprint = JSON.stringify(body)
+  if (!retryKey || retryParams !== fingerprint) { retryKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); retryParams = fingerprint }
+  try { await api('cloudflared/install', 'POST', body, retryKey); retryKey = ''; installOpen.value = false; notify('安装任务已创建'); await refresh() } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+}
+async function testSource() {
+  const request = ++sourceRequest
+  const selection = { target: 'cloudflared', source: selectedSource.value, version: selectedVersion.value }
+  busy.value = true; sourceResult.value = undefined; sourceError.value = ''
+  try {
+    const result = await api<SourceTest>('update/sources/test', 'POST', selection)
+    if (request !== sourceRequest) return
+    if (result.ok) sourceResult.value = result
+    else sourceError.value = result.error || '下载源不可达'
+  } catch (e) { if (request === sourceRequest) sourceError.value = e instanceof Error ? e.message : String(e) }
+  finally { busy.value = false }
+}
+function connectEvents() {
+  events?.close(); events = new EventSource('/api/events')
+  events.addEventListener('snapshot', e => {
+    const data = JSON.parse((e as MessageEvent).data); tasks.value = data.tasks; cloudflare.value = data.cloudflare; tunnelSnapshot.value = data.tunnels; connected.value = true
+    if (!selectedVersion.value && data.update?.latest) update.value = data.update
+    const signature = tasks.value.map(task => `${task.taskId}:${task.state}`).join(',')
+    if (lastTaskState && signature !== lastTaskState && !binaryBusy.value) api<BinaryStatus>('cloudflared/status').then(b => { binary.value = b }).catch(reportError)
+    lastTaskState = signature
+  })
+  events.onerror = () => { connected.value = false; api('auth/session').catch(e => { if (e instanceof ApiError && e.status === 401) unauthorized() }) }
+}
+watch(state, value => { if (value === 'ready') connectEvents(); else { events?.close(); connected.value = false } })
+onMounted(() => { restorePage(); window.addEventListener('popstate', restorePage); window.addEventListener('cfpanel-unauthorized', unauthorized); initialize() })
+onUnmounted(() => { events?.close(); window.removeEventListener('popstate', restorePage); window.removeEventListener('cfpanel-unauthorized', unauthorized) })
+</script>
+
+<template>
+  <ToastHost/>
+  <a class="skip" href="#main">跳到内容</a>
+  <main v-if="state !== 'ready'" id="main" class="auth-page">
+    <section class="auth-form">
+      <div class="brand"><CloudDownload :size="28"/><strong>CFPanel</strong></div>
+      <template v-if="state === 'loading'"><h1>正在连接</h1><div class="skeleton"></div></template>
+      <template v-else-if="state === 'offline'"><h1>连接失败</h1><p class="error">{{ authError }}</p><button class="primary" @click="initialize"><RefreshCw :size="18"/>重新连接</button></template>
+      <template v-else>
+        <div class="eyebrow"><KeyRound :size="16"/>{{ state === 'setup' ? '首次配置' : '管理认证' }}</div>
+        <h1>{{ state === 'setup' ? '设置管理 Token' : '登录 CFPanel' }}</h1>
+        <form class="form-stack" @submit.prevent="submitAuth">
+          <label v-if="state === 'setup'">初始化码<input v-model="auth.setupCode" required autocomplete="off" spellcheck="false" aria-label="初始化码"/></label>
+          <label>Token<span class="input-action"><input v-model="auth.token" :type="showToken ? 'text' : 'password'" required :autocomplete="state === 'setup' ? 'new-password' : 'current-password'" aria-label="Token"/><button class="icon-button quiet" type="button" :title="showToken ? '隐藏 Token' : '显示 Token'" @click="showToken = !showToken"><EyeOff v-if="showToken" :size="18"/><Eye v-else :size="18"/></button></span></label>
+          <label v-if="state === 'setup'">确认 Token<input v-model="auth.tokenConfirm" :type="showToken ? 'text' : 'password'" required autocomplete="new-password" aria-label="确认 Token"/></label>
+          <button v-if="state === 'setup'" class="quiet" type="button" @click="generateToken"><RefreshCw :size="16"/>生成随机 Token</button>
+          <p v-if="authError" class="error" role="alert">{{ authError }}</p>
+          <button class="primary" :disabled="busy">{{ busy ? '正在处理' : state === 'setup' ? '保存并进入' : '登录' }}<ArrowRight :size="18"/></button>
+        </form>
+      </template>
+    </section>
+  </main>
+  <div v-else class="shell">
+    <div v-if="mobileNav" class="nav-scrim" @click="mobileNav = false"></div>
+    <aside class="sidebar" :class="{ open: mobileNav }">
+      <div class="brand"><CloudDownload :size="25"/><strong>CFPanel</strong><button class="icon-button quiet mobile-only" title="关闭导航" @click="mobileNav = false"><X :size="20"/></button></div>
+      <nav aria-label="主导航"><button v-for="item in nav" :key="item.id" :class="{ selected: page === item.id }" :aria-current="page === item.id ? 'page' : undefined" @click="page = item.id"><component :is="item.icon" :size="19"/>{{ item.name }}</button></nav>
+      <div class="sidebar-bottom"><div class="meta">{{ status?.version }}</div><button class="quiet" @click="logout"><LogOut :size="17"/>退出登录</button></div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar"><div class="row"><button class="icon-button quiet mobile-only" title="打开导航" @click="mobileNav = true"><Menu :size="21"/></button><strong>CFPanel</strong></div><div class="row"><span class="connection" :class="{ connected }">{{ connected ? '已连接' : '重新连接中' }}</span><span class="mono">:{{ status?.port }}</span><button class="icon-button quiet" title="刷新" :disabled="busy" @click="refresh().catch(reportError)"><RefreshCw :size="18"/></button></div></header>
+      <main id="main" class="content" tabindex="-1">
+        <div class="page-heading"><h1>{{ title }}</h1></div>
+        <template v-if="page === 'overview'">
+          <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>远端隧道</span><strong>{{ tunnelSnapshot?.items.length || 0 }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
+          <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binary?.binaryMode === 'external' ? '外部只读' : '面板托管' }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
+          <section class="section"><h2>最近任务</h2><TaskList :tasks="tasks.slice(0, 5)"/></section>
+        </template>
+        <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="refresh().catch(reportError)"/>
+        <TunnelsView v-if="page === 'tunnels'" :snapshot="tunnelSnapshot" :tasks="tasks" :usable="!!binary?.usable" :authorized="cloudflare?.state === 'authorized'" :maintenance="binaryMaintenance" :can-refresh="!!cloudflare?.certificatePresent && !!binary?.usable && !accountBusy && !binaryBusy" @changed="refresh().catch(reportError)"/>
+        <LegacyMigration v-if="page === 'migration'" :tasks="tasks" @changed="refresh().catch(reportError)"/>
+        <PanelUpdateView v-if="page === 'panel-update'"/>
+        <template v-if="page === 'cloudflared'">
+          <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="binary?.usable ? 'succeeded' : 'interrupted'">{{ binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
+          <section class="section">
+            <div class="section-title"><h2>官方版本</h2><button class="quiet" :disabled="busy" @click="checkUpdate"><RefreshCw :size="17"/>检查更新</button></div>
+            <div class="form-grid"><label>版本<div class="inline-control"><select v-model="selectedVersion" @change="update = undefined"><option value="">最新稳定版</option><option v-for="release in releases" :key="release.tag_name" :value="release.tag_name">{{ release.tag_name }}</option></select><button class="icon-button quiet" title="获取版本列表" :disabled="busy" @click="loadReleases"><RefreshCw :size="18"/></button></div></label><label>下载源<div class="inline-control"><select v-model="selectedSource"><option v-for="source in sources" :key="source.id" :value="source.id">{{ source.name }}</option></select><button class="icon-button quiet" title="检测下载源" :disabled="busy" @click="testSource"><RefreshCw :size="18"/></button></div></label></div>
+            <dl v-if="sourceResult" class="details" aria-live="polite"><div><dt>探测版本</dt><dd>{{ sourceResult.version }}</dd></div><div><dt>资产</dt><dd class="mono">{{ sourceResult.asset }}</dd></div><div><dt>响应样本</dt><dd>{{ sourceResult.bytes }} B</dd></div><div><dt>耗时</dt><dd>{{ sourceResult.latencyMs }} ms</dd></div></dl>
+            <p v-if="sourceError" class="error" role="alert">{{ sourceError }}</p><dl v-if="update" class="details"><div><dt>目标版本</dt><dd>{{ update.latest }}</dd></div><div><dt>检查时间</dt><dd>{{ new Date(update.checkedAt).toLocaleString() }}<span v-if="update.stale" class="badge interrupted">已过期</span></dd></div></dl>
+            <p v-if="update?.reason" class="notice">{{ update.reason }}</p><p v-if="updateError || update?.error" class="error" role="alert">{{ updateError || update?.error }}</p>
+            <p v-if="update && !update.available && !update.reason && !update.stale && !update.error" class="notice">当前版本已是最新</p>
+            <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !update?.installable" @click="restartRunning = true; confirmStopped = false; installOpen = true"><CloudDownload :size="18"/>{{ binary?.installed ? '更新 cloudflared' : '下载 cloudflared' }}</button></div>
+          </section>
+          <section class="section"><h2>安装任务</h2><TaskList :tasks="tasks.filter(task => task.targetId === 'cloudflared')"/></section>
+        </template>
+        <form v-if="page === 'settings' && config" @submit.prevent="saveConfig"><section class="section"><h2>服务监听</h2><div class="form-grid"><label>监听 IP<input v-model="config.server.bind" required/></label><label>端口<input v-model.number="config.server.port" type="number" min="1" max="65535" required/></label><label>公开访问地址<input v-model="config.server.publicBaseUrl" type="url" spellcheck="false"/></label></div></section><section class="section"><h2>版本检查</h2><label class="narrow">检查间隔（小时）<input v-model.number="config.cloudflared.checkIntervalHours" type="number" min="1" max="168" required/></label></section><p v-if="configError" class="error" role="alert">{{ configError }}</p><div class="form-actions"><button class="primary" :disabled="busy || binaryBusy"><Save :size="18"/>保存配置</button></div></form>
+        <form v-if="page === 'account'" @submit.prevent="changeToken"><section class="section"><h2>修改管理 Token</h2><div class="form-stack narrow"><label>当前 Token<input v-model="tokenChange.oldToken" type="password" autocomplete="current-password" required/></label><label>新 Token<input v-model="tokenChange.newToken" type="password" autocomplete="new-password" required/></label><label>确认新 Token<input v-model="tokenChange.newTokenConfirm" type="password" autocomplete="new-password" required/></label><button class="primary" :disabled="busy"><ShieldCheck :size="18"/>保存并重新登录</button></div></section></form>
+      </main>
+    </div>
+  </div>
+  <EditorDialog v-if="installOpen && state === 'ready'" title="安装 cloudflared" :busy="busy" @close="installOpen = false">
+    <form class="form-stack" @submit.prevent="install">
+      <dl class="details"><div><dt>目标版本</dt><dd>{{ update?.latest }}</dd></div><div><dt>下载源</dt><dd>{{ sources.find(source => source.id === selectedSource)?.name }}</dd></div><div><dt>本机运行隧道</dt><dd>{{ runningTunnels }}</dd></div></dl>
+      <p v-if="runningTunnels" class="notice">替换期间，本机运行隧道将短暂断开。</p>
+      <label class="check-label"><input v-model="restartRunning" type="checkbox"/>更新后恢复原运行隧道</label>
+      <label v-if="!restartRunning" class="check-label"><input v-model="confirmStopped" type="checkbox"/>确认原运行隧道在更新后保持停止</label>
+      <p v-if="updateError" class="error" role="alert">{{ updateError }}</p>
+      <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !update?.installable || (!restartRunning && !confirmStopped)"><CloudDownload :size="18"/>确认安装</button></div>
+    </form>
+  </EditorDialog>
+</template>

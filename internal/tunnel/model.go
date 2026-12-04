@@ -1,0 +1,48 @@
+package tunnel
+
+import "time"
+
+type State struct {
+	ID                 string    `json:"id"`
+	Name               string    `json:"name"`
+	DisplayName        string    `json:"displayName,omitempty"`
+	OriginURL          string    `json:"originUrl"`
+	Protocol           string    `json:"protocol"`
+	Revision           int64     `json:"revision"`
+	Ownership          string    `json:"ownership"`
+	ConfigState        string    `json:"localConfigState"`
+	RuntimeMode        string    `json:"runtimeMode"`
+	RuntimeState       string    `json:"localRuntimeState"`
+	AutoStart          bool      `json:"autoStart"`
+	RemoteState        string    `json:"remoteState"`
+	Connections        int       `json:"connections"`
+	CredentialsPresent bool      `json:"credentialsPresent"`
+	RestartRequired    bool      `json:"restartRequired"`
+	CreatedAt          time.Time `json:"createdAt"`
+	UpdatedAt          time.Time `json:"updatedAt"`
+	LastError          string    `json:"lastError,omitempty"`
+	DNSRoutes          []string  `json:"dnsRoutes,omitempty"`
+}
+
+type Input struct {
+	Name                string `json:"name"`
+	OriginURL           string `json:"originUrl"`
+	Protocol            string `json:"protocol"`
+	AutoStart           bool   `json:"autoStart"`
+	StartAfterCreate    bool   `json:"startAfterCreate"`
+	Domain              string `json:"domain"`
+	OverwriteDNS        bool   `json:"overwriteDNS"`
+	ConfirmOverwriteDNS bool   `json:"confirmOverwriteDNS"`
+}
+
+type Patch struct {
+	Revision    int64  `json:"revision"`
+	OriginURL   string `json:"originUrl"`
+	Protocol    string `json:"protocol"`
+	DisplayName string `json:"displayName"`
+}
+
+type View struct {
+	State
+	RemoteCreatedAt time.Time `json:"remoteCreatedAt"`
+}

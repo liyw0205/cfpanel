@@ -1,0 +1,114 @@
+package tunnel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflared"
+	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+)
+
+func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id string, revision int64, data []byte, adopt bool, origin, protocol string) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	credentials, err := cloudflared.ParseTunnelCredentials(data, id)
+	if err != nil {
+		return nil, err
+	}
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if item.Ownership == "external" {
+		return nil, ErrNotManaged
+	}
+	if m.runtimeState(id) != "stopped" && m.runtimeState(id) != "failed" {
+		return nil, errors.New("stop the tunnel before replacing credentials")
+	}
+	if item.Ownership != "managed" && !adopt {
+		return nil, errors.New("explicit adoption confirmation required")
+	}
+	if origin == "" {
+		origin = item.OriginURL
+	}
+	if protocol == "" {
+		protocol = item.Protocol
+	}
+	if !config.ValidOrigin(origin) || !validProtocol(protocol) {
+		return nil, ErrInvalidInput
+	}
+	if item.Ownership != "managed" {
+		snapshot, err := m.account.Refresh(ctx)
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, remote := range snapshot.Items {
+			if remote.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, os.ErrNotExist
+		}
+		if account := m.account.Status().AccountID; account != "" && account != credentials.AccountTag {
+			return nil, cloudflared.ErrInvalidCredentials
+		}
+	}
+	if err := run.Phase("saving_tunnel_credentials", false); err != nil {
+		return nil, err
+	}
+	base := filepath.Join("tunnels", id)
+	canonical, _ := json.Marshal(credentials)
+	paths := []string{filepath.Join(base, "credentials.json"), filepath.Join(base, "config.yml"), filepath.Join(base, "state.json")}
+	previous := make([][]byte, len(paths))
+	existed := make([]bool, len(paths))
+	for i, path := range paths {
+		b, err := m.store.Read(path, 64<<10)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		previous[i], existed[i] = b, err == nil
+	}
+	rollback := func(cause error) (map[string]any, error) {
+		var failures []error
+		for i, path := range paths {
+			var err error
+			if existed[i] {
+				err = m.store.Write(path, previous[i])
+			} else {
+				err = m.store.Remove(path)
+			}
+			if err != nil {
+				failures = append(failures, err)
+			}
+		}
+		if len(failures) > 0 {
+			return nil, errors.New("credential save and rollback failed; inspect local tunnel files")
+		}
+		return nil, cause
+	}
+	if err := m.store.Write(paths[0], canonical); err != nil {
+		return rollback(err)
+	}
+	if err := m.store.Write(paths[1], m.configYAML(id, origin, protocol)); err != nil {
+		return rollback(err)
+	}
+	state := item.State
+	state.Ownership, state.ConfigState, state.CredentialsPresent = "managed", "valid", true
+	state.OriginURL, state.Protocol, state.RuntimeMode = origin, protocol, m.config().Runtime.Mode
+	state.RuntimeState, state.RestartRequired = "stopped", false
+	if item.Ownership != "managed" {
+		state.AutoStart = false
+	}
+	state.Revision++
+	if err := writeState(m.store, state); err != nil {
+		return rollback(err)
+	}
+	return map[string]any{"id": id, "credentialsPresent": true, "adopted": adopt, "revision": state.Revision}, nil
+}

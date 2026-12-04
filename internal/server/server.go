@@ -1,0 +1,501 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/app"
+	"github.com/liyw0205/cfpanel/internal/auth"
+	"github.com/liyw0205/cfpanel/internal/cloudflared"
+	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+	"github.com/liyw0205/cfpanel/internal/tunnel"
+)
+
+const CookieName = "cfpanel_session"
+
+type Server struct {
+	App    *app.App
+	Assets fs.FS
+	mux    *http.ServeMux
+}
+
+func New(a *app.App, assets fs.FS) *Server {
+	s := &Server{App: a, Assets: assets, mux: http.NewServeMux()}
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, map[string]bool{"ok": true}) })
+	s.mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-a.Shutdown:
+			respond(w, 503, map[string]bool{"ready": false})
+		default:
+			respond(w, 200, map[string]bool{"ready": true})
+		}
+	})
+	s.mux.HandleFunc("GET /api/auth/state", func(w http.ResponseWriter, r *http.Request) {
+		respond(w, 200, map[string]bool{"setupRequired": a.Auth.NeedsSetup()})
+	})
+	s.mux.HandleFunc("POST /api/auth/setup", s.setup)
+	s.mux.HandleFunc("POST /api/auth/login", s.login)
+	s.mux.Handle("/api/", s.authorize(http.HandlerFunc(s.api)))
+	s.mux.HandleFunc("/", s.static)
+	return s
+}
+func respond(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+func fail(w http.ResponseWriter, status int, code, message string) {
+	respond(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+func errorResponse(w http.ResponseWriter, err error) {
+	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
+	switch {
+	case errors.Is(err, auth.ErrUnauthorized):
+		status, code, message = 401, "unauthorized", err.Error()
+	case errors.Is(err, auth.ErrRateLimited):
+		status, code, message = 429, "rate_limited", err.Error()
+		w.Header().Set("Retry-After", "60")
+	case errors.Is(err, auth.ErrConfigured):
+		status, code, message = 409, "already_configured", err.Error()
+	case errors.Is(err, auth.ErrInvalidToken), errors.Is(err, auth.ErrSetupCode):
+		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, config.ErrRevision):
+		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, tasks.ErrBusy), errors.Is(err, tasks.ErrIdempotency), errors.Is(err, tasks.ErrCannotCancel):
+		status, code, message = 409, "task_conflict", err.Error()
+	case errors.Is(err, tasks.ErrNotFound):
+		status, code, message = 404, "not_found", err.Error()
+	case errors.Is(err, cloudflared.ErrNoRelease):
+		status, code, message = 422, "no_release", err.Error()
+	case errors.Is(err, cloudflared.ErrNotAuthorized), errors.Is(err, cloudflared.ErrUnavailable):
+		status, code, message = 422, "cloudflare_not_ready", err.Error()
+	case errors.Is(err, cloudflared.ErrInvalidCredentials):
+		status, code, message = 400, "invalid_credentials", err.Error()
+	case errors.Is(err, tunnel.ErrInvalidInput):
+		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, tunnel.ErrNotManaged), errors.Is(err, tunnel.ErrNotReady):
+		status, code, message = 422, "tunnel_not_ready", err.Error()
+	case errors.Is(err, cloudflared.ErrCommand):
+		status, code, message = 502, "upstream_failed", err.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		status, code, message = 504, "upstream_timeout", "operation timed out"
+	}
+	fail(w, status, code, message)
+}
+func decode(w http.ResponseWriter, r *http.Request, value any) bool {
+	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaErr != nil || media != "application/json" {
+		fail(w, 415, "content_type", "application/json required")
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(value); err != nil {
+		fail(w, 400, "invalid_json", "invalid or oversized JSON request")
+		return false
+	}
+	if d.Decode(new(any)) != io.EOF {
+		fail(w, 400, "invalid_json", "one JSON document required")
+		return false
+	}
+	return true
+}
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	if strings.HasPrefix(r.URL.Path, "/api/") && r.Method != "GET" && r.Method != "HEAD" && !s.sameOrigin(r) {
+		fail(w, 403, "origin", "cross-origin request denied")
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+func (s *Server) sameOrigin(r *http.Request) bool {
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		return false
+	}
+	raw := r.Header.Get("Origin")
+	if raw == "" {
+		return true
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return raw == scheme+"://"+r.Host || strings.TrimSuffix(raw, "/") == strings.TrimSuffix(s.App.Config().Server.PublicBaseURL, "/")
+}
+func peer(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+func (s *Server) local(r *http.Request) bool {
+	ip := net.ParseIP(peer(r))
+	return ip != nil && ip.IsLoopback() && r.Header.Get("Origin") == "" && s.App.CheckControl(r.Header.Get("X-CFPanel-Control"))
+}
+func sessionKey(r *http.Request) string {
+	c, err := r.Cookie(CookieName)
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+func (s *Server) authorize(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.local(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		session, ok := s.App.Auth.Check(sessionKey(r))
+		if !ok {
+			fail(w, 401, "unauthorized", "login required")
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" && !auth.ConstantEqual(session.CSRF, r.Header.Get("X-CSRF-Token")) {
+			fail(w, 403, "csrf", "invalid CSRF token")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+func (s *Server) authResponse(w http.ResponseWriter, r *http.Request, key string, session auth.Session, err error) {
+	if err != nil {
+		errorResponse(w, err)
+		return
+	}
+	secure := r.TLS != nil || strings.HasPrefix(s.App.Config().Server.PublicBaseURL, "https://")
+	http.SetCookie(w, &http.Cookie{Name: CookieName, Value: key, Path: "/api/", Expires: session.Expires, MaxAge: 86400, HttpOnly: true, Secure: secure, SameSite: http.SameSiteStrictMode})
+	respond(w, 200, map[string]any{"csrf": session.CSRF, "expires": session.Expires})
+}
+func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Token        string `json:"token"`
+		TokenConfirm string `json:"tokenConfirm"`
+		SetupCode    string `json:"setupCode"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	key, session, err := s.App.Auth.SetupWithCode(b.Token, b.TokenConfirm, b.SetupCode, peer(r))
+	s.authResponse(w, r, key, session, err)
+}
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Token string `json:"token"`
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	key, session, err := s.App.Auth.Login(b.Token, peer(r))
+	s.authResponse(w, r, key, session, err)
+}
+func (s *Server) api(w http.ResponseWriter, r *http.Request) {
+	a := s.App
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/control/shutdown" && r.URL.Path != "/api/control/panel-update/finish" && a.Updater.Busy() {
+		fail(w, http.StatusConflict, "updating", "CFPanel is updating; wait for the service to reconnect")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && (strings.HasPrefix(r.URL.Path, "/api/cloudflare/") || strings.HasPrefix(r.URL.Path, "/api/tunnels") || strings.HasPrefix(r.URL.Path, "/api/migration/") || strings.HasPrefix(r.URL.Path, "/api/panel-update") || r.URL.Path == "/api/cloudflared/install" || r.URL.Path == "/api/config") {
+		if err := a.Tunnels.CheckMigrationRecovery(); err != nil {
+			fail(w, http.StatusConflict, "recovery_required", err.Error())
+			return
+		}
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/panel-update") {
+		s.panelUpdateAPI(w, r)
+		return
+	}
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/api/cloudflare/"):
+		s.cloudflareAPI(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/migration/"):
+		s.migrationAPI(w, r)
+	case r.URL.Path == "/api/tunnels" || strings.HasPrefix(r.URL.Path, "/api/tunnels/"):
+		s.tunnelsAPI(w, r)
+	case r.URL.Path == "/api/auth/session" && r.Method == "GET":
+		session, _ := a.Auth.Check(sessionKey(r))
+		respond(w, 200, session)
+	case r.URL.Path == "/api/auth/logout" && r.Method == "POST":
+		if err := a.Auth.Logout(sessionKey(r)); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{Name: CookieName, Path: "/api/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		respond(w, 200, map[string]bool{"ok": true})
+	case r.URL.Path == "/api/auth/token" && r.Method == "PUT":
+		var b struct {
+			Old     string `json:"oldToken"`
+			New     string `json:"newToken"`
+			Confirm string `json:"newTokenConfirm"`
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		if err := a.Auth.Change(b.Old, b.New, b.Confirm); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]bool{"ok": true})
+	case r.URL.Path == "/api/status" && r.Method == "GET":
+		c := a.Config()
+		respond(w, 200, map[string]any{"version": a.Version, "instanceId": a.InstanceID, "startedAt": a.StartedAt, "port": a.ListeningServer.Port, "configuredPort": c.Server.Port, "restartRequired": c.Server != a.ListeningServer, "dataDir": a.Store.Dir})
+	case r.URL.Path == "/api/config" && r.Method == "GET":
+		if s.local(r) {
+			respond(w, 200, a.Config())
+		} else {
+			respond(w, 200, a.PublicConfig())
+		}
+	case r.URL.Path == "/api/config" && r.Method == "PATCH":
+		var c config.Config
+		if !decode(w, r, &c) {
+			return
+		}
+		validated := c
+		if !s.local(r) {
+			if c.Cloudflared.ExternalPath != "" {
+				fail(w, 400, "invalid_input", "external path can only be configured locally")
+				return
+			}
+			validated.Cloudflared.ExternalPath = a.Config().Cloudflared.ExternalPath
+		}
+		if err := validated.Validate(); err != nil {
+			fail(w, 400, "invalid_input", err.Error())
+			return
+		}
+		updated, restart, err := a.Patch(c, s.local(r))
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]any{"config": updated, "restartRequired": restart})
+	case r.URL.Path == "/api/cloudflared/status" && r.Method == "GET":
+		respond(w, 200, a.Cloudflared.Status(r.Context()))
+	case r.URL.Path == "/api/cloudflared/update" && r.Method == "GET":
+		if tag := r.URL.Query().Get("version"); tag != "" && !cloudflared.ValidTag(tag) {
+			fail(w, 400, "invalid_input", "invalid release version")
+			return
+		}
+		v, err := a.Cloudflared.Check(r.Context(), r.URL.Query().Get("version"))
+		if err != nil {
+			if errors.Is(err, cloudflared.ErrNoRelease) {
+				errorResponse(w, err)
+			} else {
+				respond(w, 502, map[string]any{"error": map[string]string{"code": "upstream_failed", "message": err.Error()}, "info": v})
+			}
+			return
+		}
+		respond(w, 200, v)
+	case r.URL.Path == "/api/cloudflared/releases" && r.Method == "GET":
+		items, err := a.Cloudflared.Releases.List(r.Context())
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]any{"items": items})
+	case r.URL.Path == "/api/cloudflared/install" && r.Method == "POST":
+		var b struct {
+			Version        string `json:"version"`
+			Source         string `json:"source"`
+			RestartRunning *bool  `json:"restartRunning"`
+			ConfirmStopped bool   `json:"confirmStopped"`
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		if b.Version != "" && !cloudflared.ValidTag(b.Version) {
+			fail(w, 400, "invalid_input", "invalid release version")
+			return
+		}
+		if err := cloudflared.ValidateSource(b.Source); err != nil {
+			fail(w, 400, "invalid_input", err.Error())
+			return
+		}
+		if a.Cloudflared.AssetName == "" {
+			fail(w, 422, "unsupported_platform", "automatic installation requires an official asset for this host")
+			return
+		}
+		if a.Config().Cloudflared.BinaryMode != "managed" {
+			fail(w, 422, "external_binary", "external binary is read-only")
+			return
+		}
+		restartRunning := b.RestartRunning == nil || *b.RestartRunning
+		if !restartRunning && !b.ConfirmStopped {
+			fail(w, 400, "invalid_input", "keeping running tunnels stopped requires confirmation")
+			return
+		}
+		t, err := a.Tasks.Start("cloudflared.install", "cloudflared", r.Header.Get("Idempotency-Key"), b, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return a.Cloudflared.Install(ctx, run, b.Version, b.Source, restartRunning)
+		})
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 202, t)
+	case r.URL.Path == "/api/update/sources" && r.Method == "GET":
+		respond(w, 200, map[string]any{"items": cloudflared.Sources()})
+	case r.URL.Path == "/api/update/sources/test" && r.Method == "POST":
+		var b struct {
+			Target  string `json:"target"`
+			Source  string `json:"source"`
+			Version string `json:"version"`
+		}
+		if !decode(w, r, &b) {
+			return
+		}
+		if b.Target != "cloudflared" {
+			fail(w, 400, "invalid_input", "unsupported update target")
+			return
+		}
+		if err := cloudflared.ValidateSource(b.Source); err != nil {
+			fail(w, 400, "invalid_input", err.Error())
+			return
+		}
+		if b.Version != "" && !cloudflared.ValidTag(b.Version) {
+			fail(w, 400, "invalid_input", "invalid release version")
+			return
+		}
+		if a.Cloudflared.AssetName == "" {
+			fail(w, 422, "unsupported_platform", "no official installable asset for this host")
+			return
+		}
+		respond(w, 200, a.Cloudflared.TestSource(r.Context(), b.Source, b.Version))
+	case r.URL.Path == "/api/tasks" && r.Method == "GET":
+		respond(w, 200, map[string]any{"items": a.Tasks.List()})
+	case strings.HasPrefix(r.URL.Path, "/api/tasks/"):
+		s.taskAPI(w, r)
+	case r.URL.Path == "/api/events" && r.Method == "GET":
+		s.events(w, r)
+	case r.URL.Path == "/api/control/shutdown" && r.Method == "POST" && s.local(r):
+		respond(w, 200, map[string]bool{"ok": true})
+		a.RequestShutdown()
+	case r.URL.Path == "/api/control/panel-update/finish" && r.Method == "POST" && s.local(r):
+		var body struct {
+			ID string `json:"id"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if err := a.Updater.Finish(body.ID, a.Tunnels); err != nil {
+			fail(w, 409, "update_state", err.Error())
+			return
+		}
+		respond(w, 200, map[string]bool{"ok": true})
+	case r.URL.Path == "/api/control/setup-code" && r.Method == "GET" && s.local(r):
+		code, err := a.Auth.SetupCode(r.URL.Query().Get("renew") == "true")
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]string{"code": code})
+	case r.URL.Path == "/api/control/reset" && r.Method == "POST" && s.local(r):
+		if err := a.Auth.Reset(); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		if _, err := a.Auth.SetupCode(true); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]bool{"ok": true})
+	default:
+		fail(w, 404, "not_found", "endpoint not found")
+	}
+}
+func (s *Server) taskAPI(w http.ResponseWriter, r *http.Request) {
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/")
+	if len(parts) == 1 && r.Method == "GET" {
+		t, err := s.App.Tasks.Get(parts[0])
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, t)
+		return
+	}
+	if len(parts) == 2 && parts[1] == "cancel" && r.Method == "POST" {
+		if err := s.App.Tasks.Cancel(parts[0]); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	fail(w, 404, "not_found", "task endpoint not found")
+}
+func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	f, ok := w.(http.Flusher)
+	if !ok {
+		return
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		if !s.local(r) {
+			if _, ok := s.App.Auth.Check(sessionKey(r)); !ok {
+				return
+			}
+		}
+		snapshot := s.App.Cloudflare.Snapshot()
+		tunnels := map[string]any{"items": s.App.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error}
+		b, err := json.Marshal(map[string]any{"tasks": s.App.Tasks.List(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "tunnels": tunnels})
+		if err != nil {
+			return
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
+		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", b); err != nil {
+			return
+		}
+		f.Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.App.Shutdown:
+			return
+		case <-ticker.C:
+		}
+	}
+}
+func (s *Server) static(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "GET" && r.Method != "HEAD" {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	if name == "" || name == "overview" || name == "cloudflared" || name == "cloudflare" || name == "tunnels" || name == "migration" || name == "panel-update" || name == "settings" || name == "account" || name == "login" || name == "setup" {
+		name = "index.html"
+	}
+	data, err := fs.ReadFile(s.Assets, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if name == "index.html" {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	http.ServeContent(w, r, name, time.Time{}, strings.NewReader(string(data)))
+}

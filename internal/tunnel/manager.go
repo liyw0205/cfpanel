@@ -1,0 +1,902 @@
+package tunnel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflared"
+	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/store"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+)
+
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+var dnsLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
+var (
+	ErrInvalidInput = errors.New("invalid tunnel input")
+	ErrNotManaged   = errors.New("tunnel has no locally managed configuration")
+	ErrNotReady     = errors.New("tunnel configuration or credentials are not ready")
+)
+
+type Manager struct {
+	store         *store.Store
+	account       *cloudflared.Account
+	binary        *cloudflared.Manager
+	runtime       *Runtime
+	systemd       *systemdDriver
+	config        func() config.Config
+	mu            sync.Mutex
+	locks         map[string]*sync.Mutex
+	maintenance   sync.RWMutex
+	drainInterval time.Duration
+}
+
+func New(s *store.Store, account *cloudflared.Account, binary *cloudflared.Manager, cfg func() config.Config) (*Manager, error) {
+	r, err := NewRuntime(s)
+	if err != nil {
+		return nil, err
+	}
+	return &Manager{store: s, account: account, binary: binary, runtime: r, systemd: newSystemdDriver(s, cfg), config: cfg, locks: map[string]*sync.Mutex{}, drainInterval: 2 * time.Second}, nil
+}
+func (m *Manager) tunnelLock(id string) func() {
+	m.maintenance.RLock()
+	m.mu.Lock()
+	lock := m.locks[id]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		m.locks[id] = lock
+	}
+	m.mu.Unlock()
+	lock.Lock()
+	return func() { lock.Unlock(); m.maintenance.RUnlock() }
+}
+func validProtocol(v string) bool { return v == "auto" || v == "quic" || v == "http2" }
+func validDomain(domain string) bool {
+	if len(domain) > 253 || strings.HasSuffix(domain, ".") {
+		return false
+	}
+	labels := strings.Split(domain, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if len(label) > 63 || !dnsLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+func ValidDomain(domain string) bool { return validDomain(domain) }
+func ValidateInput(in Input) error {
+	if !namePattern.MatchString(in.Name) || cloudflared.ValidUUID(strings.ToLower(in.Name)) {
+		return errors.New("invalid tunnel name")
+	}
+	if !config.ValidOrigin(in.OriginURL) {
+		return errors.New("origin URL must be valid HTTP(S) without credentials")
+	}
+	if !validProtocol(in.Protocol) {
+		return errors.New("invalid tunnel protocol")
+	}
+	if in.Domain != "" && !validDomain(in.Domain) {
+		return errors.New("invalid DNS hostname")
+	}
+	if in.OverwriteDNS && in.Domain == "" {
+		return errors.New("DNS overwrite requires a hostname")
+	}
+	if in.OverwriteDNS && !in.ConfirmOverwriteDNS {
+		return errors.New("DNS overwrite requires separate confirmation")
+	}
+	return nil
+}
+func (m *Manager) configYAML(id, origin, protocol string) []byte {
+	cred := m.store.Path(filepath.Join("tunnels", id, "credentials.json"))
+	// JSON is a YAML subset accepted by cloudflared, with no string interpolation.
+	b, _ := json.MarshalIndent(struct {
+		Tunnel      string `json:"tunnel"`
+		Credentials string `json:"credentials-file"`
+		URL         string `json:"url"`
+		Protocol    string `json:"protocol"`
+	}{id, cred, origin, protocol}, "", "  ")
+	return append(b, '\n')
+}
+func credentialMatches(data []byte, id string) bool {
+	_, err := cloudflared.ParseTunnelCredentials(data, id)
+	return err == nil
+}
+
+func (m *Manager) localConfigState(st State) string {
+	if !config.ValidOrigin(st.OriginURL) || !validProtocol(st.Protocol) {
+		return "invalid"
+	}
+	b, err := m.store.Read(filepath.Join("tunnels", st.ID, "config.yml"), 64<<10)
+	if err != nil {
+		return "missing"
+	}
+	if string(b) != string(m.configYAML(st.ID, st.OriginURL, st.Protocol)) {
+		return "invalid"
+	}
+	if !credentialMatchesFile(m.store, st.ID) {
+		return "missing_credentials"
+	}
+	return "valid"
+}
+func (m *Manager) stateFor(remote cloudflared.RemoteTunnel, st State) View {
+	if st.ID == "" {
+		st = State{ID: remote.ID, Name: remote.Name, Revision: 1, Ownership: "remote_only", ConfigState: "missing_credentials", RuntimeMode: "none", AutoStart: false}
+	}
+	if remote.ID != "" {
+		st.Name = remote.Name
+		st.RemoteState = remote.RemoteState
+		st.Connections = remote.Connections
+		if st.CreatedAt.IsZero() {
+			st.CreatedAt = remote.CreatedAt
+		}
+	}
+	state, lastErr := m.runtime.State(st.ID)
+	if st.Ownership == "managed" && st.RuntimeMode == "systemd" {
+		info, err := m.systemd.Inspect(context.Background(), st.ID)
+		if err != nil {
+			state, lastErr = "unknown", err.Error()
+		} else {
+			state, lastErr, st.AutoStart = info.State, "", info.Enabled
+		}
+	}
+	st.RuntimeState = state
+	if lastErr != "" {
+		st.LastError = lastErr
+	}
+	if data, err := m.store.Read(filepath.Join("tunnels", st.ID, "credentials.json"), cloudflared.CredentialLimit); err == nil {
+		st.CredentialsPresent = credentialMatches(data, st.ID)
+		if !st.CredentialsPresent {
+			st.ConfigState = "invalid_credentials"
+		}
+	} else {
+		st.CredentialsPresent = false
+		if st.Ownership == "managed" {
+			st.ConfigState = "missing_credentials"
+		}
+	}
+	if st.Ownership == "managed" {
+		st.ConfigState = m.localConfigState(st)
+	}
+	return View{State: st, RemoteCreatedAt: remote.CreatedAt}
+}
+
+func (m *Manager) HasManagedTunnels() bool {
+	root, err := m.store.Mkdir("tunnels")
+	if err != nil {
+		return true
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 {
+			return true
+		}
+		if !entry.IsDir() || !cloudflared.ValidUUID(entry.Name()) {
+			continue
+		}
+		state, err := readState(m.store, entry.Name())
+		if err != nil || state.Ownership == "managed" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) List() []View {
+	byID := map[string]cloudflared.RemoteTunnel{}
+	for _, item := range m.account.Snapshot().Items {
+		byID[item.ID] = item
+	}
+	entries, _ := os.ReadDir(m.store.Path("tunnels"))
+	for _, entry := range entries {
+		if !entry.IsDir() || !cloudflared.ValidUUID(entry.Name()) {
+			continue
+		}
+		state, err := readState(m.store, entry.Name())
+		if err != nil {
+			continue
+		}
+		if _, ok := byID[state.ID]; !ok {
+			byID[state.ID] = cloudflared.RemoteTunnel{ID: state.ID, Name: state.Name, RemoteState: "unknown"}
+		}
+	}
+	items := make([]View, 0, len(byID))
+	for _, remote := range byID {
+		state, _ := readState(m.store, remote.ID)
+		items = append(items, m.stateFor(remote, state))
+	}
+	sortViews(items)
+	return items
+}
+func (m *Manager) Get(id string) (View, error) {
+	if !cloudflared.ValidUUID(id) {
+		return View{}, errors.New("invalid tunnel UUID")
+	}
+	for _, item := range m.List() {
+		if item.ID == id {
+			return item, nil
+		}
+	}
+	return View{}, os.ErrNotExist
+}
+func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[string]any, error) {
+	if err := ValidateInput(in); err != nil {
+		return nil, err
+	}
+	unlock := m.tunnelLock("create:" + strings.ToLower(in.Name))
+	defer unlock()
+	if !m.binary.Status(ctx).Usable {
+		return nil, cloudflared.ErrUnavailable
+	}
+	if err := run.Phase("checking_remote_name", true); err != nil {
+		return nil, err
+	}
+	snapshot, err := m.account.Refresh(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range snapshot.Items {
+		if strings.EqualFold(item.Name, in.Name) {
+			return nil, errors.New("a tunnel with this remote name already exists")
+		}
+	}
+	for _, item := range m.List() {
+		if item.Ownership == "managed" && strings.EqualFold(item.Name, in.Name) {
+			return nil, errors.New("a locally managed tunnel already uses this name")
+		}
+	}
+	if err := m.ensureCreateStageCapacity(); err != nil {
+		return nil, err
+	}
+	pendingDir := m.createStage(run.ID())
+	if _, err := m.store.Mkdir(pendingDir); err != nil {
+		return nil, err
+	}
+	intent := m.newCreateIntent(run, in)
+	if err := m.writeCreateIntent(pendingDir, intent); err != nil {
+		_ = m.store.RemoveTree(pendingDir)
+		return nil, err
+	}
+	credPath := m.store.Path(filepath.Join(pendingDir, ".cloudflared", "credentials.json"))
+	if err := m.setCreatePhase(pendingDir, &intent, "creating_remote", ""); err != nil {
+		return nil, err
+	}
+	if err := run.Phase("creating_remote_tunnel", false); err != nil {
+		return nil, err
+	}
+	remote, credentials, createErr := m.account.CreateRemote(ctx, in.Name, credPath)
+	result := map[string]any{"id": remote.ID, "name": in.Name, "tunnelCreated": createErr == nil, "configReady": false, "dnsConfigured": false, "started": false, "autoStart": in.AutoStart, "stagingTaskId": run.ID()}
+	partial := func(cause error) (map[string]any, error) { return result, tasks.Partial(cause, result) }
+	var phaseErr error
+	if remote.ID != "" {
+		phaseErr = m.setCreatePhase(pendingDir, &intent, "creating_remote", remote.ID)
+	}
+	if createErr != nil {
+		result["creationUncertain"] = true
+		if remote.ID != "" {
+			result["remoteObserved"] = remote.RemoteState != "unknown"
+		}
+		if phaseErr != nil {
+			result["recoveryRequired"] = true
+			createErr = errors.Join(createErr, fmt.Errorf("persist observed remote tunnel identity: %w", phaseErr))
+		}
+		return partial(createErr)
+	}
+	if phaseErr != nil {
+		return partial(phaseErr)
+	}
+	if err := m.setCreatePhase(pendingDir, &intent, "remote_created", remote.ID); err != nil {
+		return partial(err)
+	}
+	if err := m.setCreatePhase(pendingDir, &intent, "saving_local_configuration", remote.ID); err != nil {
+		return partial(err)
+	}
+	if err := run.Phase("saving_local_configuration", false); err != nil {
+		return partial(err)
+	}
+	base := filepath.Join("tunnels", remote.ID)
+	if _, err := m.store.Mkdir(base); err != nil {
+		return partial(err)
+	}
+	state := State{ID: remote.ID, Name: remote.Name, OriginURL: in.OriginURL, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
+	if err := writeState(m.store, state); err != nil {
+		return partial(err)
+	}
+	if err := m.store.Write(filepath.Join(base, "credentials.json"), credentials); err != nil {
+		return partial(err)
+	}
+	if err := m.store.Write(filepath.Join(base, "config.yml"), m.configYAML(remote.ID, in.OriginURL, in.Protocol)); err != nil {
+		return partial(err)
+	}
+	state.ConfigState, state.CredentialsPresent = "valid", true
+	if err := writeState(m.store, state); err != nil {
+		return partial(err)
+	}
+	result["configReady"] = true
+	if err := m.setCreatePhase(pendingDir, &intent, "config_ready", remote.ID); err != nil {
+		return partial(err)
+	}
+	if in.AutoStart && state.RuntimeMode == "systemd" {
+		if err := run.Phase("enabling_auto_start", false); err != nil {
+			return partial(err)
+		}
+		runtimeConfig, home, err := m.prepareSystemdRuntime(remote.ID)
+		if err == nil {
+			err = m.systemd.SetEnabled(ctx, remote.ID, m.binary.Binary(), runtimeConfig, home, true)
+		}
+		if err != nil {
+			state.AutoStart = false
+			if saveErr := writeState(m.store, state); saveErr != nil {
+				err = errors.Join(err, fmt.Errorf("save disabled auto-start state: %w", saveErr))
+			}
+			result["autoStart"] = false
+			return partial(fmt.Errorf("tunnel created but systemd auto-start could not be enabled: %w", err))
+		}
+	}
+	if in.Domain != "" {
+		if err := m.setCreatePhase(pendingDir, &intent, "configuring_dns", remote.ID); err != nil {
+			return partial(err)
+		}
+		if err := run.Phase("configuring_dns", false); err != nil {
+			return partial(err)
+		}
+		if err := m.account.RouteDNS(ctx, remote.ID, in.Domain, in.OverwriteDNS); err != nil {
+			return partial(fmt.Errorf("tunnel created but DNS configuration failed: %w", err))
+		}
+		result["dnsConfigured"] = true
+		state.DNSRoutes = []string{in.Domain}
+		state.Revision++
+		if err := writeState(m.store, state); err != nil {
+			return partial(err)
+		}
+		result["dnsConfigured"] = true
+		if err := m.setCreatePhase(pendingDir, &intent, "dns_configured", remote.ID); err != nil {
+			return partial(err)
+		}
+	}
+	if in.StartAfterCreate {
+		if err := m.setCreatePhase(pendingDir, &intent, "starting_tunnel", remote.ID); err != nil {
+			return partial(err)
+		}
+		if err := run.Phase("starting_tunnel", false); err != nil {
+			return partial(err)
+		}
+		if err := m.start(ctx, remote.ID); err != nil {
+			result["started"] = m.runtimeState(remote.ID) == "running"
+			return partial(fmt.Errorf("tunnel created but local start failed: %w", err))
+		}
+		result["started"] = true
+	}
+	if err := m.setCreatePhase(pendingDir, &intent, "completed", remote.ID); err != nil {
+		return partial(err)
+	}
+	m.reportCreateStageCleanup(run, pendingDir)
+	delete(result, "stagingTaskId")
+	_, _ = m.account.Refresh(context.WithoutCancel(ctx))
+	return result, nil
+}
+func (m *Manager) start(ctx context.Context, id string) error {
+	state, err := readState(m.store, id)
+	if err != nil {
+		return err
+	}
+	if state.Ownership != "managed" {
+		return ErrNotManaged
+	}
+	if m.localConfigState(state) != "valid" {
+		return ErrNotReady
+	}
+	if state.RuntimeMode != m.config().Runtime.Mode {
+		return errors.New("tunnel runtime mode differs from the current configuration; runtime switching is not automatic")
+	}
+	status := m.binary.Status(ctx)
+	if !status.Usable {
+		return cloudflared.ErrUnavailable
+	}
+	if state.RuntimeMode == "systemd" {
+		runtimeConfig, home, err := m.prepareSystemdRuntime(id)
+		if err != nil {
+			return err
+		}
+		if err := m.systemd.Start(ctx, id, m.binary.Binary(), runtimeConfig, home); err != nil {
+			return err
+		}
+	} else {
+		if m.runtimeState(id) == "running" {
+			return nil
+		}
+		if err := m.runtime.Start(ctx, id, m.binary.Binary()); err != nil {
+			return err
+		}
+	}
+	state.RuntimeState = m.runtimeState(id)
+	state.RestartRequired = false
+	state.LastError = ""
+	return writeState(m.store, state)
+}
+
+func (m *Manager) prepareSystemdRuntime(id string) (string, string, error) {
+	data, err := m.store.Read(filepath.Join("tunnels", id, "config.yml"), 64<<10)
+	if err != nil {
+		return "", "", err
+	}
+	if err := m.store.Write(filepath.Join("tunnels", id, "runtime.yml"), data); err != nil {
+		return "", "", err
+	}
+	home, err := m.store.Mkdir("cloudflare/home")
+	if err != nil {
+		return "", "", err
+	}
+	return m.store.Path(filepath.Join("tunnels", id, "runtime.yml")), home, nil
+}
+
+func credentialMatchesFile(s *store.Store, id string) bool {
+	data, err := s.Read(filepath.Join("tunnels", id, "credentials.json"), cloudflared.CredentialLimit)
+	return err == nil && credentialMatches(data, id)
+}
+func (m *Manager) checkRevision(id string, revision int64) (View, error) {
+	item, err := m.Get(id)
+	if err != nil {
+		return View{}, err
+	}
+	if item.Revision != revision {
+		return View{}, config.ErrRevision
+	}
+	return item, nil
+}
+
+func (m *Manager) Start(ctx context.Context, run *tasks.Run, id string, revision int64) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	if _, err := m.checkRevision(id, revision); err != nil {
+		return nil, err
+	}
+	if err := run.Phase("starting_tunnel", false); err != nil {
+		return nil, err
+	}
+	if err := m.start(ctx, id); err != nil {
+		if m.runtimeState(id) == "running" {
+			result := map[string]any{"id": id, "runtimeState": "running", "stateSaved": false}
+			return result, tasks.Partial(err, result)
+		}
+		return nil, err
+	}
+	return map[string]any{"id": id, "runtimeState": "running", "remoteConnected": "not_verified"}, nil
+}
+func (m *Manager) Stop(run *tasks.Run, id string, revision int64) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	if _, err := m.checkRevision(id, revision); err != nil {
+		return nil, err
+	}
+	if err := run.Phase("stopping_tunnel", false); err != nil {
+		return nil, err
+	}
+	state, err := readState(m.store, id)
+	if err != nil {
+		return nil, err
+	}
+	if state.Ownership != "managed" {
+		return nil, ErrNotManaged
+	}
+	if state.RuntimeMode != m.config().Runtime.Mode {
+		return nil, errors.New("tunnel runtime mode differs from the current configuration")
+	}
+	if state.RuntimeMode == "systemd" {
+		if err := m.systemd.Stop(context.Background(), id); err != nil {
+			return nil, err
+		}
+	} else if err := m.runtime.Stop(id); err != nil {
+		return nil, err
+	}
+	state.RuntimeState = "stopped"
+	state.LastError = ""
+	if err := writeState(m.store, state); err != nil {
+		result := map[string]any{"id": id, "runtimeState": "stopped", "stateSaved": false}
+		return result, tasks.Partial(err, result)
+	}
+	return map[string]any{"id": id, "runtimeState": "stopped", "autoStart": state.AutoStart}, nil
+}
+func (m *Manager) Restart(ctx context.Context, run *tasks.Run, id string, revision int64) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if item.Ownership != "managed" {
+		return nil, ErrNotManaged
+	}
+	if m.config().Runtime.Mode != item.RuntimeMode {
+		return nil, errors.New("tunnel runtime mode differs from the current configuration")
+	}
+	if m.localConfigState(item.State) != "valid" {
+		return nil, ErrNotReady
+	}
+	if !m.binary.Status(ctx).Usable {
+		return nil, cloudflared.ErrUnavailable
+	}
+	if err := run.Phase("restarting_tunnel", false); err != nil {
+		return nil, err
+	}
+	if item.RuntimeMode == "systemd" {
+		runtimeConfig, home, err := m.prepareSystemdRuntime(id)
+		if err != nil {
+			return nil, err
+		}
+		if err := m.systemd.Restart(ctx, id, m.binary.Binary(), runtimeConfig, home); err != nil {
+			result := map[string]any{"id": id, "runtimeState": m.runtimeState(id)}
+			return result, tasks.Partial(err, result)
+		}
+		state, err := readState(m.store, id)
+		if err != nil {
+			return nil, err
+		}
+		state.RuntimeState, state.RestartRequired, state.LastError = m.runtimeState(id), false, ""
+		if err := writeState(m.store, state); err != nil {
+			result := map[string]any{"id": id, "runtimeState": m.runtimeState(id), "stateSaved": false}
+			return result, tasks.Partial(err, result)
+		}
+	} else {
+		if err := m.runtime.Stop(id); err != nil {
+			return nil, err
+		}
+		if err := m.start(ctx, id); err != nil {
+			result := map[string]any{"id": id, "runtimeState": m.runtimeState(id)}
+			return result, tasks.Partial(err, result)
+		}
+	}
+	return map[string]any{"id": id, "runtimeState": m.runtimeState(id)}, nil
+}
+func (m *Manager) SetAutoStart(run *tasks.Run, id string, revision int64, enabled bool) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	if _, err := m.checkRevision(id, revision); err != nil {
+		return nil, err
+	}
+	if err := run.Phase("updating_start_policy", false); err != nil {
+		return nil, err
+	}
+	state, err := readState(m.store, id)
+	if err != nil {
+		return nil, err
+	}
+	if state.Ownership != "managed" {
+		return nil, ErrNotManaged
+	}
+	if state.RuntimeMode != m.config().Runtime.Mode {
+		return nil, errors.New("tunnel runtime mode differs from the current configuration")
+	}
+	if enabled && m.localConfigState(state) != "valid" {
+		return nil, ErrNotReady
+	}
+	if state.RuntimeMode == "systemd" {
+		if enabled {
+			if !m.binary.Status(context.Background()).Usable {
+				return nil, cloudflared.ErrUnavailable
+			}
+			runtimeConfig, home, err := m.prepareSystemdRuntime(id)
+			if err != nil {
+				return nil, err
+			}
+			if err := m.systemd.SetEnabled(context.Background(), id, m.binary.Binary(), runtimeConfig, home, true); err != nil {
+				return nil, err
+			}
+		} else if err := m.systemd.SetEnabled(context.Background(), id, "", "", "", false); err != nil {
+			return nil, err
+		}
+	}
+	state.AutoStart = enabled
+	state.Revision++
+	if err := writeState(m.store, state); err != nil {
+		return nil, err
+	}
+	return map[string]any{"id": id, "autoStart": enabled, "runtimeState": m.runtimeState(id)}, nil
+}
+func (m *Manager) runtimeState(id string) string {
+	state, err := readState(m.store, id)
+	if err == nil && state.Ownership == "managed" && state.RuntimeMode == "systemd" {
+		info, err := m.systemd.Inspect(context.Background(), id)
+		if err != nil {
+			return "unknown"
+		}
+		return info.State
+	}
+	stateValue, _ := m.runtime.State(id)
+	return stateValue
+}
+
+func runtimeIsActive(state string) bool {
+	return state == "running" || state == "starting" || state == "stopping" || state == "backoff"
+}
+
+func (m *Manager) Patch(run *tasks.Run, id string, p Patch) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	if err := run.Phase("saving_configuration", false); err != nil {
+		return nil, err
+	}
+	state, err := readState(m.store, id)
+	if err != nil {
+		return nil, err
+	}
+	if state.Revision != p.Revision {
+		return nil, config.ErrRevision
+	}
+	if state.Ownership != "managed" {
+		return nil, ErrNotManaged
+	}
+	if p.OriginURL != "" && !config.ValidOrigin(p.OriginURL) {
+		return nil, errors.New("invalid origin URL")
+	}
+	if p.Protocol != "" && !validProtocol(p.Protocol) {
+		return nil, errors.New("invalid tunnel protocol")
+	}
+	if len(p.DisplayName) > 128 || !safeDisplayName(p.DisplayName) {
+		return nil, errors.New("invalid display name")
+	}
+	if p.OriginURL != "" {
+		state.OriginURL = p.OriginURL
+	}
+	if p.Protocol != "" {
+		state.Protocol = p.Protocol
+	}
+	state.DisplayName = p.DisplayName
+	if !config.ValidOrigin(state.OriginURL) || !validProtocol(state.Protocol) {
+		return nil, ErrInvalidInput
+	}
+	configPath := filepath.Join("tunnels", id, "config.yml")
+	oldConfig, readErr := m.store.Read(configPath, 64<<10)
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return nil, readErr
+	}
+	state.Revision++
+	state.RestartRequired = m.runtime.Active(id) || runtimeIsActive(m.runtimeState(id))
+	if err := m.store.Write(configPath, m.configYAML(id, state.OriginURL, state.Protocol)); err != nil {
+		return nil, err
+	}
+	if err := writeState(m.store, state); err != nil {
+		var restoreErr error
+		if readErr == nil {
+			restoreErr = m.store.Write(configPath, oldConfig)
+		} else {
+			restoreErr = m.store.Remove(configPath)
+		}
+		if restoreErr != nil {
+			return nil, errors.New("state save and configuration restore failed; inspect local files")
+		}
+		return nil, err
+	}
+	return map[string]any{"id": id, "revision": state.Revision, "restartRequired": state.RestartRequired}, nil
+}
+func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revision int64, confirmName string) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	if _, err := m.checkRevision(id, revision); err != nil {
+		return nil, err
+	}
+	if err := run.Phase("checking_tunnel", true); err != nil {
+		return nil, err
+	}
+	state, stateErr := readState(m.store, id)
+	if stateErr != nil && !errors.Is(stateErr, os.ErrNotExist) {
+		return nil, stateErr
+	}
+	snapshot, refreshErr := m.account.Refresh(ctx)
+	if refreshErr != nil {
+		return nil, refreshErr
+	}
+	var remote *cloudflared.RemoteTunnel
+	for i := range snapshot.Items {
+		if snapshot.Items[i].ID == id {
+			remote = &snapshot.Items[i]
+			break
+		}
+	}
+	name := confirmName
+	if remote != nil {
+		name = remote.Name
+	} else if stateErr == nil {
+		name = state.Name
+	} else {
+		return nil, os.ErrNotExist
+	}
+	if confirmName != name {
+		return nil, errors.New("confirmation name does not match tunnel")
+	}
+	result := map[string]any{"id": id, "name": name, "remoteDeleted": remote == nil, "remoteAlreadyAbsent": remote == nil, "localCleaned": false, "dnsPreserved": true}
+	wasRunning := stateErr == nil && state.Ownership == "managed" && (m.runtime.Active(id) || runtimeIsActive(m.runtimeState(id)))
+	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+	defer cancel()
+	if stateErr == nil && state.Ownership == "managed" {
+		if state.RuntimeMode != m.config().Runtime.Mode {
+			return nil, errors.New("tunnel runtime mode differs from the current configuration")
+		}
+		if err := run.Phase("stopping_local_tunnel", false); err != nil {
+			return nil, err
+		}
+		if state.RuntimeMode == "systemd" {
+			if err := m.systemd.Stop(deleteCtx, id); err != nil {
+				return nil, err
+			}
+		} else if err := m.runtime.Stop(id); err != nil {
+			return nil, err
+		}
+		result["localStopped"] = true
+		if wasRunning && remote != nil {
+			if err := run.Phase("waiting_remote_disconnect", false); err != nil {
+				return result, tasks.Partial(err, result)
+			}
+			drained, err := m.waitRemoteDrain(deleteCtx, id)
+			if err != nil {
+				return result, tasks.Partial(err, result)
+			}
+			remote = drained
+			if remote == nil {
+				result["remoteDeleted"], result["remoteAlreadyAbsent"] = true, true
+			}
+		}
+	}
+	if remote != nil {
+		if err := run.Phase("deleting_remote_tunnel", false); err != nil {
+			return result, err
+		}
+		if err := m.account.DeleteRemote(deleteCtx, id); err != nil {
+			if wasRunning {
+				return result, tasks.Partial(err, result)
+			}
+			return result, err
+		}
+		result["remoteDeleted"] = true
+	}
+	if stateErr == nil {
+		if err := run.Phase("cleaning_local_tunnel", false); err != nil {
+			return result, tasks.Partial(err, result)
+		}
+		if state.Ownership == "managed" && state.RuntimeMode == "systemd" {
+			if err := m.systemd.Remove(deleteCtx, id); err != nil {
+				result["cleanupPending"] = true
+				return result, tasks.Partial(err, result)
+			}
+		}
+		if err := m.store.RemoveTree(filepath.Join("tunnels", id)); err != nil {
+			result["cleanupPending"] = true
+			return result, tasks.Partial(err, result)
+		}
+		result["localCleaned"] = true
+	}
+	if _, err := m.account.Refresh(deleteCtx); err != nil {
+		return result, tasks.Partial(err, result)
+	}
+	return result, nil
+}
+func (m *Manager) DNS(ctx context.Context, run *tasks.Run, id string, revision int64, domain string, overwrite bool) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if !validDomain(domain) {
+		return nil, errors.New("invalid DNS hostname")
+	}
+	if err := run.Phase("configuring_dns", false); err != nil {
+		return nil, err
+	}
+	if err := m.account.RouteDNS(ctx, id, domain, overwrite); err != nil {
+		return nil, err
+	}
+	state, err := readState(m.store, id)
+	if errors.Is(err, os.ErrNotExist) {
+		state = item.State
+		err = nil
+	}
+	if err == nil {
+		found := false
+		for _, item := range state.DNSRoutes {
+			if strings.EqualFold(item, domain) {
+				found = true
+			}
+		}
+		if !found {
+			state.DNSRoutes = append(state.DNSRoutes, domain)
+		}
+		state.Revision++
+		if err := writeState(m.store, state); err != nil {
+			return map[string]any{"id": id, "dnsConfigured": true}, tasks.Partial(err, map[string]any{"id": id, "dnsConfigured": true})
+		}
+	}
+	if err != nil {
+		result := map[string]any{"id": id, "domain": domain, "dnsConfigured": true, "stateSaved": false}
+		return result, tasks.Partial(err, result)
+	}
+	return map[string]any{"id": id, "domain": domain, "dnsConfigured": true}, nil
+}
+func (m *Manager) Logs(id string, limit int) (map[string]any, error) {
+	if !cloudflared.ValidUUID(id) {
+		return nil, errors.New("invalid tunnel UUID")
+	}
+	item, err := m.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if item.RuntimeMode == "systemd" && item.Ownership == "managed" {
+		lines, cursor, err := m.systemd.Logs(context.Background(), id, limit, logSecrets(m.store, id))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "state": item.RuntimeState, "lastError": item.LastError, "lines": lines, "cursor": cursor}, nil
+	}
+	lines, cursor, err := logSnapshot(m.store, id, limit, logSecrets(m.store, id))
+	if err != nil {
+		return nil, err
+	}
+	state, lastErr := m.runtime.State(id)
+	return map[string]any{"id": id, "state": state, "lastError": lastErr, "lines": lines, "cursor": cursor.String()}, nil
+}
+
+func (m *Manager) LogsSince(id, cursor string, limit int) (map[string]any, error) {
+	if !cloudflared.ValidUUID(id) {
+		return nil, errors.New("invalid tunnel UUID")
+	}
+	item, err := m.Get(id)
+	if err != nil {
+		return nil, err
+	}
+	if item.RuntimeMode == "systemd" && item.Ownership == "managed" {
+		lines, next, reset, err := m.systemd.LogsSince(context.Background(), id, cursor, limit, logSecrets(m.store, id))
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "state": item.RuntimeState, "lastError": item.LastError, "lines": lines, "cursor": next, "reset": reset}, nil
+	}
+	lines, next, reset, err := readLogsSince(m.store, id, cursor, limit, logSecrets(m.store, id))
+	if err != nil {
+		return nil, err
+	}
+	state, lastErr := m.runtime.State(id)
+	return map[string]any{"id": id, "state": state, "lastError": lastErr, "lines": lines, "cursor": next, "reset": reset}, nil
+}
+func (m *Manager) HasRunning() bool {
+	if m.runtime.HasActive() {
+		return true
+	}
+	for _, item := range m.List() {
+		if item.Ownership == "managed" && runtimeIsActive(item.RuntimeState) {
+			return true
+		}
+	}
+	return false
+}
+func (m *Manager) Restore(ctx context.Context) error {
+	for _, item := range m.List() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if item.Ownership == "managed" && item.RuntimeMode == "process" && item.AutoStart && item.ConfigState == "valid" {
+			unlock := m.tunnelLock(item.ID)
+			if err := m.start(ctx, item.ID); err != nil {
+				state, _ := readState(m.store, item.ID)
+				state.RuntimeState = "failed"
+				state.LastError = "automatic startup failed"
+				_ = writeState(m.store, state)
+			}
+			unlock()
+		}
+	}
+	return nil
+}
+func (m *Manager) Close() error { return m.runtime.Close() }

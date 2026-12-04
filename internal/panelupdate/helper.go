@@ -1,0 +1,546 @@
+package panelupdate
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/service"
+	"github.com/liyw0205/cfpanel/internal/store"
+	"github.com/liyw0205/cfpanel/internal/tunnel"
+)
+
+var updateIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
+
+func copyFile(source, destination string, mode os.FileMode) error {
+	info, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return errors.New("update source is not a regular file")
+	}
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	syncErr := out.Sync()
+	closeErr := out.Close()
+	if err := errors.Join(copyErr, syncErr, closeErr); err != nil {
+		_ = os.Remove(destination)
+		return err
+	}
+	return nil
+}
+
+func securePlanPath(dir, id string) (string, error) {
+	if !updateIDPattern.MatchString(id) {
+		return "", errors.New("invalid CFPanel update identifier")
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil || filepath.Clean(real) != filepath.Clean(root) {
+		return "", errors.New("update data directory path is not canonical")
+	}
+	current := root
+	for _, part := range []string{"updates", "cfpanel", id, "plan.json"} {
+		current = filepath.Join(current, part)
+		info, statErr := os.Lstat(current)
+		if statErr != nil {
+			return "", statErr
+		}
+		if info.Mode()&os.ModeSymlink != 0 || part != "plan.json" && !info.IsDir() || part == "plan.json" && !info.Mode().IsRegular() {
+			return "", errors.New("unsafe CFPanel update plan path")
+		}
+	}
+	return current, nil
+}
+
+func readPlan(dir, id string) (Plan, error) {
+	return readPlanForTarget(dir, id, runtime.GOOS+"-"+runtime.GOARCH)
+}
+
+func readPlanForTarget(dir, id, target string) (Plan, error) {
+	path, err := securePlanPath(dir, id)
+	if err != nil {
+		return Plan{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Plan{}, err
+	}
+	var plan Plan
+	if err := json.Unmarshal(data, &plan); err != nil {
+		return Plan{}, err
+	}
+	absolute, _ := filepath.Abs(dir)
+	base := filepath.Join(absolute, "updates", "cfpanel", id)
+	if plan.Schema != 1 || plan.ID != id || plan.DataDir != absolute || plan.Helper != filepath.Join(base, "helper") || plan.Staged != filepath.Join(base, "new-cfpanel") || !filepath.IsAbs(plan.Executable) || !validVersion(plan.Version) || !SupportedTarget(plan.Target) || plan.Target != target || len(plan.Critical) > 512 || len(plan.Running) > 256 {
+		return Plan{}, errors.New("invalid CFPanel update plan")
+	}
+	return plan, nil
+}
+
+func verifyHelperIdentity(plan Plan) error {
+	running, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return verifyHelperIdentityAt(running, plan)
+}
+
+func verifyHelperIdentityAt(running string, plan Plan) error {
+	resolved, err := filepath.EvalSymlinks(running)
+	if err != nil || filepath.Clean(resolved) != filepath.Clean(plan.Helper) {
+		return errors.New("CFPanel update helper path does not match its plan")
+	}
+	helperHash, err := hashFile(plan.Helper, maxBinarySize)
+	if err != nil || helperHash != plan.OldHash {
+		return errors.New("CFPanel update helper identity does not match the installed binary")
+	}
+	return nil
+}
+
+func recordRollback(s *store.Store, state *State, cause error) error {
+	state.Phase, state.ChangedAt = "rolled_back", time.Now().UTC()
+	state.Error = "CFPanel 更新未切换，旧程序保持可用: " + cause.Error()
+	now := time.Now().UTC()
+	state.FinishedAt = &now
+	return s.WriteJSON(statePath, *state)
+}
+
+type helperOps struct {
+	target       string
+	waitTimeout  time.Duration
+	pollInterval time.Duration
+	sleep        func(time.Duration)
+	rename       func(string, string) error
+	connect      func(string) (*service.Client, error)
+	start        func(string, string) (*service.Client, error)
+	stop         func(string) error
+	verify       func(*service.Client, Plan) error
+	finish       func(*service.Client, string) error
+	verifyHelper func(Plan) error
+}
+
+type rollbackHelperOps struct {
+	target       string
+	waitTimeout  time.Duration
+	pollInterval time.Duration
+	sleep        func(time.Duration)
+	rename       func(string, string) error
+	connect      func(string) (*service.Client, error)
+	start        func(string, string) (*service.Client, error)
+	verifySelf   func(Plan) error
+}
+
+func RunHelper(dir, id string) error {
+	ops := helperOps{
+		target:       runtime.GOOS + "-" + runtime.GOARCH,
+		connect:      service.Connect,
+		start:        service.StartExecutable,
+		stop:         service.Stop,
+		verify:       verifyNewService,
+		finish:       completeNewService,
+		verifyHelper: verifyHelperIdentity,
+		rename:       os.Rename,
+	}
+	return runHelper(dir, id, ops)
+}
+
+func runHelper(dir, id string, ops helperOps) error {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	plan, err := readPlanForTarget(absolute, id, ops.target)
+	if err != nil {
+		return err
+	}
+	if ops.waitTimeout <= 0 {
+		ops.waitTimeout = 45 * time.Second
+	}
+	if ops.pollInterval <= 0 {
+		ops.pollInterval = 100 * time.Millisecond
+	}
+	if ops.sleep == nil {
+		ops.sleep = time.Sleep
+	}
+	if ops.rename == nil {
+		ops.rename = os.Rename
+	}
+	oldRestarted := false
+	defer func() {
+		if !oldRestarted {
+			if _, connectErr := ops.connect(absolute); connectErr != nil {
+				if installedHash, hashErr := hashFile(plan.Executable, maxBinarySize); hashErr == nil && installedHash == plan.OldHash {
+					_, _ = ops.start(absolute, plan.Executable)
+				}
+			}
+		}
+	}()
+	if err := ops.verifyHelper(plan); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(ops.waitTimeout)
+	var s *store.Store
+	for time.Now().Before(deadline) {
+		if _, err := ops.connect(absolute); err == nil {
+			ops.sleep(ops.pollInterval)
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(absolute, "instance.json")); !errors.Is(err, os.ErrNotExist) {
+			ops.sleep(ops.pollInterval)
+			continue
+		}
+		s, err = store.Open(absolute)
+		if err == nil {
+			break
+		}
+		ops.sleep(ops.pollInterval)
+	}
+	if s == nil {
+		return errors.New("old CFPanel service did not release its data directory")
+	}
+	var state State
+	if err := s.ReadJSON(statePath, &state); err != nil {
+		s.Close()
+		return err
+	}
+	if state.ID != id || state.Phase != "restarting" {
+		s.Close()
+		return errors.New("CFPanel update state changed before replacement")
+	}
+	failBeforeSwitch := func(cause error) error {
+		persistErr := recordRollback(s, &state, cause)
+		closeErr := s.Close()
+		return errors.Join(cause, persistErr, closeErr)
+	}
+	if _, err := s.Mkdir(filepath.Join("updates", "cfpanel")); err != nil {
+		return failBeforeSwitch(err)
+	}
+	currentOldHash, err := hashFile(plan.Executable, maxBinarySize)
+	if err != nil || currentOldHash != plan.OldHash {
+		return failBeforeSwitch(errors.New("installed CFPanel binary changed during update"))
+	}
+	stagedHash, err := hashFile(plan.Staged, maxBinarySize)
+	if err != nil || stagedHash != plan.NewHash {
+		return failBeforeSwitch(errors.New("staged CFPanel binary changed during update"))
+	}
+	if err := criticalMatches(plan.Critical, s); err != nil {
+		return failBeforeSwitch(err)
+	}
+	runtimeRecord := struct {
+		Schema  int                           `json:"schema"`
+		DataDir string                        `json:"dataDir"`
+		Update  string                        `json:"updateId"`
+		Running []tunnel.PanelRuntimeSnapshot `json:"running"`
+	}{Schema: 1, DataDir: absolute, Update: id, Running: plan.Running}
+	if err := s.WriteJSON("updates/cfpanel/runtime.json", runtimeRecord); err != nil {
+		return failBeforeSwitch(err)
+	}
+	replacement := plan.Executable + ".new-" + id
+	backup := plan.Executable + ".previous-" + id
+	if err := copyFile(plan.Staged, replacement, 0700); err != nil {
+		return failBeforeSwitch(err)
+	}
+	if err := copyFile(plan.Executable, backup, 0700); err != nil {
+		_ = os.Remove(replacement)
+		return failBeforeSwitch(err)
+	}
+	backupHash, err := hashFile(backup, maxBinarySize)
+	if err != nil || backupHash != plan.OldHash {
+		_ = os.Remove(replacement)
+		_ = os.Remove(backup)
+		return failBeforeSwitch(errors.New("CFPanel rollback copy does not match the installed binary"))
+	}
+	if err := store.SyncDirectory(filepath.Dir(plan.Executable)); err != nil {
+		_ = os.Remove(replacement)
+		_ = os.Remove(backup)
+		return failBeforeSwitch(err)
+	}
+	if err := ops.rename(replacement, plan.Executable); err != nil {
+		_ = os.Remove(replacement)
+		_ = os.Remove(backup)
+		return failBeforeSwitch(errors.New("cannot atomically replace installed CFPanel executable; stop external supervisors before updating"))
+	}
+	switchErr := store.SyncDirectory(filepath.Dir(plan.Executable))
+	s.Close()
+	var newClient *service.Client
+	startErr := switchErr
+	if startErr == nil {
+		newClient, startErr = ops.start(absolute, plan.Executable)
+	}
+	if startErr == nil {
+		startErr = ops.verify(newClient, plan)
+	}
+	if startErr == nil {
+		s = &store.Store{Dir: absolute}
+		if err := ops.finish(newClient, id); err != nil {
+			startErr = fmt.Errorf("publish CFPanel update completion: %w", err)
+		} else {
+			_ = os.Remove(backup)
+			oldRestarted = true
+			return nil
+		}
+	}
+	if newClient != nil {
+		if err := ops.stop(absolute); err != nil {
+			return fmt.Errorf("CFPanel update health check failed and new service could not stop: %w", err)
+		}
+	}
+	s, err = store.Open(absolute)
+	if err != nil {
+		return err
+	}
+	state.Phase, state.ChangedAt, state.Error = "rollback", time.Now().UTC(), startErr.Error()
+	if err := s.WriteJSON(statePath, state); err != nil {
+		closeErr := s.Close()
+		return errors.Join(fmt.Errorf("persist CFPanel rollback intent: %w", err), startErr, closeErr)
+	}
+	if err = ops.rename(backup, plan.Executable); err != nil {
+		s.Close()
+		return fmt.Errorf("CFPanel update rollback could not atomically restore the old executable: %w", err)
+	}
+	if err = store.SyncDirectory(filepath.Dir(plan.Executable)); err != nil {
+		s.Close()
+		return err
+	}
+	state.Phase, state.ChangedAt, state.Error = "rolled_back", time.Now().UTC(), "新版本健康检查失败，已恢复旧程序: "+startErr.Error()
+	now := time.Now().UTC()
+	state.FinishedAt = &now
+	if err = s.WriteJSON(statePath, state); err != nil {
+		s.Close()
+		return err
+	}
+	s.Close()
+	if _, err := ops.start(absolute, plan.Executable); err != nil {
+		return fmt.Errorf("previous CFPanel executable restored but service restart failed: %w", err)
+	}
+	oldRestarted = true
+	return fmt.Errorf("CFPanel update rolled back: %w", startErr)
+}
+
+func RunRollbackHelper(dir, id string) error {
+	ops := rollbackHelperOps{
+		target:       runtime.GOOS + "-" + runtime.GOARCH,
+		connect:      service.Connect,
+		start:        service.StartExecutable,
+		verifySelf:   verifyUpdatedHelperIdentity,
+		rename:       os.Rename,
+		waitTimeout:  45 * time.Second,
+		pollInterval: 100 * time.Millisecond,
+		sleep:        time.Sleep,
+	}
+	return runRollbackHelper(dir, id, ops)
+}
+
+func verifyUpdatedHelperIdentity(plan Plan) error {
+	running, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	running, err = filepath.EvalSymlinks(running)
+	if err != nil || filepath.Clean(running) != filepath.Clean(plan.Executable) {
+		return errors.New("CFPanel rollback helper path does not match its plan")
+	}
+	runningHash, err := hashFile(plan.Executable, maxBinarySize)
+	if err != nil || runningHash != plan.NewHash {
+		return errors.New("CFPanel rollback helper binary does not match the new update digest")
+	}
+	return nil
+}
+
+func runRollbackHelper(dir, id string, ops rollbackHelperOps) error {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	plan, err := readPlanForTarget(absolute, id, ops.target)
+	if err != nil {
+		return err
+	}
+	if ops.waitTimeout <= 0 {
+		ops.waitTimeout = 45 * time.Second
+	}
+	if ops.pollInterval <= 0 {
+		ops.pollInterval = 100 * time.Millisecond
+	}
+	if ops.sleep == nil {
+		ops.sleep = time.Sleep
+	}
+	if ops.rename == nil {
+		ops.rename = os.Rename
+	}
+	oldStarted := false
+	defer func() {
+		if oldStarted {
+			return
+		}
+		if _, connectErr := ops.connect(absolute); connectErr == nil {
+			return
+		}
+		if installedHash, hashErr := hashFile(plan.Executable, maxBinarySize); hashErr == nil && installedHash == plan.OldHash {
+			if err := criticalMatches(plan.Critical, &store.Store{Dir: absolute}); err == nil {
+				_, _ = ops.start(absolute, plan.Executable)
+			}
+		}
+	}()
+	if err := ops.verifySelf(plan); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(ops.waitTimeout)
+	var s *store.Store
+	for time.Now().Before(deadline) {
+		if _, err := ops.connect(absolute); err == nil {
+			ops.sleep(ops.pollInterval)
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(absolute, "instance.json")); !errors.Is(err, os.ErrNotExist) {
+			ops.sleep(ops.pollInterval)
+			continue
+		}
+		s, err = store.Open(absolute)
+		if err == nil {
+			break
+		}
+		ops.sleep(ops.pollInterval)
+	}
+	if s == nil {
+		return errors.New("updated CFPanel service did not release its data directory for rollback")
+	}
+	var state State
+	if err := s.ReadJSON(statePath, &state); err != nil {
+		s.Close()
+		return err
+	}
+	if state.ID != id || state.Phase != "rollback" && state.Phase != "rolled_back" {
+		s.Close()
+		return errors.New("CFPanel rollback state changed before recovery")
+	}
+	if err := criticalMatches(plan.Critical, s); err != nil {
+		s.Close()
+		return err
+	}
+	currentHash, err := hashFile(plan.Executable, maxBinarySize)
+	if err != nil {
+		s.Close()
+		return err
+	}
+	if currentHash == plan.NewHash {
+		if state.Phase != "rollback" {
+			s.Close()
+			return errors.New("rolled-back CFPanel state still has the new executable installed")
+		}
+		backup := plan.Executable + ".previous-" + id
+		backupHash, err := hashFile(backup, maxBinarySize)
+		if err != nil || backupHash != plan.OldHash {
+			s.Close()
+			return errors.New("verified previous CFPanel executable is unavailable for rollback")
+		}
+		state.Phase, state.ChangedAt, state.Error = "rollback", time.Now().UTC(), "resuming interrupted CFPanel binary rollback"
+		if err := s.WriteJSON(statePath, state); err != nil {
+			s.Close()
+			return err
+		}
+		if err := ops.rename(backup, plan.Executable); err != nil {
+			s.Close()
+			return fmt.Errorf("cannot restore previous CFPanel executable: %w", err)
+		}
+		if err := store.SyncDirectory(filepath.Dir(plan.Executable)); err != nil {
+			s.Close()
+			return err
+		}
+	} else if currentHash != plan.OldHash {
+		s.Close()
+		return errors.New("installed CFPanel executable matches neither side of the rollback plan")
+	}
+	state.Phase, state.ChangedAt, state.Error = "rolled_back", time.Now().UTC(), "旧版 CFPanel 已恢复"
+	now := time.Now().UTC()
+	state.FinishedAt = &now
+	if err := s.WriteJSON(statePath, state); err != nil {
+		s.Close()
+		return err
+	}
+	if err := s.Close(); err != nil {
+		return err
+	}
+	if _, err := ops.start(absolute, plan.Executable); err != nil {
+		return fmt.Errorf("previous CFPanel executable restored but service restart failed: %w", err)
+	}
+	oldStarted = true
+	return nil
+}
+
+func completeNewService(client *service.Client, id string) error {
+	if _, err := client.Request("POST", "/api/control/panel-update/finish", map[string]string{"id": id}); err == nil {
+		return nil
+	} else {
+		data, statusErr := client.Request("GET", "/api/panel-update/state", nil)
+		if statusErr != nil {
+			return errors.Join(err, statusErr)
+		}
+		var state State
+		if json.Unmarshal(data, &state) == nil && state.ID == id && state.Phase == "succeeded" {
+			return nil
+		}
+		return err
+	}
+}
+
+func verifyNewService(client *service.Client, plan Plan) error {
+	if client == nil {
+		return errors.New("updated CFPanel service did not start")
+	}
+	transport := &http.Transport{Proxy: nil}
+	health := &http.Client{Timeout: 3 * time.Second, Transport: transport}
+	resp, err := health.Get("http://" + client.Instance.Address + "/readyz")
+	if err != nil {
+		transport.CloseIdleConnections()
+		return fmt.Errorf("updated CFPanel readiness request failed: %w", err)
+	}
+	resp.Body.Close()
+	transport.CloseIdleConnections()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("updated CFPanel readiness returned HTTP %d", resp.StatusCode)
+	}
+	data, err := client.Request("GET", "/api/status", nil)
+	if err != nil {
+		return err
+	}
+	var info struct {
+		Version    string `json:"version"`
+		DataDir    string `json:"dataDir"`
+		Port       int    `json:"port"`
+		InstanceID string `json:"instanceId"`
+	}
+	if json.Unmarshal(data, &info) != nil || info.Version != plan.Version || info.DataDir != plan.DataDir || info.InstanceID != client.Instance.ID || info.Port < 1 {
+		return errors.New("updated CFPanel identity check failed")
+	}
+	version, err := exec.Command(plan.Executable, "version").Output()
+	if err != nil {
+		return fmt.Errorf("updated CFPanel version command failed: %w", err)
+	}
+	if strings.TrimSpace(string(version)) != plan.Version {
+		return errors.New("updated CFPanel executable reports a different version")
+	}
+	return criticalMatches(plan.Critical, &store.Store{Dir: plan.DataDir})
+}
