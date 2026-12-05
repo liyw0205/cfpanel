@@ -2,7 +2,7 @@
 
 默认 Web 端口为 `19119`。一键脚本从 GitHub Releases 下载工作流打包的对应平台 ZIP 和 SHA-256 校验文件，验证后安装，不下载源码、不在本机编译。命令中的 `main` 只是脚本来源；程序版本默认取最新已发布稳定版，也可显式指定。
 
-Windows/Termux 的新管理功能当前在 `main`，`v0.1.0` 安装包不包含这些功能。新版本 tag 触发工作流并完成 Release 发布后，一键脚本才会下载包含新功能的安装包。
+Windows/Termux 的隧道进程托管和 Termux pkg 管理从 `v0.2.0` 开始提供。一键脚本默认安装最新稳定版，`v0.1.0` 安装包不包含这些新功能。
 
 ## 支持的系统与架构
 
@@ -39,7 +39,7 @@ Linux 需要 `curl`、`unzip`、`sha256sum`，缺少时先用发行版包管理�
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh -o "$HOME/cfpanel-install.sh"
-CFPANEL_VERSION=v0.1.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" sh "$HOME/cfpanel-install.sh"
+CFPANEL_VERSION=v0.2.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" sh "$HOME/cfpanel-install.sh"
 ```
 
 重复安装前停止服务。脚本只安装程序与公开文件，保留 `data/`，不自动启动、授权或修改管理 Token。默认数据目录仍是启动工作目录下的 `.cfpanel/`；上面的 `--data-dir` 是显式指定，不是改变默认值。
@@ -62,14 +62,14 @@ CFPANEL_VERSION=v0.1.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" sh "$HOME/cfpane
 指定版本与目录：
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.1.0 -InstallDir 'C:\Apps\CFPanel'
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.2.0 -InstallDir 'C:\Apps\CFPanel'
 ```
 
 脚本检查 ZIP 文件列表和 SHA-256，不要求管理员权限，不注册 Windows 系统服务。更新前先停止 CFPanel；失败时不会用未校验文件覆盖已安装程序。
 
 ## Termux 的 cloudflared
 
-使用当前源码或包含新支持的后续 Release，默认 managed 模式会检测 `$PREFIX/bin/cloudflared`。可在面板中明确安装，也可先在终端执行：
+从 `v0.2.0` 开始，默认 managed 模式会检测 `$PREFIX/bin/cloudflared`。可在面板中明确安装，也可先在终端执行：
 
 ```sh
 pkg install cloudflared
