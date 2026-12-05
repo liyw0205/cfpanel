@@ -20,9 +20,10 @@ import (
 )
 
 type Instance struct {
-	Address string `json:"address"`
-	ID      string `json:"id"`
-	PID     int    `json:"pid"`
+	Address       string `json:"address"`
+	ListenAddress string `json:"listenAddress,omitempty"`
+	ID            string `json:"id"`
+	PID           int    `json:"pid"`
 }
 type Client struct {
 	Dir      string

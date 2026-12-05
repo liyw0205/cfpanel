@@ -6,13 +6,83 @@ repo=https://github.com/liyw0205/cfpanel
 install_dir=${CFPANEL_INSTALL_DIR:-"$HOME/.local/share/cfpanel"}
 version=${CFPANEL_VERSION:-}
 fail() { printf '%s\n' "$*" >&2; exit 1; }
+action=${1:-install}
+[ "$#" -le 1 ] || fail 'Usage: install.sh [install|update|uninstall]'
+case "$action" in install|update|uninstall) ;; *) fail 'Usage: install.sh [install|update|uninstall]' ;; esac
 
 case "$install_dir" in /*) ;; *) fail 'CFPANEL_INSTALL_DIR must be absolute.' ;; esac
+[ ! -L "$install_dir" ] || fail 'Installation directory cannot be a symbolic link.'
+if [ -d "$install_dir" ]; then install_dir=$(CDPATH= cd "$install_dir" && pwd -P); fi
 case "$install_dir" in /) fail 'Refusing to install into /.' ;; esac
 os=$(uname -s)
 arch=$(uname -m)
 if [ -n "${PREFIX:-}" ] && [ -x "$PREFIX/bin/pkg" ]; then
     os=Android
+fi
+case "$os/$arch" in
+    Linux/x86_64) target=linux-amd64 ;;
+    Linux/aarch64|Linux/arm64) target=linux-arm64 ;;
+    Linux/armv7l) target=linux-armv7 ;;
+    Linux/i386|Linux/i686) target=linux-386 ;;
+    Android/aarch64|Android/arm64) target=android-arm64 ;;
+    *) fail "Unsupported system: $os/$arch" ;;
+esac
+bin_dir=${CFPANEL_BIN_DIR:-}
+if [ -z "$bin_dir" ]; then
+    if [ "$os" = Android ]; then
+        bin_dir="$PREFIX/bin"
+    elif [ "$(id -u)" -eq 0 ]; then
+        bin_dir=/usr/local/bin
+    else
+        bin_dir="$HOME/.local/bin"
+    fi
+fi
+case "$bin_dir" in /*) ;; *) fail 'CFPANEL_BIN_DIR must be absolute.' ;; esac
+case "$bin_dir" in /) fail 'Refusing to install the command into /.' ;; esac
+binary="$install_dir/bin/cfpanel"
+command_path="$bin_dir/cfpanel"
+data_dir=${CFPANEL_DATA_DIR:-"$install_dir/data"}
+case "$data_dir" in /*) ;; *) fail 'CFPANEL_DATA_DIR must be absolute.' ;; esac
+case "$data_dir" in /) fail 'Refusing to use / as the data directory.' ;; esac
+
+check_install_files() {
+    for directory in "$install_dir" "$install_dir/bin"; do
+        [ ! -L "$directory" ] || fail 'Installation directory cannot be a symbolic link.'
+        if [ -e "$directory" ]; then [ -d "$directory" ] || fail 'Installation path is not a directory.'; fi
+    done
+    for file in "$binary" "$install_dir/LICENSE" "$install_dir/README.md" "$install_dir/THIRD_PARTY_NOTICES.md" "$install_dir/VERSION"; do
+        [ ! -L "$file" ] || fail 'Installed files cannot be symbolic links.'
+        if [ -e "$file" ]; then [ -f "$file" ] || fail 'Installed files must be regular files.'; fi
+    done
+}
+stop_panel() {
+    if [ -e "$data_dir/instance.json" ] || [ -L "$data_dir/instance.json" ]; then
+        [ -x "$binary" ] || fail 'Cannot verify or stop the recorded panel without its executable.'
+        printf 'Stopping CFPanel in %s\n' "$data_dir"
+        "$binary" --data-dir "$data_dir" stop || fail 'Cannot stop or verify the recorded panel; nothing was replaced or removed.'
+        [ ! -e "$data_dir/instance.json" ] && [ ! -L "$data_dir/instance.json" ] || fail 'Panel stop was not confirmed.'
+    fi
+}
+check_install_files
+if [ "$action" = uninstall ]; then
+    stop_panel
+    if [ "$command_path" != "$binary" ]; then
+        if [ -L "$command_path" ] && [ "$(readlink "$command_path")" = "$binary" ]; then
+            rm -f "$command_path"
+        elif [ -e "$command_path" ] || [ -L "$command_path" ]; then
+            printf 'Unrelated command preserved: %s\n' "$command_path"
+        fi
+    fi
+    rm -f "$binary" "$install_dir/LICENSE" "$install_dir/README.md" "$install_dir/THIRD_PARTY_NOTICES.md" "$install_dir/VERSION"
+    rmdir "$install_dir/bin" 2>/dev/null || :
+    rmdir "$install_dir" 2>/dev/null || :
+    printf 'CFPanel uninstalled. Data and credentials preserved: %s\ncloudflared was not removed.\n' "$data_dir"
+    exit 0
+fi
+if [ "$action" = update ]; then
+    [ -f "$binary" ] && [ -x "$binary" ] || fail 'CFPanel is not installed; use install first.'
+fi
+if [ "$os" = Android ]; then
     for command in curl unzip sha256sum jq; do
         if ! command -v "$command" >/dev/null 2>&1; then
             "$PREFIX/bin/pkg" install -y curl unzip coreutils jq
@@ -23,14 +93,6 @@ fi
 for command in curl unzip sha256sum jq; do
     command -v "$command" >/dev/null 2>&1 || fail "Missing dependency: $command"
 done
-case "$os/$arch" in
-    Linux/x86_64) target=linux-amd64 ;;
-    Linux/aarch64|Linux/arm64) target=linux-arm64 ;;
-    Linux/armv7l) target=linux-armv7 ;;
-    Linux/i386|Linux/i686) target=linux-386 ;;
-    Android/aarch64|Android/arm64) target=android-arm64 ;;
-    *) fail "Unsupported system: $os/$arch" ;;
-esac
 archive=cfpanel-$target.zip
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/cfpanel-install.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
@@ -122,26 +184,40 @@ for file in LICENSE README.md THIRD_PARTY_NOTICES.md VERSION bin/cfpanel; do
     [ -f "$tmp/package/$file" ] && [ ! -L "$tmp/package/$file" ] || fail 'Invalid installation package file.'
 done
 [ "$(tr -d '\r\n' < "$tmp/package/VERSION")" = "$version" ] || fail 'Package version mismatch.'
-[ ! -L "$install_dir" ] && [ ! -L "$install_dir/bin" ] || fail 'Installation directory cannot be a symbolic link.'
+check_install_files
 mkdir -p "$install_dir/bin"
-[ ! -L "$install_dir/bin/cfpanel" ] || fail 'Installed binary cannot be a symbolic link.'
-if [ -e "$install_dir/bin/cfpanel" ]; then
-    [ -f "$install_dir/bin/cfpanel" ] || fail 'Installed binary is not a regular file.'
-fi
-for file in LICENSE README.md THIRD_PARTY_NOTICES.md VERSION; do
-    [ ! -L "$install_dir/$file" ] || fail 'Installed metadata cannot be a symbolic link.'
-    if [ -e "$install_dir/$file" ]; then
-        [ -f "$install_dir/$file" ] || fail 'Installed metadata is not a regular file.'
+if [ "$command_path" != "$binary" ]; then
+    [ ! -L "$bin_dir" ] || fail 'Command directory cannot be a symbolic link.'
+    if [ -L "$command_path" ]; then
+        [ "$(readlink "$command_path")" = "$binary" ] || fail "Command already points to another installation: $command_path"
+    elif [ -e "$command_path" ]; then
+        fail "Refusing to replace an unrelated command: $command_path"
     fi
-done
+    mkdir -p "$bin_dir"
+fi
 staged=$(mktemp "$install_dir/bin/.cfpanel-install.XXXXXXXX")
-trap 'rm -rf "$tmp"; rm -f "$staged"' EXIT HUP INT TERM
+command_staged=''
+trap 'rm -rf "$tmp"; rm -f "$staged"; if [ -n "$command_staged" ]; then rm -f "$command_staged"; fi' EXIT HUP INT TERM
+if [ "$command_path" != "$binary" ]; then
+    command_staged=$(mktemp "$bin_dir/.cfpanel-command.XXXXXXXX")
+    rm -f "$command_staged"
+    ln -s "$binary" "$command_staged"
+fi
 cp "$tmp/package/bin/cfpanel" "$staged"
 chmod 755 "$staged"
-mv -f "$staged" "$install_dir/bin/cfpanel"
+if [ "$action" = update ]; then stop_panel; fi
+mv -f "$staged" "$binary"
 for file in LICENSE README.md THIRD_PARTY_NOTICES.md VERSION; do
     cp "$tmp/package/$file" "$install_dir/$file"
 done
+if [ -n "$command_staged" ]; then
+    mv -f "$command_staged" "$command_path"
+fi
 printf '\nInstalled: %s/bin/cfpanel\nData is preserved; the service was not started.\n' "$install_dir"
-printf 'Start: "%s/bin/cfpanel" --data-dir "%s/data" start\n' "$install_dir" "$install_dir"
-printf 'Web: http://127.0.0.1:19119\n'
+printf 'Command: %s\n' "$command_path"
+case ":$PATH:" in
+    *":$bin_dir:"*) ;;
+    *) printf 'Add this directory to PATH to use cfpanel: %s\n' "$bin_dir" ;;
+esac
+printf 'Start: "%s" --data-dir "%s" start\n' "$command_path" "$data_dir"
+printf 'Default listen: 0.0.0.0:19119\nWeb: http://<server-ip>:19119\n'

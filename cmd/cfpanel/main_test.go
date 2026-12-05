@@ -8,8 +8,31 @@ import (
 	"testing"
 
 	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/service"
 	"github.com/liyw0205/cfpanel/internal/store"
 )
+
+func TestRunningMessageSeparatesListenAndControlAddress(t *testing.T) {
+	for _, test := range []struct {
+		listen, want string
+	}{
+		{"0.0.0.0:19119", "CFPanel running, listening on 0.0.0.0:19119"},
+		{"192.0.2.10:20119", "CFPanel running, listening on 192.0.2.10:20119"},
+		{"", "CFPanel running (local control: http://127.0.0.1:19119)"},
+	} {
+		got := runningMessage(service.Instance{Address: "127.0.0.1:19119", ListenAddress: test.listen})
+		if got != test.want {
+			t.Fatalf("listen %q: got %q, want %q", test.listen, got, test.want)
+		}
+	}
+}
+
+func TestSourceVersionMatchesProject(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "VERSION"))
+	if err != nil || strings.TrimSpace(string(data)) != version {
+		t.Fatalf("source version %q disagrees with VERSION %q: %v", version, data, err)
+	}
+}
 
 func TestOfflineConfigRefusesRuntimeSwitchWithManagedTunnels(t *testing.T) {
 	dir := t.TempDir()

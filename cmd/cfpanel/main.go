@@ -25,7 +25,7 @@ import (
 	"github.com/liyw0205/cfpanel/web"
 )
 
-var version = "v0.3.0"
+var version = "v0.4.1"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -82,7 +82,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println("CFPanel running at http://" + c.Instance.Address)
+		fmt.Println(runningMessage(c.Instance))
 		return nil
 	case "stop":
 		return service.Stop(absolute)
@@ -96,7 +96,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Println("CFPanel running at http://" + c.Instance.Address)
+		fmt.Println(runningMessage(c.Instance))
 		return nil
 	case "status":
 		c, err := service.Connect(absolute)
@@ -115,6 +115,13 @@ func run(args []string) error {
 	default:
 		return errors.New("unknown command; use cfpanel help")
 	}
+}
+
+func runningMessage(instance service.Instance) string {
+	if instance.ListenAddress != "" {
+		return "CFPanel running, listening on " + instance.ListenAddress
+	}
+	return "CFPanel running (local control: http://" + instance.Address + ")"
 }
 
 func serve(dir string) (err error) {
@@ -153,7 +160,7 @@ func serve(dir string) (err error) {
 		defer local.Close()
 		listeners = append(listeners, local)
 	}
-	instance := service.Instance{Address: net.JoinHostPort(loop, strconv.Itoa(cfg.Server.Port)), ID: a.InstanceID, PID: os.Getpid()}
+	instance := service.Instance{Address: net.JoinHostPort(loop, strconv.Itoa(cfg.Server.Port)), ListenAddress: cfg.Server.Address(), ID: a.InstanceID, PID: os.Getpid()}
 	if err := a.Store.WriteJSON("instance.json", instance); err != nil {
 		return err
 	}

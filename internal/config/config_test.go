@@ -12,15 +12,16 @@ func TestDefaultsPersistenceAndValidation(t *testing.T) {
 	}
 	defer s.Close()
 	c, err := Load(s)
-	if err != nil || c.Server.Port != 19119 {
+	if err != nil || c.Server.Address() != "0.0.0.0:19119" {
 		t.Fatal(c, err)
 	}
 	c.Server.Port = 20119
+	c.Server.Bind = "192.0.2.10"
 	if err := s.WriteJSON("config.json", c); err != nil {
 		t.Fatal(err)
 	}
 	c, err = Load(s)
-	if err != nil || c.Server.Port != 20119 {
+	if err != nil || c.Server.Address() != "192.0.2.10:20119" {
 		t.Fatal("configuration reset", err)
 	}
 	for _, raw := range []string{"javascript:alert(1)", "http://user:password@localhost", "http://localhost\ninvalid", "http:///missing"} {

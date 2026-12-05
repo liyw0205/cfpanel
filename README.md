@@ -22,9 +22,27 @@ Windows PowerShell：
 
 脚本自动选择系统和架构，从 GitHub Releases 下载工作流打包的最新稳定版 ZIP，不下载源码、不在本机编译。内置官方直连及五个加速源，自动测速，优先使用最低延迟的可用源；下载或校验失败时依次切换。版本、大小和 SHA-256 以官方 GitHub API 元数据为准，不信任代理自行提供的摘要。Linux 需 `curl`、`unzip`、`sha256sum`、`jq`，Termux 可自动补齐依赖。
 
-命令中的 `main` 仅表示安装脚本来源，不是程序下载版本。默认目录为 Linux/Termux 的 `~/.local/share/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel`。不自动启动、不设置 Token，也不覆盖数据目录；安装完成后会输出启动命令。重复安装前先停止 CFPanel。
+命令中的 `main` 仅表示安装脚本来源，不是程序下载版本。程序和公开文件保存在 Linux/Termux 的 `~/.local/share/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel`。Linux root 在 `/usr/local/bin`、普通用户在 `~/.local/bin`、Termux 在 `$PREFIX/bin` 创建 `cfpanel` 命令链接；Windows 将安装目录的 `bin` 加入当前会话和用户 `PATH`。不自动启动、不设置 Token，也不覆盖数据目录；安装完成后会输出启动命令及默认监听 `0.0.0.0:19119`。重复安装前先停止 CFPanel。
 
 指定版本、自定义目录、依赖及 Termux 安装方式见 [安装与平台说明](https://github.com/liyw0205/cfpanel/blob/main/docs/installation.md)。Windows/Termux 的隧道进程托管和 Termux pkg 管理已包含在 `v0.2.0`；一键脚本默认安装最新稳定版 Release。
+
+### 更新与卸载
+
+Linux 和 Termux：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh | sh -s -- update
+curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh | sh -s -- uninstall
+```
+
+Windows PowerShell：
+
+```powershell
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Action Update
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Action Uninstall
+```
+
+更新先校验下载，再停止安装目录 `data/` 中已登记的面板并替换程序，完成后按输出命令手动启动。卸载只移除程序、公开文件及匹配的命令入口/PATH，不删除数据、凭证、cloudflared 或远端隧道。自定义安装/数据目录须传入原目录参数，详情见 [更新与卸载](docs/installation.md#更新与卸载)。
 
 ### 手动安装
 
@@ -73,7 +91,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 ./build/cfpanel serve
 ```
 
-访问 `http://127.0.0.1:19119`，设置至少 8 个字符、最多 128 字节的管理 Token，然后单独完成 Cloudflare 浏览器授权。下载和更新都需要明确操作，打开面板不会自动安装或替换二进制。
+默认监听 `0.0.0.0:19119`，通过 `http://<server-ip>:19119` 访问面板，其中 `<server-ip>` 为运行 CFPanel 的机器地址。设置至少 8 个字符、最多 128 字节的管理 Token，然后单独完成 Cloudflare 浏览器授权。下载和更新都需要明确操作，打开面板不会自动安装或替换二进制。
 
 ## 使用说明
 
@@ -81,7 +99,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.4.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.4.0.md)。本版新增安装脚本自动下载源选择和失败回退、任务动态等待时长、授权与导入中文错误反馈，并补齐 [API 文档](docs/api.md)。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
+当前版本为 `v0.4.1`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.4.1.md)。本版完善 Linux、Termux、Windows 的系统命令安装入口，补充更新/保留数据卸载，统一默认监听提示为 `0.0.0.0:19119`；保留自动下载源选择、校验失败回退及 [API 文档](docs/api.md)。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
 
 这是早期版本，真实 Cloudflare 账户的完整流程和 systemd 实机行为尚未验收。默认使用 process 模式，先用测试隧道确认部署环境中的运行效果。
 
