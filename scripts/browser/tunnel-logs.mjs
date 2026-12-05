@@ -24,6 +24,8 @@ export default async function tunnelLogs(page, { baseURL = 'http://127.0.0.1:191
       if (window.__denyCopy) throw new Error('clipboard denied');
       window.__copiedLogs = text;
     } } });
+    const exec = document.execCommand.bind(document);
+    document.execCommand = (...args) => window.__denyCopy ? false : exec(...args);
     window.EventSource = class extends EventTarget {
       constructor(url) {
         super(); this.url = url; this.closed = false; window.__logStreams.push(this);

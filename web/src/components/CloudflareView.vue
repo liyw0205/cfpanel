@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { Copy, ExternalLink, FileUp, RefreshCw, ShieldCheck, Trash2 } from '@lucide/vue'
 import { api } from '../api'
+import { copyText } from '../clipboard'
 import { notify } from '../feedback'
 import type { AuthorizationStatus, Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
@@ -36,7 +37,7 @@ async function clear() {
   busy.value = true; error.value = ''
   try { await api('cloudflare/logout', 'POST', { confirm: true }); confirmClear.value = false; notify('清除授权任务已创建'); emit('changed') } catch (e) { error.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
-async function copyURL(raw: string) { try { await navigator.clipboard.writeText(raw); notify('授权链接已复制') } catch { error.value = '复制失败' } }
+async function copyURL(raw: string) { if (await copyText(raw)) notify('授权链接已复制'); else error.value = '复制失败' }
 </script>
 
 <template>

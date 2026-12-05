@@ -2,6 +2,7 @@
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { Copy, Eraser, FileText, FileUp, Globe, Pencil, Play, Plus, RefreshCw, RotateCw, Save, Search, Square, Trash2 } from '@lucide/vue'
 import { api } from '../api'
+import { copyText } from '../clipboard'
 import { notify } from '../feedback'
 import type { Config, RemoteSnapshot, Task, TunnelFilters, TunnelView } from '../types'
 import EditorDialog from './EditorDialog.vue'
@@ -99,8 +100,8 @@ function stopFollowing() { logRequest++; logEvents?.close(); logEvents = undefin
 function clearLogs() { logRequest++; logs.value = []; logError.value = '' }
 async function copyLogs() {
   if (!logs.value.length) return
-  try { await navigator.clipboard.writeText(logs.value.join('\n')); notify('日志已复制') }
-  catch { logError.value = '复制日志失败' }
+  if (await copyText(logs.value.join('\n'))) notify('日志已复制')
+  else logError.value = '复制日志失败'
 }
 function applyLogEvent(event: Event, replace: boolean) {
   const data = JSON.parse((event as MessageEvent).data) as { lines?: string[]; error?: string }
@@ -118,7 +119,7 @@ function followLogs() {
   source.addEventListener('append', event => { if (logEvents === source) applyLogEvent(event, false) })
   source.onerror = () => { if (logEvents === source) logError.value = '日志连接中断，正在重连' }
 }
-async function copy(id: string) { try { await navigator.clipboard.writeText(id); notify('UUID 已复制') } catch { error.value = '复制失败' } }
+async function copy(id: string) { if (await copyText(id)) notify('UUID 已复制'); else error.value = '复制失败' }
 function openDetails(item: TunnelView) { error.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; confirmAdopt.value = false; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false }); reloadDraft() }
 </script>
 
