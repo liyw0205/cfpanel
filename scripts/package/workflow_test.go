@@ -7,12 +7,43 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/semver"
 )
 
 type releaseStep struct {
 	Name string            `yaml:"name"`
+	Uses string            `yaml:"uses"`
+	With map[string]string `yaml:"with"`
 	Run  string            `yaml:"run"`
 	Env  map[string]string `yaml:"env"`
+}
+
+func TestReleaseWorkflowUsesPatchedGoVersionFile(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module, err := modfile.Parse("go.mod", data, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if module.Go == nil || !semver.IsValid("v"+module.Go.Version) || semver.Compare("v"+module.Go.Version, "v1.26.11") < 0 {
+		t.Fatal("release Go version must include the Go 1.26.11 standard-library security fixes")
+	}
+	_, jobs := loadReleaseWorkflow(t)
+	setups := 0
+	for _, step := range jobs["build"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/setup-go@") {
+			setups++
+			if step.With["go-version-file"] != "go.mod" || step.With["go-version"] != "" {
+				t.Error("release toolchain must follow the patched go.mod version without an override")
+			}
+		}
+	}
+	if setups != 1 {
+		t.Fatal("release build must configure one patched Go toolchain")
+	}
 }
 
 type releaseJob struct {

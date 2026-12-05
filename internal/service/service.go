@@ -216,14 +216,22 @@ func Stop(dir string) error {
 	if err != nil {
 		return err
 	}
+	defer c.http.CloseIdleConnections()
 	if _, err = c.Request("POST", "/api/control/shutdown", nil); err != nil {
 		return err
 	}
 	for n := 0; n < 100; n++ {
-		if _, err = Connect(dir); err != nil {
-			if _, statErr := os.Stat(filepath.Join(dir, "instance.json")); errors.Is(statErr, fs.ErrNotExist) {
-				return nil
+		if _, statErr := os.Stat(filepath.Join(dir, "instance.json")); errors.Is(statErr, fs.ErrNotExist) {
+			// The instance record is removed before the service releases its data lock.
+			probe, lockErr := store.Open(dir)
+			if lockErr == nil {
+				return probe.Close()
 			}
+			if !errors.Is(lockErr, store.ErrLocked) {
+				return lockErr
+			}
+		} else if statErr != nil {
+			return statErr
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

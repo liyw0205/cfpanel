@@ -19,6 +19,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/service"
 	"github.com/liyw0205/cfpanel/internal/store"
+	"github.com/liyw0205/cfpanel/web"
 )
 
 func processBinaries(t *testing.T) (string, string) {
@@ -69,9 +70,19 @@ func waitProcessState(t *testing.T, dir, version, phase string) *service.Client 
 
 func TestPanelUpdateProcessRecovery(t *testing.T) {
 	old, next := processBinaries(t)
-	for _, scenario := range []string{"helper success", "helper absent after switch", "broken data after helper exit", "unsupported configuration schema"} {
+	scenarios := []string{"helper success", "helper absent after switch", "broken data after helper exit", "unsupported configuration schema"}
+	brokenUI := os.Getenv("CFPANEL_TEST_BROKEN_UI_BINARY")
+	if brokenUI != "" {
+		scenarios = append(scenarios, "missing UI asset after switch")
+	}
+	for _, scenario := range scenarios {
 		t.Run(scenario, func(t *testing.T) {
-			rollback := scenario == "broken data after helper exit" || scenario == "unsupported configuration schema"
+			helperDriven := scenario == "helper success" || scenario == "missing UI asset after switch"
+			rollback := scenario == "broken data after helper exit" || scenario == "unsupported configuration schema" || scenario == "missing UI asset after switch"
+			candidate := next
+			if scenario == "missing UI asset after switch" {
+				candidate = brokenUI
+			}
 			root := t.TempDir()
 			dir := filepath.Join(root, "data")
 			executable := filepath.Join(root, "cfpanel")
@@ -135,7 +146,7 @@ func TestPanelUpdateProcessRecovery(t *testing.T) {
 			if err := copyFile(old, plan.Helper, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := copyFile(next, plan.Staged, 0700); err != nil {
+			if err := copyFile(candidate, plan.Staged, 0700); err != nil {
 				t.Fatal(err)
 			}
 			plan.OldHash, err = hashFile(executable, maxBinarySize)
@@ -154,7 +165,7 @@ func TestPanelUpdateProcessRecovery(t *testing.T) {
 			if err := s.WriteJSON(statePath, state); err != nil {
 				t.Fatal(err)
 			}
-			if scenario != "helper success" {
+			if !helperDriven {
 				plan.DataBackup, err = captureData(s, plan)
 				if err != nil {
 					t.Fatal(err)
@@ -172,7 +183,7 @@ func TestPanelUpdateProcessRecovery(t *testing.T) {
 			if err := writePlan(s, plan); err != nil {
 				t.Fatal(err)
 			}
-			if rollback {
+			if rollback && !helperDriven {
 				for _, name := range []string{"config.json", "auth.json", "control.key", "cloudflare/remote.json", "updates/cfpanel/check.json"} {
 					if err := s.Write(name, []byte("broken new schema")); err != nil {
 						t.Fatal(err)
@@ -189,14 +200,17 @@ func TestPanelUpdateProcessRecovery(t *testing.T) {
 			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "helper success" {
+			if helperDriven {
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				cmd := exec.CommandContext(ctx, plan.Helper, "__update-helper", id)
 				cmd.Env = append(os.Environ(), "CFPANEL_UPDATE_DIR="+dir)
 				out, err := cmd.CombinedOutput()
 				cancel()
-				if err != nil {
+				if !rollback && err != nil {
 					t.Fatalf("real replacement helper failed: %s %v", out, err)
+				}
+				if rollback && (err == nil || !strings.Contains(string(out), "rolled back")) {
+					t.Fatalf("missing UI did not trigger helper rollback: %s %v", out, err)
 				}
 			} else {
 				_, startErr := service.StartExecutable(dir, executable)
@@ -256,5 +270,26 @@ func TestPanelUpdateProcessRecovery(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPanelManifestCommandHasNoRuntimeSideEffects(t *testing.T) {
+	_, next := processBinaries(t)
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, next, "__web-manifest")
+	cmd.Dir = dir
+	data, err := cmd.Output()
+	if err != nil || len(data) > web.MaxManifestSize {
+		t.Fatalf("manifest command failed or output unbounded: %d %v", len(data), err)
+	}
+	var manifest web.AssetManifest
+	if json.Unmarshal(data, &manifest) != nil || manifest.Version != "v0.2.0" || web.ValidateAssetManifest(manifest) != nil {
+		t.Fatal("manifest command returned an invalid embedded manifest")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("manifest command initialized runtime data: %v %v", entries, err)
 	}
 }

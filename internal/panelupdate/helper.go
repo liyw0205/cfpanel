@@ -786,6 +786,9 @@ func verifyNewServiceContext(ctx context.Context, client *service.Client, plan P
 	if strings.TrimSpace(output.buffer.String()) != plan.Version {
 		return errors.New("updated CFPanel executable reports a different version")
 	}
+	if err := verifyStaticUI(ctx, health, client.Instance.Address, plan); err != nil {
+		return err
+	}
 	return criticalMatchesContext(ctx, plan.Critical, s)
 }
 

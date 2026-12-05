@@ -6,6 +6,8 @@ The default listener is `0.0.0.0:19119`. Runtime state and credentials are store
 
 ## Build
 
+Use Go 1.26.11 or newer and Node.js 24. Termux builds require an Android-native Go toolchain meeting the same version requirement.
+
 ```sh
 sh scripts/check.sh
 go build -o build/cfpanel ./cmd/cfpanel
@@ -28,7 +30,7 @@ Run the second command in another terminal from the same working directory to re
 
 ## Development Status
 
-This is a development preview. Local Go tests and browser fixtures cover authentication, tunnel operations, migration recovery, download verification, and update rollback. Linux packages are cross-built for amd64/arm64, but real Linux/systemd and Cloudflare end-to-end acceptance remain incomplete. No Release assets have been published yet.
+This is a development preview. Local Go tests and browser fixtures cover authentication, tunnel operations, migration recovery, download verification, and update rollback. Update health checks verify the new executable's embedded HTML and static assets before committing the replacement. Real Linux/systemd and Cloudflare end-to-end acceptance remain incomplete. No Release assets have been published yet.
 
 ## References
 

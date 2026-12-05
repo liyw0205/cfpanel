@@ -475,7 +475,7 @@ func (m *Manager) Finish(id string, tunnels *tunnel.Manager) error {
 		return errors.New("CFPanel update identity or state changed")
 	}
 	m.mu.Unlock()
-	plan, err := readPlan(m.store.Dir, id)
+	plan, err := readPlanForTarget(m.store.Dir, id, m.target)
 	if err != nil {
 		return err
 	}
@@ -490,6 +490,14 @@ func (m *Manager) Finish(id string, tunnels *tunnel.Manager) error {
 		if err := verifyData(m.store, plan); err != nil {
 			return err
 		}
+	}
+	// Older helpers may only probe API health; enforce UI health at the commit gate too.
+	client, err := service.Connect(m.store.Dir)
+	if err != nil {
+		return err
+	}
+	if err := verifyNewService(client, plan); err != nil {
+		return err
 	}
 	if err := tunnels.CompletePanelUpdateRestore(id); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

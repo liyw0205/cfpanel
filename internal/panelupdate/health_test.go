@@ -1,6 +1,7 @@
 package panelupdate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,21 +17,36 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/service"
+	"github.com/liyw0205/cfpanel/internal/store"
+	"github.com/liyw0205/cfpanel/web"
 )
 
 type healthOptions struct {
-	readyBody     string
-	readyCode     int
-	redirect      string
-	status        map[string]any
-	wrongConfig   bool
-	versionScript string
-	readyDelay    time.Duration
-	statusDelay   time.Duration
+	readyBody      string
+	readyCode      int
+	redirect       string
+	status         map[string]any
+	wrongConfig    bool
+	versionScript  string
+	readyDelay     time.Duration
+	statusDelay    time.Duration
+	uiFault        string
+	uiRedirect     string
+	uiDelay        time.Duration
+	manifestScript string
+}
+
+func healthAssets() fstest.MapFS {
+	return fstest.MapFS{
+		"index.html":     {Data: []byte(`<html><head><script type="module" src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css"></head><body><div id="app"></div></body></html>`)},
+		"assets/app.js":  {Data: []byte(`document.querySelector('#app').textContent='CFPanel';`)},
+		"assets/app.css": {Data: []byte(`body { margin: 0; }`)},
+	}
 }
 
 func healthFixture(t *testing.T, options healthOptions) (*service.Client, Plan) {
@@ -43,6 +59,15 @@ func healthFixture(t *testing.T, options healthOptions) (*service.Client, Plan) 
 		t.Fatal(err)
 	}
 	s := identityStore(t)
+	assets := healthAssets()
+	manifest, err := web.BuildAssetManifest(assets, "v0.2.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
 	id := strings.Repeat("a", 64)
 	var checking atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +112,46 @@ func healthFixture(t *testing.T, options healthOptions) (*service.Client, Plan) 
 			}
 			_ = json.NewEncoder(w).Encode(info)
 		default:
-			http.NotFound(w, r)
+			name := strings.TrimPrefix(r.URL.Path, "/")
+			if name == "" {
+				name = "index.html"
+			}
+			file := assets[name]
+			if file == nil || options.uiFault == "missing entry" && name == "index.html" || options.uiFault == "missing script" && name == "assets/app.js" {
+				http.NotFound(w, r)
+				return
+			}
+			if options.uiDelay > 0 {
+				select {
+				case <-time.After(options.uiDelay):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			data := file.Data
+			if name == "assets/app.js" {
+				if options.uiRedirect != "" {
+					http.Redirect(w, r, options.uiRedirect, http.StatusFound)
+					return
+				}
+				switch options.uiFault {
+				case "wrong MIME":
+					w.Header().Set("Content-Type", "application/octet-stream")
+				case "HTML script":
+					w.Header().Set("Content-Type", "text/html")
+					data = []byte("<html>fallback</html>")
+				case "changed script":
+					data = bytes.Repeat([]byte("x"), len(data))
+				case "encoded script":
+					w.Header().Set("Content-Encoding", "gzip")
+				case "truncated script":
+					w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+					data = data[:len(data)-1]
+				case "oversized script":
+					data = append(append([]byte(nil), data...), 'x')
+				}
+			}
+			http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -113,7 +177,11 @@ func healthFixture(t *testing.T, options healthOptions) (*service.Client, Plan) 
 	if script == "" {
 		script = "printf 'v0.2.0\\n'\n"
 	}
-	if err := os.WriteFile(executable, []byte("#!"+sh+"\n[ \"$1\" = version ] || exit 2\n"+script), 0700); err != nil {
+	manifestScript := options.manifestScript
+	if manifestScript == "" {
+		manifestScript = "printf '%s' '" + string(manifestJSON) + "'\n"
+	}
+	if err := os.WriteFile(executable, []byte("#!"+sh+"\ncase \"$1\" in\nversion)\n"+script+";;\n__web-manifest)\n"+manifestScript+";;\n*) exit 2;;\nesac\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	critical, err := persistentIdentity(s)
@@ -214,5 +282,97 @@ func TestNewServiceHealthRejectsUnsafeControlBeforeNetwork(t *testing.T) {
 		if err := verifyNewService(client, Plan{DataDir: "/fixture"}); err == nil {
 			t.Fatalf("accepted unsafe local control: %s", address)
 		}
+	}
+}
+
+func TestNewServiceHealthRejectsMissingStaticUI(t *testing.T) {
+	client, plan := healthFixture(t, healthOptions{uiFault: "missing entry"})
+	if err := verifyNewService(client, plan); err == nil {
+		t.Fatal("API-only health accepted a service with no static UI")
+	}
+}
+
+func TestNewServiceHealthRejectsBrokenStaticAssets(t *testing.T) {
+	for _, fault := range []string{"missing script", "wrong MIME", "HTML script", "changed script", "encoded script", "truncated script", "oversized script"} {
+		t.Run(fault, func(t *testing.T) {
+			client, plan := healthFixture(t, healthOptions{uiFault: fault})
+			if err := verifyNewService(client, plan); err == nil {
+				t.Fatal("broken static asset accepted")
+			}
+		})
+	}
+}
+
+func TestStaticHealthRejectsBadManifestAndSharesDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		options  healthOptions
+		deadline bool
+	}{
+		{name: "bad JSON", options: healthOptions{manifestScript: "printf 'not-json'\n"}},
+		{name: "wrong identity", options: healthOptions{manifestScript: "printf '%s' '{\"schema\":1,\"version\":\"v0.1.0\",\"files\":[]}'\n"}},
+		{name: "oversized output", options: healthOptions{manifestScript: "printf '%40000s' ''\n"}},
+		{name: "manifest command deadline", options: healthOptions{manifestScript: "exec sleep 60\n"}, deadline: true},
+		{name: "asset deadline", options: healthOptions{uiDelay: time.Second}, deadline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, plan := healthFixture(t, tc.options)
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			err := verifyNewServiceContext(ctx, client, plan)
+			if err == nil || tc.deadline && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("invalid static manifest/response accepted or deadline lost: %v", err)
+			}
+			if time.Since(start) > time.Second {
+				t.Fatal("static health exceeded the shared deadline")
+			}
+		})
+	}
+}
+
+func TestStaticHealthDoesNotFollowRedirects(t *testing.T) {
+	var requests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+	}))
+	defer target.Close()
+	client, plan := healthFixture(t, healthOptions{uiRedirect: target.URL})
+	if err := verifyNewService(client, plan); err == nil {
+		t.Fatal("redirected static resource accepted")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("static probe contacted an external redirect target")
+	}
+}
+
+func TestFinishGateRejectsMissingUIWithoutCommitting(t *testing.T) {
+	client, plan := healthFixture(t, healthOptions{uiFault: "missing entry"})
+	s := &store.Store{Dir: client.Dir}
+	id := strings.Repeat("f", 24)
+	base, err := s.Mkdir(filepath.Join("updates", "cfpanel", id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Schema, plan.ID, plan.Target = 1, id, "linux-arm64"
+	plan.Helper, plan.Staged = filepath.Join(base, "helper"), filepath.Join(base, "new-cfpanel")
+	plan.NewHash, err = hashFile(plan.Executable, maxBinarySize)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.OldHash = strings.Repeat("a", 64)
+	if err := writePlan(s, plan); err != nil {
+		t.Fatal(err)
+	}
+	state := State{ID: id, Phase: "restarting", Version: plan.Version}
+	if err := s.WriteJSON(statePath, state); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{store: s, state: state, executable: plan.Executable, current: plan.Version, target: plan.Target}
+	if err := m.Finish(id, nil); err == nil || !strings.Contains(err.Error(), "UI asset") {
+		t.Fatalf("commit gate did not reject missing UI before completion: %v", err)
+	}
+	if err := s.ReadJSON(statePath, &state); err != nil || state.Phase != "restarting" || m.State().Phase != "restarting" {
+		t.Fatalf("failed UI health changed update state: %+v %v", state, err)
 	}
 }

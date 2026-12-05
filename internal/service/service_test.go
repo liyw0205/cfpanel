@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/liyw0205/cfpanel/internal/store"
 )
 
 func requestClient(server *httptest.Server) *Client {
@@ -96,5 +99,73 @@ func TestRequestRejectsOversizedResponseInsteadOfTruncating(t *testing.T) {
 				t.Fatalf("oversized response returned a truncated success: %d %v", len(data), err)
 			}
 		})
+	}
+}
+
+func TestStopWaitsForDataLockAfterInstanceRecordIsRemoved(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	id := strings.Repeat("a", 64)
+	removed := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-CFPanel-Control") != "fixture-control" {
+			t.Error("shutdown lost its local control authentication")
+		}
+		if r.URL.Path == "/api/status" {
+			_ = json.NewEncoder(w).Encode(map[string]string{"instanceId": id})
+			return
+		}
+		if r.Method != "POST" || r.URL.Path != "/api/control/shutdown" {
+			t.Error("unexpected shutdown request")
+		}
+		if err := RemoveInstance(s.Dir); err != nil {
+			t.Error(err)
+		}
+		close(removed)
+		_, _ = fmt.Fprint(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+	if err := s.Write("control.key", []byte("fixture-control")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.WriteJSON("instance.json", Instance{Address: strings.TrimPrefix(server.URL, "http://"), ID: id, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- Stop(s.Dir) }()
+	select {
+	case <-removed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("shutdown did not remove its instance record")
+	}
+	early := false
+	select {
+	case err := <-done:
+		early = true
+		t.Errorf("Stop returned before the data lock was released: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !early {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Stop did not observe the released data lock")
+		}
+	}
+	probe, err := store.Open(s.Dir)
+	if err != nil {
+		t.Fatalf("Stop left the data lock unavailable: %v", err)
+	}
+	if err := probe.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

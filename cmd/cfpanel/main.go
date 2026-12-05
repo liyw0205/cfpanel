@@ -34,6 +34,13 @@ func main() {
 	}
 }
 func run(args []string) error {
+	if len(args) == 1 && args[0] == "__web-manifest" {
+		manifest, err := web.BuildAssetManifest(web.Assets(), version)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(manifest)
+	}
 	if len(args) == 2 && args[0] == "__update-helper" {
 		dir := os.Getenv("CFPANEL_UPDATE_DIR")
 		if dir == "" {
