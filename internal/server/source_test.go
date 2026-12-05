@@ -2,7 +2,9 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -15,6 +17,50 @@ import (
 type sourceTransport func(*http.Request) (*http.Response, error)
 
 func (f sourceTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCloudflaredReleaseListReportsUpstreamFailures(t *testing.T) {
+	for _, fault := range []struct {
+		name   string
+		status int
+		body   string
+		err    error
+		want   int
+		code   string
+	}{
+		{"forbidden", 403, "upstream secret", nil, 502, "upstream_failed"},
+		{"rate limited", 429, "upstream secret", nil, 502, "upstream_failed"},
+		{"invalid metadata", 200, "upstream secret", nil, 502, "upstream_failed"},
+		{"oversized metadata", 200, strings.Repeat(" ", (2<<20)+1), nil, 502, "upstream_failed"},
+		{"network", 0, "", errors.New("upstream secret"), 502, "upstream_failed"},
+		{"deadline", 0, "", context.DeadlineExceeded, 504, "upstream_timeout"},
+		{"missing", 404, "", nil, 422, "no_release"},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			a, s, cookie, _ := testServer(t)
+			requests := 0
+			a.Cloudflared.Releases.Client = &http.Client{Transport: sourceTransport(func(r *http.Request) (*http.Response, error) {
+				requests++
+				if fault.err != nil {
+					return nil, fault.err
+				}
+				return &http.Response{StatusCode: fault.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(fault.body)), Request: r}, nil
+			})}
+			if w := call(s, "GET", "/api/cloudflared/releases", "", nil, "", ""); w.Code != 401 || requests != 0 {
+				t.Fatal("anonymous release listing reached upstream")
+			}
+			w := call(s, "GET", "/api/cloudflared/releases", "", cookie, "", "")
+			var result struct {
+				Error struct{ Code, Message string }
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != fault.want || result.Error.Code != fault.code || strings.Contains(w.Body.String(), "upstream secret") || len(a.Tasks.List()) != 0 {
+				t.Fatalf("wrong upstream classification: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
 
 func TestSourceAPIProbesSelectedCloudflaredVersionWithoutTasks(t *testing.T) {
 	a, s, cookie, csrf := testServer(t)

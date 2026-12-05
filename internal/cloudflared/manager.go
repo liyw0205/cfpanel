@@ -90,7 +90,10 @@ func (m *Manager) CachedInfo() Info {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.info
-	v.Stale = v.Stale || v.Error != "" || v.CheckedAt.IsZero() || time.Since(v.CheckedAt) > time.Duration(m.Config().Cloudflared.CheckIntervalHours)*time.Hour
+	v.Current = m.status.CurrentVersion
+	v.Stale = v.Stale || v.Error != "" || m.statusAt.IsZero() || v.CheckedAt.IsZero() || time.Since(v.CheckedAt) > time.Duration(m.Config().Cloudflared.CheckIntervalHours)*time.Hour
+	v.Available = ValidTag(v.Latest) && (v.Current == "" || Compare(v.Latest, v.Current) > 0)
+	v.Installable = v.Available && !v.Stale && v.Error == "" && v.Reason == "" && m.AssetName != "" && m.Config().Cloudflared.BinaryMode == "managed"
 	return v
 }
 func selectAsset(r Release, name string) (Asset, error) {
@@ -134,8 +137,9 @@ func (m *Manager) Check(ctx context.Context, tag string) (Info, error) {
 		v.Error = err.Error()
 		m.info = v
 		m.mu.Unlock()
-		return v, err
+		return m.CachedInfo(), err
 	}
+	s = m.Status(ctx)
 	v := Info{Current: s.CurrentVersion, Latest: r.Tag, Available: s.CurrentVersion == "" || Compare(r.Tag, s.CurrentVersion) > 0, URL: r.URL, CheckedAt: time.Now().UTC()}
 	if m.AssetName == "" {
 		v.Reason = "unsupported_platform: official Linux binaries cannot be installed on this host"

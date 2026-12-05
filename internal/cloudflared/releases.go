@@ -148,6 +148,9 @@ func (c *ReleaseClient) requestWithHeaders(ctx context.Context, method, raw, sou
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, context.DeadlineExceeded
+		}
 		return nil, errors.New("cannot reach release source")
 	}
 	return resp, nil
@@ -231,14 +234,32 @@ func (c *ReleaseClient) Fetch(ctx context.Context, tag string) (Release, error) 
 	return r, nil
 }
 func (c *ReleaseClient) List(ctx context.Context) ([]Release, error) {
-	var all []Release
-	if err := c.metadata(ctx, c.base()+"/releases?per_page=50", &all); err != nil {
-		return nil, err
-	}
+	const pageSize, maxPages = 10, 5
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	out := []Release{}
-	for _, r := range all {
-		if ValidTag(r.Tag) && !r.Draft && !r.Prerelease {
-			out = append(out, r)
+	seen := make(map[string]bool)
+	// Bound each response without giving every page a fresh network deadline.
+	for page := 1; page <= maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var items []Release
+		endpoint := fmt.Sprintf("%s/releases?per_page=%d&page=%d", c.base(), pageSize, page)
+		if err := c.metadata(ctx, endpoint, &items); err != nil {
+			return nil, err
+		}
+		if len(items) > pageSize {
+			return nil, errors.New("release list exceeds page size")
+		}
+		for _, r := range items {
+			if ValidTag(r.Tag) && !r.Draft && !r.Prerelease && !seen[r.Tag] {
+				out = append(out, r)
+				seen[r.Tag] = true
+			}
+		}
+		if len(items) < pageSize {
+			break
 		}
 	}
 	return out, nil

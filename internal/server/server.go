@@ -312,7 +312,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/cloudflared/releases" && r.Method == "GET":
 		items, err := a.Cloudflared.Releases.List(r.Context())
 		if err != nil {
-			errorResponse(w, err)
+			if errors.Is(err, cloudflared.ErrNoRelease) || errors.Is(err, context.DeadlineExceeded) {
+				errorResponse(w, err)
+			} else {
+				fail(w, 502, "upstream_failed", err.Error())
+			}
 			return
 		}
 		respond(w, 200, map[string]any{"items": items})

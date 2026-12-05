@@ -27,6 +27,7 @@ const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 't
 const title = computed(() => nav.find(item => item.id === page.value)?.name || '概览')
 const running = computed(() => tasks.value.filter(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
 const binaryBusy = computed(() => running.value.some(task => task.targetId === 'cloudflared'))
+const canInstall = computed(() => Boolean(update.value?.installable && !update.value.stale && !update.value.error && binary.value?.binaryMode === 'managed' && update.value.current === binary.value.currentVersion))
 const binaryMaintenance = computed(() => running.value.some(task => task.kind === 'cloudflared.install' && !task.canCancel))
 const runningTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => ['running', 'starting', 'backoff', 'stopping'].includes(item.localRuntimeState)).length || 0)
 const accountBusy = computed(() => running.value.some(task => task.targetId === 'cloudflare'))
@@ -38,6 +39,10 @@ let sourceRequest = 0
 let versionRequest = 0
 watch([selectedVersion, selectedSource], () => { sourceRequest++; sourceResult.value = undefined; sourceError.value = '' }, { flush: 'sync' })
 watch(selectedVersion, () => { versionRequest++; update.value = undefined; updateError.value = ''; installOpen.value = false }, { flush: 'sync' })
+watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () => binary.value?.usable], () => {
+  versionRequest++; update.value = undefined; updateError.value = ''; installOpen.value = false
+  sourceRequest++; sourceResult.value = undefined; sourceError.value = ''
+}, { flush: 'sync' })
 
 function restorePage() { const p = location.pathname.slice(1); if (nav.some(item => item.id === p)) page.value = p }
 watch(page, value => { mobileNav.value = false; if (state.value === 'ready' && location.pathname !== `/${value}`) history.pushState(null, '', `/${value}`) })
@@ -168,8 +173,8 @@ onUnmounted(() => { events?.close(); window.removeEventListener('popstate', rest
             <dl v-if="sourceResult" class="details" aria-live="polite"><div><dt>探测版本</dt><dd>{{ sourceResult.version }}</dd></div><div><dt>资产</dt><dd class="mono">{{ sourceResult.asset }}</dd></div><div><dt>响应样本</dt><dd>{{ sourceResult.bytes }} B</dd></div><div><dt>耗时</dt><dd>{{ sourceResult.latencyMs }} ms</dd></div></dl>
             <p v-if="sourceError" class="error" role="alert">{{ sourceError }}</p><dl v-if="update" class="details"><div><dt>目标版本</dt><dd>{{ update.latest }}</dd></div><div><dt>检查时间</dt><dd>{{ new Date(update.checkedAt).toLocaleString() }}<span v-if="update.stale" class="badge interrupted">已过期</span></dd></div></dl>
             <p v-if="update?.reason" class="notice">{{ update.reason }}</p><p v-if="updateError || update?.error" class="error" role="alert">{{ updateError || update?.error }}</p>
-            <p v-if="update && !update.available && !update.reason && !update.stale && !update.error" class="notice">当前版本已是最新</p>
-            <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !update?.installable" @click="restartRunning = true; confirmStopped = false; installOpen = true"><CloudDownload :size="18"/>{{ binary?.installed ? '更新 cloudflared' : '下载 cloudflared' }}</button></div>
+            <p v-if="update && !update.available && !update.reason && !update.stale && !update.error" class="notice">{{ selectedVersion ? '当前版本不低于所选版本' : '当前版本已是最新' }}</p>
+            <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !canInstall" @click="restartRunning = true; confirmStopped = false; installOpen = true"><CloudDownload :size="18"/>{{ binary?.installed ? '更新 cloudflared' : '下载 cloudflared' }}</button></div>
           </section>
           <section class="section"><h2>安装任务</h2><TaskList :tasks="tasks.filter(task => task.targetId === 'cloudflared')"/></section>
         </template>
@@ -185,7 +190,7 @@ onUnmounted(() => { events?.close(); window.removeEventListener('popstate', rest
       <label class="check-label"><input v-model="restartRunning" type="checkbox"/>更新后恢复原运行隧道</label>
       <label v-if="!restartRunning" class="check-label"><input v-model="confirmStopped" type="checkbox"/>确认原运行隧道在更新后保持停止</label>
       <p v-if="updateError" class="error" role="alert">{{ updateError }}</p>
-      <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !update?.installable || (!restartRunning && !confirmStopped)"><CloudDownload :size="18"/>确认安装</button></div>
+      <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !canInstall || (!restartRunning && !confirmStopped)"><CloudDownload :size="18"/>确认安装</button></div>
     </form>
   </EditorDialog>
 </template>
