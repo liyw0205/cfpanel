@@ -104,6 +104,10 @@ func TestLoginIsolatedAndPreservesOldCert(t *testing.T) {
 			}
 			a.Execute = func(ctx context.Context, binary, home string, args []string, line func(string)) ([]byte, error) {
 				if slices.Contains(args, "login") {
+					want := []string{"--no-autoupdate", "tunnel", "--config", filepath.Join(home, "empty.yml"), "login", "--loginURL", "https://dash.cloudflare.com/argotunnel", "--callbackURL", "https://login.cloudflareaccess.org/"}
+					if !slices.Equal(args, want) {
+						t.Errorf("login arguments: %q, want %q", args, want)
+					}
 					if home == os.Getenv("HOME") || !strings.HasPrefix(home, a.Store.Path("tmp")) {
 						t.Error("login HOME not isolated")
 					}
@@ -150,6 +154,64 @@ func TestLoginIsolatedAndPreservesOldCert(t *testing.T) {
 			entries, _ := os.ReadDir(a.Store.Path("tmp"))
 			if len(entries) != 0 {
 				t.Fatal("temporary login HOME retained")
+			}
+		})
+	}
+}
+
+func TestAccountCLIArgumentContracts(t *testing.T) {
+	for _, operation := range []string{"list", "create", "delete", "dns", "dns-overwrite"} {
+		t.Run(operation, func(t *testing.T) {
+			a, _ := accountFixture(t)
+			credentialPath := a.Store.Path("tmp/create/credentials.json")
+			cert := a.Store.Path("cloudflare/cert.pem")
+			prefix := []string{"--no-autoupdate", "tunnel", "--config", a.Store.Path("cloudflare/home/empty.yml"), "--origincert", cert}
+			list := append(slices.Clone(prefix), "list", "--output", "json")
+			want := [][]string{list}
+			switch operation {
+			case "create":
+				want = [][]string{append(slices.Clone(prefix), "create", "--output", "json", "--credentials-file", credentialPath, "test-tunnel"), list}
+			case "delete":
+				want = append(want, append(slices.Clone(prefix), "delete", fixtureID))
+			case "dns":
+				want = append(want, append(slices.Clone(prefix), "route", "dns", fixtureID, "tunnel.example.test"))
+			case "dns-overwrite":
+				want = append(want, append(slices.Clone(prefix), "route", "dns", "-f", fixtureID, "tunnel.example.test"))
+			}
+			var calls [][]string
+			a.Execute = func(ctx context.Context, binary, home string, args []string, line func(string)) ([]byte, error) {
+				if binary != a.Binary.Binary() || home != a.Store.Path("cloudflare/home") || line != nil {
+					t.Fatal("management command did not use the isolated binary, HOME and output policy")
+				}
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > 30*time.Second {
+					t.Fatal("management command is not bounded by its deadline")
+				}
+				if empty, err := os.ReadFile(filepath.Join(home, "empty.yml")); err != nil || string(empty) != "{}\n" {
+					t.Fatalf("isolated configuration: %q, %v", empty, err)
+				}
+				calls = append(calls, slices.Clone(args))
+				if slices.Contains(args, "create") {
+					return nil, a.Store.Write("tmp/create/credentials.json", credentialsFixture())
+				}
+				return []byte(`[{"id":"` + fixtureID + `","name":"test-tunnel","connections":[]}]`), nil
+			}
+			ctx := context.Background()
+			var err error
+			switch operation {
+			case "list":
+				_, err = a.readRemote(ctx, cert)
+			case "create":
+				_, _, err = a.CreateRemote(ctx, "test-tunnel", credentialPath)
+			case "delete":
+				err = a.DeleteRemote(ctx, fixtureID)
+			case "dns", "dns-overwrite":
+				err = a.RouteDNS(ctx, fixtureID, "tunnel.example.test", operation == "dns-overwrite")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.EqualFunc(calls, want, slices.Equal[[]string]) {
+				t.Fatalf("command arguments: %q, want %q", calls, want)
 			}
 		})
 	}
