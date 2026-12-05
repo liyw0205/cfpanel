@@ -718,6 +718,16 @@ func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revisio
 		return nil, errors.New("confirmation name does not match tunnel")
 	}
 	result := map[string]any{"id": id, "name": name, "remoteDeleted": remote == nil, "remoteAlreadyAbsent": remote == nil, "localCleaned": false, "dnsPreserved": true}
+	if stateErr == nil {
+		hash, err := deletionStateHash(state)
+		if err != nil {
+			return nil, err
+		}
+		result["localStateHash"], result["localRuntimeMode"] = hash, state.RuntimeMode
+		if state.RuntimeMode == "systemd" {
+			result["localSystemdScope"] = m.config().Runtime.SystemdScope
+		}
+	}
 	wasRunning := stateErr == nil && state.Ownership == "managed" && (m.runtime.Active(id) || runtimeIsActive(m.runtimeState(id)))
 	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 	defer cancel()
@@ -763,6 +773,7 @@ func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revisio
 		result["remoteDeleted"] = true
 	}
 	if stateErr == nil {
+		result["cleanupPending"] = true
 		if err := run.Phase("cleaning_local_tunnel", false); err != nil {
 			return result, tasks.Partial(err, result)
 		}
@@ -777,6 +788,7 @@ func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revisio
 			return result, tasks.Partial(err, result)
 		}
 		result["localCleaned"] = true
+		delete(result, "cleanupPending")
 	}
 	if _, err := m.account.Refresh(deleteCtx); err != nil {
 		return result, tasks.Partial(err, result)

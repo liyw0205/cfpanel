@@ -81,6 +81,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "task_conflict", err.Error()
 	case errors.Is(err, tasks.ErrNotFound):
 		status, code, message = 404, "not_found", err.Error()
+	case errors.Is(err, tunnel.ErrCleanupUnavailable):
+		status, code, message = 409, "cleanup_unavailable", err.Error()
 	case errors.Is(err, cloudflared.ErrNoRelease):
 		status, code, message = 422, "no_release", err.Error()
 	case errors.Is(err, cloudflared.ErrNotAuthorized), errors.Is(err, cloudflared.ErrUnavailable):
@@ -419,6 +421,31 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) taskAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/")
+	if len(parts) == 2 && parts[1] == "cleanup" && r.Method == "POST" {
+		var body struct {
+			ConfirmName string `json:"confirmName"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		original, err := s.App.Tasks.Get(parts[0])
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		if !tunnel.DeleteCleanupAvailable(original) {
+			errorResponse(w, tunnel.ErrCleanupUnavailable)
+			return
+		}
+		if body.ConfirmName != original.Result["name"] {
+			fail(w, 400, "invalid_input", "confirmation name does not match tunnel")
+			return
+		}
+		s.startTask(w, r, "tunnel.cleanup", original.TargetID, map[string]string{"deletionTaskId": original.ID, "confirmName": body.ConfirmName}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return s.App.Tunnels.CleanupDeleted(ctx, run, s.App.Tasks, original.ID, body.ConfirmName)
+		})
+		return
+	}
 	if len(parts) == 1 && r.Method == "GET" {
 		t, err := s.App.Tasks.Get(parts[0])
 		if err != nil {

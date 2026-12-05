@@ -95,3 +95,48 @@ func TestInstallRecoveryPersistenceFailureAndKindBoundary(t *testing.T) {
 		t.Fatal("failed persistence changed memory")
 	}
 }
+
+func TestDeleteCleanupPreservesIdempotencyAndPendingResultOnSaveFailure(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	id, kind, key := "0123456789abcdef01234567", "tunnel.delete", "fixture-delete"
+	path := "tasks/" + id + ".json"
+	requestHash := digest([]byte(kind + "\x00fixture\x00null"))
+	if err := s.WriteJSON(path, Task{ID: id, Kind: kind, TargetID: "fixture", State: "partial", StartedAt: time.Now().UTC(), RequestHash: requestHash, KeyHash: digest([]byte(kind + "\x00" + key)), Result: map[string]any{"remoteDeleted": true, "cleanupPending": true}}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if err := s.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Mkdir(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CompleteDeleteCleanup(id); err == nil {
+		t.Fatal("cleanup save failure hidden")
+	}
+	current, _ := m.Get(id)
+	if current.State != "partial" || current.Result["cleanupPending"] != true || current.Result["localCleaned"] == true {
+		t.Fatalf("failed save changed the pending result: %+v", current)
+	}
+	if err := s.RemoveTree(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.CompleteDeleteCleanup(id); err != nil {
+		t.Fatal(err)
+	}
+	again, err := m.Start(kind, "fixture", key, nil, func(context.Context, *Run) (map[string]any, error) {
+		t.Error("resolved cleanup replayed deletion")
+		return nil, nil
+	})
+	if err != nil || again.ID != id || again.State != "succeeded" || again.Result["cleanupPending"] == true {
+		t.Fatalf("idempotency was not preserved: %+v %v", again, err)
+	}
+}

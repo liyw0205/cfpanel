@@ -5,6 +5,35 @@ import (
 	"time"
 )
 
+func (m *Manager) CompleteDeleteCleanup(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.items[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if t.Kind == "tunnel.delete" && t.State == "succeeded" && t.Result["localCleaned"] == true && t.Result["localCleanupRetried"] == true {
+		return nil
+	}
+	if t.Kind != "tunnel.delete" || t.State != "partial" || m.cancel[id] != nil || t.Result["remoteDeleted"] != true || t.Result["cleanupPending"] != true {
+		return errors.New("task cannot accept local deletion cleanup")
+	}
+	result := make(map[string]any, len(t.Result)+1)
+	for key, value := range t.Result {
+		result[key] = value
+	}
+	delete(result, "cleanupPending")
+	result["localCleaned"], result["localCleanupRetried"] = true, true
+	now := time.Now().UTC()
+	t.State, t.Phase, t.Error, t.CanCancel = "succeeded", "local_cleanup_completed", "", false
+	t.ChangedAt, t.FinishedAt, t.Result = now, &now, result
+	if err := m.save(t); err != nil {
+		return err
+	}
+	m.items[id] = t
+	return nil
+}
+
 // Keep the original request/key hashes so retrying a recovered installation is
 // still idempotent. Never rewrite a live task or an unrelated operation.
 func (m *Manager) RecordInstallRecovery(id, state string, result map[string]any, message string) error {

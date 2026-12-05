@@ -289,7 +289,7 @@ func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, 
 func resourceConflict(a, b string) bool {
 	usesTunnelCLI := func(kind string) bool {
 		switch kind {
-		case "tunnel.create", "tunnel.delete", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh":
+		case "tunnel.create", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh":
 			return true
 		}
 		return false
