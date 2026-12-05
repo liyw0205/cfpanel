@@ -55,7 +55,7 @@ p { line-height: 24px; margin: 12px 0; overflow-wrap: anywhere; }
 .release-notes pre { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 12px; background: #edf2ef; border: 1px solid var(--line); border-radius: 4px; }
 .section-title { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
 .section-title h2 { margin: 0; }
-.summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 24px; padding: 16px 0 32px; }
+.summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 16px 0 32px; }
 .summary span { display: block; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
 .summary strong { font-size: 24px; overflow-wrap: anywhere; }
 .details { margin: 0; }
@@ -101,8 +101,7 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 .authorization-link p { width: 100%; }
 .action-link { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; min-height: 40px; border-radius: 6px; text-decoration: none; }
 .action-link.primary { background: var(--accent); color: #fff; }
-.table-tools { display: flex; flex-wrap: wrap; gap: 16px; margin: 16px 0; }
-.table-tools > select { width: 200px; }
+.table-tools { display: grid; grid-template-columns: minmax(160px, 1fr) repeat(2, minmax(160px, 200px)); gap: 16px; margin: 16px 0; }
 .search-input { position: relative; flex: 1; min-width: 160px; }
 .search-input svg { position: absolute; top: 13px; left: 12px; }
 .search-input input { padding-left: 40px; }
@@ -126,6 +125,10 @@ td .badge { margin-left: 0; }
 .editor-heading { gap: 12px; align-items: flex-start; }
 .editor-heading h2 { min-width: 0; overflow-wrap: anywhere; }
 .editor-body .details { margin-bottom: 16px; }
+@media (max-width: 1023px) {
+  .table-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .table-tools .search-input { grid-column: 1 / -1; }
+}
 @media (max-width: 767px) {
   .mobile-only { display: inline-flex; }
   .sidebar { transform: translateX(-100%); width: 240px; }
@@ -142,6 +145,7 @@ td .badge { margin-left: 0; }
   .auth-form { padding: 24px; }
   .summary { gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .summary strong { font-size: 20px; }
+  .table-tools { grid-template-columns: minmax(0, 1fr); }
   .form-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .details > div { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
   .task-heading { gap: 8px; }

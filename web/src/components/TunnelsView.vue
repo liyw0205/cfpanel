@@ -3,13 +3,16 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { Copy, Eraser, FileText, FileUp, Globe, Pencil, Play, Plus, RefreshCw, RotateCw, Save, Search, Square, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { notify } from '../feedback'
-import type { Config, RemoteSnapshot, Task, TunnelView } from '../types'
+import type { Config, RemoteSnapshot, Task, TunnelFilters, TunnelView } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import TaskList from './TaskList.vue'
 
-const props = defineProps<{ snapshot?: RemoteSnapshot; tasks: Task[]; usable: boolean; authorized: boolean; maintenance: boolean; canRefresh: boolean; defaults?: Config['tunnelDefaults']; defaultAutoStart?: boolean; runtimeMode?: string }>()
-const emit = defineEmits<{ changed: [] }>()
-const query = ref(''), filter = ref('all'), error = ref(''), busy = ref(false)
+const props = defineProps<{ snapshot?: RemoteSnapshot; tasks: Task[]; filters: TunnelFilters; accountBusy: boolean; usable: boolean; authorized: boolean; maintenance: boolean; canRefresh: boolean; defaults?: Config['tunnelDefaults']; defaultAutoStart?: boolean; runtimeMode?: string }>()
+const emit = defineEmits<{ changed: []; filtersChanged: [filters: TunnelFilters] }>()
+const query = computed({ get: () => props.filters.query, set: query => emit('filtersChanged', { ...props.filters, query }) })
+const filter = computed({ get: () => props.filters.remote, set: remote => emit('filtersChanged', { ...props.filters, remote }) })
+const localFilter = computed({ get: () => props.filters.local, set: local => emit('filtersChanged', { ...props.filters, local }) })
+const error = ref(''), busy = ref(false)
 const selectedId = ref(''), createOpen = ref(false), mode = ref('config'), deleteName = ref('')
 const logs = ref<string[]>([]), logError = ref(''), following = ref(false), selectedFile = ref<File>(), confirmAdopt = ref(false)
 const form = reactive({ name: '', originUrl: 'http://localhost:80', protocol: 'auto', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
@@ -18,9 +21,8 @@ const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false })
 const pendingAuto = ref<Record<string, { enabled: boolean; taskId?: string }>>({})
 const selected = computed(() => props.snapshot?.items.find(item => item.id === selectedId.value))
 const activeTasks = computed(() => props.tasks.filter(t => ['queued', 'running', 'waiting_user', 'cancelling'].includes(t.state)))
-const accountBusy = computed(() => activeTasks.value.some(t => ['cloudflared.install', 'cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'tunnel.create', 'tunnel.delete', 'tunnel.dns', 'tunnel.credentials'].includes(t.kind)))
 const tunnelTasks = computed(() => props.tasks.filter(t => t.kind.startsWith('tunnel.')))
-const visible = computed(() => (props.snapshot?.items || []).filter(item => `${item.displayName || ''} ${item.name} ${item.id}`.toLowerCase().includes(query.value.toLowerCase()) && (filter.value === 'all' || item.remoteState === filter.value)))
+const visible = computed(() => (props.snapshot?.items || []).filter(item => `${item.displayName || ''} ${item.name} ${item.id}`.toLowerCase().includes(query.value.toLowerCase()) && (filter.value === 'all' || item.remoteState === filter.value) && (localFilter.value === 'all' || (localFilter.value === 'unmanaged' ? item.ownership !== 'managed' : item.ownership === 'managed' && item.localRuntimeState === localFilter.value))))
 const labels: Record<string, string> = { stopped: '已停止', starting: '启动中', running: '运行中', backoff: '等待重试', stopping: '停止中', failed: '异常', unknown: '未知' }
 const configLabels: Record<string, string> = { valid: '就绪', missing: '缺少配置', invalid: '配置无效', missing_credentials: '缺少有效凭据', invalid_credentials: '凭据无效' }
 const selectedBusy = computed(() => !!selected.value && blocked(selected.value))
@@ -50,9 +52,11 @@ function blocked(item: TunnelView) { return busy.value || props.maintenance || !
 function autoChecked(item: TunnelView) { return pendingAuto.value[item.id]?.enabled ?? item.autoStart }
 function autoStartLabel(item?: TunnelView) { return (item?.runtimeMode || props.runtimeMode) === 'systemd' ? '开机自启' : '随面板启动' }
 function openCreate() {
+  if (busy.value || props.maintenance || props.accountBusy || !props.authorized || !props.usable) return
   Object.assign(form, { name: '', originUrl: props.defaults?.originUrl || 'http://localhost:80', protocol: props.defaults?.protocol || 'auto', autoStart: !!props.defaultAutoStart, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
   error.value = ''; createOpen.value = true
 }
+defineExpose({ openCreate })
 function canStart(item: TunnelView) { return props.usable && item.ownership === 'managed' && item.localConfigState === 'valid' && item.credentialsPresent && !['running', 'starting', 'backoff', 'stopping'].includes(item.localRuntimeState) }
 function remoteLabel(item: TunnelView) { return item.remoteState === 'connected' ? '已连接' : item.remoteState === 'deleted' ? '已删除' : item.remoteState === 'unknown' ? '未知' : '未连接' }
 async function submit(path: string, method = 'POST', body?: unknown) {
@@ -121,7 +125,7 @@ function openDetails(item: TunnelView) { error.value = ''; selectedId.value = it
 <template>
   <section class="section">
     <div class="section-title"><h2>隧道列表</h2><div class="row"><button :disabled="busy || !canRefresh || accountBusy" @click="submit('tunnels/refresh')"><RefreshCw :size="18"/>刷新远端</button><button class="primary" :disabled="busy || maintenance || accountBusy || !authorized || !usable" @click="openCreate"><Plus :size="18"/>创建隧道</button></div></div>
-    <div class="table-tools"><label class="search-input"><Search :size="18"/><input v-model="query" aria-label="搜索隧道" placeholder="搜索名称或 UUID"/></label><select v-model="filter" aria-label="远端状态筛选"><option value="all">全部远端状态</option><option value="connected">已连接</option><option value="disconnected">未连接</option></select></div>
+    <div class="table-tools"><label class="search-input"><Search :size="18"/><input v-model="query" aria-label="搜索隧道" placeholder="搜索名称或 UUID"/></label><select v-model="filter" aria-label="远端状态筛选"><option value="all">全部远端状态</option><option value="connected">已连接</option><option value="disconnected">未连接</option></select><select v-model="localFilter" aria-label="本机状态筛选"><option value="all">全部本机状态</option><option value="running">运行中</option><option value="starting">启动中</option><option value="stopped">已停止</option><option value="stopping">停止中</option><option value="failed">异常</option><option value="backoff">等待重试</option><option value="unknown">未知</option><option value="unmanaged">未接管 / 外部管理</option></select></div>
     <p v-if="snapshot?.stale" class="notice">{{ snapshot.checkedAt.startsWith('0001') ? '尚未读取远端状态' : '远端状态已过期' }}</p><p v-if="snapshot?.error" class="error">{{ snapshot.error }}</p><p v-if="error && !selected && !createOpen" class="error" role="alert">{{ error }}</p>
     <p v-if="!snapshot?.items.length" class="empty">{{ snapshot?.error ? '远端状态暂不可用' : '暂无隧道' }}</p><p v-else-if="!visible.length" class="empty">无匹配隧道</p>
     <div v-else class="table-scroll"><table class="tunnel-table"><thead><tr><th>名称</th><th class="desktop-cell">源站</th><th class="desktop-cell">远端连接</th><th class="desktop-cell">本机运行</th><th class="desktop-cell">自启</th><th>操作</th></tr></thead><tbody><tr v-for="item in visible" :key="item.id">

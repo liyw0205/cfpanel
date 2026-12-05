@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ArrowRight, Cloud, CloudDownload, Eye, EyeOff, FolderInput, KeyRound, LayoutDashboard, LogOut, Menu, Network, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ArrowRight, Cloud, CloudDownload, Eye, EyeOff, FolderInput, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
 import { ApiError, api, setCSRF } from './api'
 import { notify, reportError } from './feedback'
 import ToastHost from './components/ToastHost.vue'
@@ -11,7 +11,7 @@ import EditorDialog from './components/EditorDialog.vue'
 import LegacyMigration from './components/LegacyMigration.vue'
 import PanelUpdateView from './components/PanelUpdateView.vue'
 import SettingsView from './components/SettingsView.vue'
-import type { AuthorizationStatus, BinaryStatus, Config, RemoteSnapshot, SourceTest, Status, Task, UpdateInfo } from './types'
+import type { AuthorizationStatus, BinaryStatus, Config, RemoteSnapshot, SourceTest, Status, Task, TunnelFilters, UpdateInfo } from './types'
 
 const state = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
 const page = ref('overview'), mobileNav = ref(false), busy = ref(false), connected = ref(false), showToken = ref(false)
@@ -21,6 +21,8 @@ const authError = ref(''), updateError = ref('')
 const config = ref<Config>(), status = ref<Status>(), binary = ref<BinaryStatus>()
 const cloudflare = ref<AuthorizationStatus>(), tunnelSnapshot = ref<RemoteSnapshot>()
 const tasks = ref<Task[]>([]), update = ref<UpdateInfo>(), sources = ref<{ id: string; name: string }[]>([]), releases = ref<{ tag_name: string }[]>([])
+const tunnelFilters = reactive<TunnelFilters>({ query: '', remote: 'all', local: 'all' })
+const tunnelsView = ref<InstanceType<typeof TunnelsView>>()
 const selectedVersion = ref(''), selectedSource = ref('direct'), sourceResult = ref<SourceTest>(), sourceError = ref('')
 const installOpen = ref(false), restartRunning = ref(true), confirmStopped = ref(false)
 const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 'tunnels', name: '隧道管理', icon: Network }, { id: 'migration', name: '旧脚本迁移', icon: FolderInput }, { id: 'cloudflare', name: 'Cloudflare 授权', icon: Cloud }, { id: 'cloudflared', name: 'cloudflared', icon: CloudDownload }, { id: 'panel-update', name: '面板更新', icon: RefreshCw }, { id: 'settings', name: '设置', icon: Settings }, { id: 'account', name: '管理认证', icon: ShieldCheck }]
@@ -30,7 +32,12 @@ const binaryBusy = computed(() => running.value.some(task => task.targetId === '
 const canInstall = computed(() => Boolean(update.value?.installable && !update.value.stale && !update.value.error && binary.value?.binaryMode === 'managed' && update.value.current === binary.value.currentVersion))
 const binaryMaintenance = computed(() => running.value.some(task => task.kind === 'cloudflared.install' && !task.canCancel))
 const runningTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => ['running', 'starting', 'backoff', 'stopping'].includes(item.localRuntimeState)).length || 0)
-const accountBusy = computed(() => running.value.some(task => task.targetId === 'cloudflare'))
+const locallyRunning = computed(() => tunnelSnapshot.value?.items.filter(item => item.ownership === 'managed' && item.localRuntimeState === 'running').length || 0)
+const knownRemoteTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => item.remoteState !== 'unknown') || [])
+const remoteConnections = computed(() => knownRemoteTunnels.value.reduce((total, item) => total + item.connections, 0))
+const remoteStatsKnown = computed(() => !!tunnelSnapshot.value?.checkedAt && !tunnelSnapshot.value.checkedAt.startsWith('0001'))
+const accountBusy = computed(() => running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'tunnel.create', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
+const createBlocked = computed(() => busy.value || binaryBusy.value || accountBusy.value || !binary.value?.usable || cloudflare.value?.state !== 'authorized')
 const authorizationLabels: Record<string, string> = { missing: '未授权', invalid: '证书无效', unverified: '待验证', authorized: '已授权', unknown: '状态未知' }
 let events: EventSource | undefined
 let retryKey = '', retryParams = ''
@@ -46,7 +53,13 @@ watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () =>
 
 function restorePage() { const p = location.pathname.slice(1); if (nav.some(item => item.id === p)) page.value = p }
 watch(page, value => { mobileNav.value = false; if (state.value === 'ready' && location.pathname !== `/${value}`) history.pushState(null, '', `/${value}`) })
-function unauthorized() { state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; events?.close(); connected.value = false }
+function unauthorized() { state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; Object.assign(tunnelFilters, { query: '', remote: 'all', local: 'all' }); events?.close(); connected.value = false }
+async function createTunnel() {
+  if (createBlocked.value) return
+  page.value = 'tunnels'
+  await nextTick()
+  tunnelsView.value?.openCreate()
+}
 async function refresh() {
   const [s, c, b, t, src, cf, tunnels] = await Promise.all([api<Status>('status'), api<Config>('config'), api<BinaryStatus>('cloudflared/status'), api<{ items: Task[] }>('tasks'), api<{ items: { id: string; name: string }[] }>('update/sources'), api<AuthorizationStatus>('cloudflare/status'), api<RemoteSnapshot>('tunnels')])
   status.value = s; config.value = c; binary.value = b; tasks.value = t.items; sources.value = src.items
@@ -154,14 +167,16 @@ onUnmounted(() => { events?.close(); window.removeEventListener('popstate', rest
     <div class="workspace">
       <header class="topbar"><div class="row"><button class="icon-button quiet mobile-only" title="打开导航" @click="mobileNav = true"><Menu :size="21"/></button><strong>CFPanel</strong></div><div class="row"><span class="connection" :class="{ connected }">{{ connected ? '已连接' : '重新连接中' }}</span><span class="mono">:{{ status?.port }}</span><button class="icon-button quiet" title="刷新" :disabled="busy" @click="refresh().catch(reportError)"><RefreshCw :size="18"/></button></div></header>
       <main id="main" class="content" tabindex="-1">
-        <div class="page-heading"><h1>{{ title }}</h1></div>
+        <div class="page-heading section-title"><h1>{{ title }}</h1><button v-if="page === 'overview'" class="primary" :disabled="createBlocked" @click="createTunnel"><Plus :size="18"/>创建隧道</button></div>
         <template v-if="page === 'overview'">
-          <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>远端隧道</span><strong>{{ tunnelSnapshot?.items.length || 0 }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
+          <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>本机运行</span><strong>{{ locallyRunning }}</strong></div><div><span>远端隧道</span><strong>{{ remoteStatsKnown ? knownRemoteTunnels.length : '未知' }}</strong></div><div><span>远端连接</span><strong>{{ remoteStatsKnown ? remoteConnections : '未知' }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
+          <p v-if="tunnelSnapshot?.stale" class="notice">{{ remoteStatsKnown ? '远端统计已过期' : '尚未读取远端状态' }}</p>
+          <p v-if="tunnelSnapshot?.error" class="error">{{ tunnelSnapshot.error }}</p>
           <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binary?.binaryMode === 'external' ? '外部只读' : '面板托管' }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
           <section class="section"><h2>最近任务</h2><TaskList :tasks="tasks.slice(0, 5)"/></section>
         </template>
         <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="refresh().catch(reportError)"/>
-        <TunnelsView v-if="page === 'tunnels'" :snapshot="tunnelSnapshot" :tasks="tasks" :usable="!!binary?.usable" :authorized="cloudflare?.state === 'authorized'" :maintenance="binaryMaintenance" :can-refresh="!!cloudflare?.certificatePresent && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @changed="refresh().catch(reportError)"/>
+        <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="cloudflare?.state === 'authorized'" :maintenance="binaryMaintenance" :can-refresh="!!cloudflare?.certificatePresent && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="refresh().catch(reportError)"/>
         <LegacyMigration v-if="page === 'migration'" :tasks="tasks" @changed="refresh().catch(reportError)"/>
         <PanelUpdateView v-if="page === 'panel-update'" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
         <template v-if="page === 'cloudflared'">
