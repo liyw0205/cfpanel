@@ -58,7 +58,7 @@ function remoteLabel(item: TunnelView) { return item.remoteState === 'connected'
 async function submit(path: string, method = 'POST', body?: unknown) {
   busy.value = true; error.value = ''
   const fingerprint = JSON.stringify([path, method, body instanceof FormData ? selectedFile.value?.name : body])
-  if (fingerprint !== requestFingerprint || !requestKey) { requestKey = crypto.randomUUID(); requestFingerprint = fingerprint }
+  if (fingerprint !== requestFingerprint || !requestKey) { requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); requestFingerprint = fingerprint }
   try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; notify('任务已创建'); emit('changed'); return task }
   catch (e) { error.value = e instanceof Error ? e.message : String(e); return undefined }
   finally { busy.value = false }

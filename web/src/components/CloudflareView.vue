@@ -18,7 +18,7 @@ let requestKey = ''
 
 async function authorize() {
   busy.value = true; error.value = ''
-  requestKey ||= crypto.randomUUID()
+  requestKey ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
   try { await api('cloudflare/login', 'POST', undefined, requestKey); requestKey = ''; emit('changed') } catch (e) { error.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
 function chooseFile(event: Event) { selectedFile.value = (event.target as HTMLInputElement).files?.[0]; error.value = '' }
