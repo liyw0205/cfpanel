@@ -132,6 +132,58 @@ func TestRenderSystemdUnitEscapesArgumentsAndChecksScope(t *testing.T) {
 	}
 }
 
+func TestRenderSystemdWorkingDirectoryUsesLiteralPath(t *testing.T) {
+	home := `/tmp/cf home"%$dir\name`
+	content, err := renderSystemdUnit("/tmp/cfpanel", testID, "/bin/cf", "/tmp/config", home, "system", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "WorkingDirectory=" + strings.ReplaceAll(home, "%", "%%") + "\n"
+	if !strings.Contains(string(content), want) {
+		t.Fatalf("WorkingDirectory must be an unquoted literal path: %s", content)
+	}
+}
+
+func TestSystemdInspectAcceptsOnlyLinkToManagedUnit(t *testing.T) {
+	d, f := newSystemdTestDriver(t)
+	ctx := context.Background()
+	if err := d.SetEnabled(ctx, testID, d.store.Path("bin/cloudflared"), d.store.Path(filepath.Join("tunnels", testID, "runtime.yml")), d.store.Path("cloudflare/home"), true); err != nil {
+		t.Fatal(err)
+	}
+	unitPath, err := d.unitPath(testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), filepath.Base(unitPath))
+	if err := os.Symlink(unitPath, link); err != nil {
+		t.Fatal(err)
+	}
+	f.fragmentPath = link
+	d.invalidate(testID)
+	info, err := d.Inspect(ctx, testID)
+	if err != nil || !info.Present || !info.Enabled || info.State != "stopped" {
+		t.Fatalf("systemctl link fragment was rejected: %+v, %v", info, err)
+	}
+	foreign := filepath.Join(t.TempDir(), "foreign.service")
+	content, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(foreign, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(foreign, link); err != nil {
+		t.Fatal(err)
+	}
+	d.invalidate(testID)
+	if _, err := d.Inspect(ctx, testID); !errors.Is(err, errSystemdIdentityMismatch) {
+		t.Fatalf("link to a foreign copy of the managed unit was accepted: %v", err)
+	}
+}
+
 func TestSystemdLifecycleKeepsEnablePolicySeparateFromStop(t *testing.T) {
 	d, f := newSystemdTestDriver(t)
 	ctx := context.Background()

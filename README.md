@@ -99,7 +99,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.4.2`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.4.2.md)。本版按系统分离数据与程序目录，为 Linux 面板注册 systemd 服务并增加独立开机自启开关；Windows/Termux 保持进程模式。安装器更新、卸载保留数据并处理已登记服务；旧数据不会静默搬迁。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖相关控制逻辑、前端开关、下载校验和更新回滚。
+当前版本为 `v0.4.3`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.4.3.md)。本版修复 Linux 隧道 systemd 工作目录及链接身份识别，解决隧道启停和自启操作失败。数据按系统与程序目录分离，Linux 面板自启独立管理；Windows/Termux 保持进程模式。安装器更新、卸载保留数据，旧数据不会静默搬迁。历史版本保留原安装包和说明。
 
 这是早期版本，真实 Cloudflare 账户完整流程和 Linux systemd 主机行为尚未实机验收；本次只做本地替身/浏览器测试，没有运行虚拟机。默认使用 process 隧道模式，部署后按主机实际权限确认服务状态。
 

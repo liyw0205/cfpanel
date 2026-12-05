@@ -12,6 +12,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、授权、隧道、迁移、任务/SSE、日志与两套更新接口。
+- [v0.4.3 更新日志](releases/v0.4.3.md)：修复 Linux 隧道 systemd 工作目录和链接身份识别。
 - [v0.4.2 更新日志](releases/v0.4.2.md)：平台数据目录、Linux 面板 systemd 与独立开机自启控制。
 - [v0.4.1 更新日志](releases/v0.4.1.md)：系统命令入口、更新/保留数据卸载与默认监听地址提示。
 - [v0.4.0 更新日志](releases/v0.4.0.md)：安装源自动测速与回退、等待时长和中文错误反馈。

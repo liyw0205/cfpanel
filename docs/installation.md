@@ -53,7 +53,7 @@ cfpanel stop
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh -o "$HOME/cfpanel-install.sh"
-CFPANEL_VERSION=v0.4.2 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" sh "$HOME/cfpanel-install.sh"
+CFPANEL_VERSION=v0.4.3 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" sh "$HOME/cfpanel-install.sh"
 ```
 
 `CFPANEL_INSTALL_DIR` 指定程序/公开文件目录，`CFPANEL_BIN_DIR` 指定命令目录，均须为绝对路径。已存在的命令若不是指向本次安装的链接，脚本会停止并保留原文件；不要直接覆盖未知命令。
@@ -78,7 +78,7 @@ cfpanel stop
 指定版本与目录：
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.4.2 -InstallDir 'C:\Apps\CFPanel'
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.4.3 -InstallDir 'C:\Apps\CFPanel'
 ```
 
 脚本检查 ZIP 文件列表和 SHA-256，不要求管理员权限，不注册 Windows 系统服务；失败时不会用未校验文件覆盖已安装程序。安装器在程序目录记录数据路径，更新和卸载沿用该路径。
@@ -104,7 +104,7 @@ curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/insta
 自定义安装、命令或数据目录时，传入原目录。指定版本更新示例：
 
 ```sh
-CFPANEL_VERSION=v0.4.2 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" CFPANEL_DATA_DIR="$HOME/apps/cfpanel/data" sh "$HOME/cfpanel-install.sh" update
+CFPANEL_VERSION=v0.4.3 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" CFPANEL_DATA_DIR="$HOME/apps/cfpanel/data" sh "$HOME/cfpanel-install.sh" update
 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" CFPANEL_DATA_DIR="$HOME/apps/cfpanel/data" sh "$HOME/cfpanel-install.sh" uninstall
 ```
 

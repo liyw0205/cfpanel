@@ -165,10 +165,8 @@ func renderSystemdUnit(dataDir, id, binary, runtimeConfig, home, scope string, u
 	if err != nil {
 		return nil, err
 	}
-	quotedWorkdir, err := quoteSystemdWord(home)
-	if err != nil {
-		return nil, err
-	}
+	// WorkingDirectory takes a literal path, not a shell-quoted argument.
+	workdir := strings.ReplaceAll(home, "%", "%%")
 	serviceIdentity := ""
 	if scope == "system" {
 		serviceIdentity = "User=" + strconv.Itoa(uid) + "\nGroup=" + strconv.Itoa(gid) + "\n"
@@ -184,7 +182,7 @@ func renderSystemdUnit(dataDir, id, binary, runtimeConfig, home, scope string, u
 		"StartLimitBurst=5\n\n" +
 		"[Service]\n" +
 		"Type=simple\n" +
-		"WorkingDirectory=" + quotedWorkdir + "\n" +
+		"WorkingDirectory=" + workdir + "\n" +
 		"Environment=" + quotedHome + "\n" +
 		serviceIdentity +
 		"ExecStart=" + strings.Join(quoted, " ") + "\n" +
@@ -290,7 +288,17 @@ func (d *systemdDriver) inspect(ctx context.Context, id string) (systemdInfo, er
 			return systemdInfo{State: "unknown"}, errors.New("incomplete systemd status response")
 		}
 	}
-	if properties["LoadState"] != "loaded" || filepath.Clean(properties["FragmentPath"]) != filepath.Clean(path) {
+	if properties["LoadState"] != "loaded" {
+		return systemdInfo{State: "unknown"}, errSystemdIdentityMismatch
+	}
+	fragment := filepath.Clean(properties["FragmentPath"])
+	if fragment != filepath.Clean(path) {
+		fragment, err = filepath.EvalSymlinks(fragment)
+		if err != nil {
+			return systemdInfo{State: "unknown"}, errSystemdIdentityMismatch
+		}
+	}
+	if filepath.Clean(fragment) != filepath.Clean(path) {
 		return systemdInfo{State: "unknown"}, errSystemdIdentityMismatch
 	}
 	unitPath := filepath.Join("systemd", d.config().Runtime.SystemdScope, filepath.Base(path))
