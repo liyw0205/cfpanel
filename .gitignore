@@ -1,5 +1,5 @@
 # Local plans and working notes must never enter Git or release packages.
-/docs/
+/doc/
 /.ai-memory/
 
 # Runtime state, downloaded executables and credentials.

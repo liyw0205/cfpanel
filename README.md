@@ -28,6 +28,10 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 在另一个终端中，从同一工作目录执行第二条命令获取初始化码。访问 `http://127.0.0.1:19119`，设置面板管理 Token，然后单独完成 Cloudflare 浏览器授权。下载和更新都需要明确操作，打开面板不会自动安装或替换二进制。
 
+## 使用说明
+
+首次配置、Cloudflare 授权、隧道管理和更新操作见 [中文使用文档](https://github.com/liyw0205/cfpanel/blob/main/docs/README.md)。
+
 ## 开发状态
 
 当前为开发预览版。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。真实 Linux/systemd 环境及 Cloudflare 端到端流程尚未完成验收，目前尚未发布首个 tag 或 Release。
