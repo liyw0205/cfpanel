@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { Copy, FileText, FileUp, Globe, Pencil, Play, Plus, RefreshCw, RotateCw, Save, Search, Square, Trash2 } from '@lucide/vue'
+import { Copy, Eraser, FileText, FileUp, Globe, Pencil, Play, Plus, RefreshCw, RotateCw, Save, Search, Square, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { notify } from '../feedback'
 import type { Config, RemoteSnapshot, Task, TunnelView } from '../types'
@@ -26,6 +26,7 @@ const configLabels: Record<string, string> = { valid: '就绪', missing: '缺少
 const selectedBusy = computed(() => !!selected.value && blocked(selected.value))
 const editConflict = computed(() => !!selected.value && edit.revision !== selected.value.revision)
 let logEvents: EventSource | undefined
+let logRequest = 0
 let requestKey = '', requestFingerprint = '', originalEdit = ''
 
 function draft(item: TunnelView) { return { revision: item.revision, originUrl: item.originUrl || 'http://localhost:80', protocol: item.protocol || 'auto', displayName: item.displayName || '' } }
@@ -36,8 +37,8 @@ watch(selected, item => {
   const sameValues = edit.originUrl === next.originUrl && edit.protocol === next.protocol && edit.displayName === next.displayName
   if (JSON.stringify(edit) === originalEdit || sameValues) reloadDraft()
 })
-watch(mode, value => { stopFollowing(); if (value === 'logs') loadLogs() })
-watch(selectedId, () => stopFollowing())
+watch(mode, value => { stopFollowing(); if (value === 'logs') loadLogs() }, { flush: 'sync' })
+watch(selectedId, () => { stopFollowing(); logs.value = []; logError.value = '' }, { flush: 'sync' })
 watch(() => props.tasks, tasks => {
   for (const [id, pending] of Object.entries(pendingAuto.value)) {
     const task = tasks.find(t => t.taskId === pending.taskId)
@@ -83,11 +84,20 @@ async function importCredentials() {
 }
 async function loadLogs() {
   const item = selected.value; if (!item) return
+  if (following.value) { followLogs(); return }
+  const request = ++logRequest
   logError.value = ''
-  try { logs.value = (await api<{ lines: string[] }>(`tunnels/${item.id}/logs?limit=200`)).lines }
-  catch (e) { logError.value = e instanceof Error ? e.message : String(e) }
+  const current = () => request === logRequest && selectedId.value === item.id && mode.value === 'logs'
+  try { const result = await api<{ lines: string[] }>(`tunnels/${item.id}/logs?limit=200`); if (current()) logs.value = result.lines.slice(-200) }
+  catch (e) { if (current()) logError.value = e instanceof Error ? e.message : String(e) }
 }
-function stopFollowing() { logEvents?.close(); logEvents = undefined; following.value = false }
+function stopFollowing() { logRequest++; logEvents?.close(); logEvents = undefined; following.value = false }
+function clearLogs() { logRequest++; logs.value = []; logError.value = '' }
+async function copyLogs() {
+  if (!logs.value.length) return
+  try { await navigator.clipboard.writeText(logs.value.join('\n')); notify('日志已复制') }
+  catch { logError.value = '复制日志失败' }
+}
 function applyLogEvent(event: Event, replace: boolean) {
   const data = JSON.parse((event as MessageEvent).data) as { lines?: string[]; error?: string }
   const next = Array.isArray(data.lines) ? data.lines : []
@@ -98,10 +108,11 @@ function applyLogEvent(event: Event, replace: boolean) {
 function followLogs() {
   const item = selected.value; if (!item) return
   stopFollowing(); logError.value = ''; following.value = true
-  logEvents = new EventSource(`/api/tunnels/${item.id}/logs/events?limit=200`)
-  logEvents.addEventListener('snapshot', event => applyLogEvent(event, true))
-  logEvents.addEventListener('append', event => applyLogEvent(event, false))
-  logEvents.onerror = () => { logError.value = '日志连接中断，正在重连' }
+  const source = new EventSource(`/api/tunnels/${item.id}/logs/events?limit=200`)
+  logEvents = source
+  source.addEventListener('snapshot', event => { if (logEvents === source) applyLogEvent(event, true) })
+  source.addEventListener('append', event => { if (logEvents === source) applyLogEvent(event, false) })
+  source.onerror = () => { if (logEvents === source) logError.value = '日志连接中断，正在重连' }
 }
 async function copy(id: string) { try { await navigator.clipboard.writeText(id); notify('UUID 已复制') } catch { error.value = '复制失败' } }
 function openDetails(item: TunnelView) { error.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; confirmAdopt.value = false; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false }); reloadDraft() }
@@ -131,7 +142,7 @@ function openDetails(item: TunnelView) { error.value = ''; selectedId.value = it
     <form v-if="mode === 'config' && selected.ownership === 'managed'" class="form-stack" @submit.prevent="save"><label>显示名称<input v-model="edit.displayName" maxlength="128"/></label><label>源站地址<input v-model="edit.originUrl" type="url" required/></label><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label class="check-label"><input type="checkbox" :checked="autoChecked(selected)" :disabled="selectedBusy" @change="autoStart(selected, $event)"/>{{ autoStartLabel(selected) }}</label><p v-if="editConflict" class="notice">配置版本已变化<button type="button" class="quiet" @click="reloadDraft">重新载入</button></p><p v-if="selected.restartRequired" class="notice">配置已保存，等待重启生效</p><div class="form-actions"><button :disabled="selectedBusy || editConflict"><Save :size="18"/>保存</button><button type="button" :disabled="selectedBusy || !usable || selected.localConfigState !== 'valid'" @click="action(selected, 'restart')"><RotateCw :size="18"/>重启</button></div></form>
     <p v-else-if="mode === 'config'" class="notice">缺少本机托管配置和凭据</p>
     <form v-if="mode === 'dns'" class="form-stack" @submit.prevent="routeDNS"><p v-if="selected.dnsRoutes?.length" class="mono meta">{{ selected.dnsRoutes.join(', ') }}</p><label>域名<input v-model="dns.domain" required spellcheck="false"/></label><label class="check-label"><input v-model="dns.overwrite" type="checkbox"/>覆盖已有 DNS 记录</label><label v-if="dns.overwrite" class="check-label"><input v-model="dns.confirmOverwrite" type="checkbox" required/>确认覆盖此域名的已有记录</label><button :disabled="selectedBusy || accountBusy || !authorized || !usable || (dns.overwrite && !dns.confirmOverwrite)"><Globe :size="18"/>设置路由</button></form>
-    <div v-if="mode === 'logs'" class="tunnel-log"><div class="section-title"><h2>最近日志</h2><div class="row"><button class="icon-button quiet" title="刷新日志" aria-label="刷新日志" @click="loadLogs"><RefreshCw :size="18"/></button><button class="icon-button quiet" :title="following ? '暂停跟随' : '跟随日志'" :aria-label="following ? '暂停跟随' : '跟随日志'" @click="following ? stopFollowing() : followLogs()"><Square v-if="following" :size="18"/><Play v-else :size="18"/></button></div></div><p v-if="logError" class="error">{{ logError }}</p><pre>{{ logs.length ? logs.join('\n') : '暂无日志' }}</pre></div>
+    <div v-if="mode === 'logs'" class="tunnel-log"><div class="section-title"><h2>最近日志</h2><div class="row"><button class="icon-button quiet" title="刷新日志" aria-label="刷新日志" @click="loadLogs"><RefreshCw :size="18"/></button><button class="icon-button quiet" :title="following ? '暂停跟随' : '跟随日志'" :aria-label="following ? '暂停跟随' : '跟随日志'" @click="following ? stopFollowing() : followLogs()"><Square v-if="following" :size="18"/><Play v-else :size="18"/></button><button class="icon-button quiet" title="复制日志" aria-label="复制日志" :disabled="!logs.length" @click="copyLogs"><Copy :size="18"/></button><button class="icon-button quiet" title="清空显示" aria-label="清空显示" :disabled="!logs.length" @click="clearLogs"><Eraser :size="18"/></button></div></div><p v-if="logError" class="error" role="alert">{{ logError }}</p><pre>{{ logs.length ? logs.join('\n') : '暂无日志' }}</pre></div>
     <form v-if="mode === 'credentials'" class="form-stack" @submit.prevent="importCredentials"><label>凭据 JSON<input type="file" accept=".json" :disabled="selectedBusy" @change="selectedFile = ($event.target as HTMLInputElement).files?.[0]"/></label><label>源站地址<input v-model="edit.originUrl" type="url" required/></label><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label v-if="selected.ownership !== 'managed'" class="check-label"><input v-model="confirmAdopt" type="checkbox" required/>确认接管此隧道的本机配置</label><button :disabled="selectedBusy || accountBusy || !selectedFile || ['running', 'starting', 'backoff', 'stopping'].includes(selected.localRuntimeState) || (selected.ownership !== 'managed' && !confirmAdopt)"><FileUp :size="18"/>验证并导入</button></form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <div class="form-actions"><button class="danger" :disabled="selectedBusy || accountBusy || !authorized || !usable" @click="mode = mode === 'delete' ? 'config' : 'delete'"><Trash2 :size="18"/>删除隧道</button></div>
