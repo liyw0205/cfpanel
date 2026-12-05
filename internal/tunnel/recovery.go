@@ -31,7 +31,7 @@ func (m *Manager) readSwitch() (binarySwitchRecord, error) {
 			return record, errors.New("unexpected binary recovery outcome")
 		}
 	case "recovering", "recovered":
-		if record.RecoveryOutcome != "committed" && record.RecoveryOutcome != "rollback" {
+		if record.RecoveryOutcome != "committed" && record.RecoveryOutcome != "rollback" && !(record.Binary.Method == "pkg" && record.RecoveryOutcome == "package") {
 			return record, errors.New("invalid binary recovery outcome")
 		}
 	default:
@@ -147,6 +147,9 @@ func (m *Manager) Recover(ctx context.Context, tm *tasks.Manager) (bool, error) 
 	}
 	if record.RecoveryOutcome == "" {
 		record.RecoveryOutcome = "rollback"
+		if record.Binary.Method == "pkg" {
+			record.RecoveryOutcome = "package"
+		}
 		if record.Phase == "completed" {
 			record.RecoveryOutcome = "committed"
 		}
@@ -156,6 +159,9 @@ func (m *Manager) Recover(ctx context.Context, tm *tasks.Manager) (bool, error) 
 		"recoveredAfterInterruption": true, "rolledBack": record.RecoveryOutcome == "rollback",
 		"restartRunning": record.RestartRunning, "connectorHealth": "not_verified",
 		"recoveryRequired": true,
+	}
+	if record.Binary.Method == "pkg" {
+		result["installMethod"], result["packageRollbackUnavailable"] = "pkg", true
 	}
 	save := func(phase string) error {
 		record.Phase, record.UpdatedAt, record.Result = phase, time.Now().UTC(), result
@@ -177,12 +183,16 @@ func (m *Manager) Recover(ctx context.Context, tm *tasks.Manager) (bool, error) 
 	if err != nil {
 		return fail(err)
 	}
+	if record.Binary.Method == "pkg" {
+		m.binary.Invalidate()
+		result["installedVersion"] = m.binary.Status(ctx).CurrentVersion
+	}
 	ids, restored := []string{}, []string{}
 	for _, item := range record.Running {
 		ids = append(ids, item.ID)
 	}
 	result["runningBefore"] = ids
-	if record.RecoveryOutcome == "rollback" || record.RestartRunning {
+	if record.RecoveryOutcome != "committed" || record.RestartRunning {
 		for _, item := range record.Running {
 			if err := m.startSnapshot(ctx, item); err != nil {
 				result["restored"] = restored
@@ -204,6 +214,8 @@ func (m *Manager) Recover(ctx context.Context, tm *tasks.Manager) (bool, error) 
 	state, message := "succeeded", ""
 	if record.RecoveryOutcome == "rollback" {
 		state, message = "failed", "interrupted binary installation rolled back; recorded runtime restored"
+	} else if record.RecoveryOutcome == "package" {
+		state, message = "failed", "interrupted pkg installation; usable recorded package and runtime verified, no package downgrade performed"
 	}
 	if err := tm.RecordInstallRecovery(record.TaskID, state, result, message); err != nil {
 		return true, err

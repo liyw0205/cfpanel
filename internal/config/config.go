@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -74,7 +75,7 @@ func (c Config) Validate() error {
 	if c.Cloudflared.BinaryMode != "managed" && c.Cloudflared.BinaryMode != "external" {
 		return errors.New("invalid binary mode")
 	}
-	if c.Cloudflared.BinaryMode == "external" && !strings.HasPrefix(c.Cloudflared.ExternalPath, "/") {
+	if c.Cloudflared.BinaryMode == "external" && (!filepath.IsAbs(c.Cloudflared.ExternalPath) || strings.ContainsAny(c.Cloudflared.ExternalPath, "\r\n\x00")) {
 		return errors.New("external binary requires an absolute path configured locally")
 	}
 	if c.Runtime.Mode != "process" && c.Runtime.Mode != "systemd" {

@@ -20,15 +20,17 @@ import (
 )
 
 type Info struct {
-	Current     string    `json:"current"`
-	Latest      string    `json:"latest"`
-	Available   bool      `json:"available"`
-	Installable bool      `json:"installable"`
-	Reason      string    `json:"reason,omitempty"`
-	URL         string    `json:"url,omitempty"`
-	CheckedAt   time.Time `json:"checkedAt"`
-	Stale       bool      `json:"stale"`
-	Error       string    `json:"error,omitempty"`
+	Current        string    `json:"current"`
+	Latest         string    `json:"latest"`
+	Available      bool      `json:"available"`
+	Installable    bool      `json:"installable"`
+	Reason         string    `json:"reason,omitempty"`
+	URL            string    `json:"url,omitempty"`
+	CheckedAt      time.Time `json:"checkedAt"`
+	Stale          bool      `json:"stale"`
+	Error          string    `json:"error,omitempty"`
+	Method         string    `json:"method,omitempty"`
+	PackageVersion string    `json:"packageVersion,omitempty"`
 }
 type Manager struct {
 	Store         *store.Store
@@ -36,6 +38,7 @@ type Manager struct {
 	Releases      ReleaseClient
 	Inspect       func(context.Context, string) (string, Capabilities, error)
 	AssetName     string
+	Package       *PackageManager
 	BeforeInstall func() error
 	SwitchRuntime func(context.Context, *tasks.Run, bool, BinarySwitchPlan, func() error, func() error) (map[string]any, error)
 	mu            sync.Mutex
@@ -46,6 +49,9 @@ type Manager struct {
 
 func New(s *store.Store, cfg func() config.Config) (*Manager, error) {
 	m := &Manager{Store: s, Config: cfg, Inspect: InspectBinary, AssetName: NativeAsset()}
+	if runtime.GOOS == "android" && filepath.IsAbs(os.Getenv("PREFIX")) {
+		m.Package = NewPackageManager(os.Getenv("PREFIX"))
+	}
 	if err := s.ReadJSON("updates/cloudflared/check.json", &m.info); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -56,16 +62,36 @@ func (m *Manager) Binary() string {
 	if c.BinaryMode == "external" {
 		return c.ExternalPath
 	}
-	return m.Store.Path("bin/cloudflared")
+	if m.Package != nil {
+		return m.Package.Binary()
+	}
+	return m.Store.Path(filepath.Join("bin", managedName()))
 }
-func (m *Manager) Invalidate() { m.mu.Lock(); m.statusAt = time.Time{}; m.mu.Unlock() }
+func (m *Manager) InstallMethod() string {
+	if m.Config().Cloudflared.BinaryMode == "external" {
+		return "external"
+	}
+	if m.Package != nil {
+		return "pkg"
+	}
+	return "github"
+}
+func (m *Manager) CanManage() bool { return m.AssetName != "" || m.Package != nil }
+func (m *Manager) Invalidate() {
+	m.mu.Lock()
+	m.statusAt = time.Time{}
+	if m.info.Method == "pkg" {
+		m.info.Stale = true
+	}
+	m.mu.Unlock()
+}
 func (m *Manager) Status(ctx context.Context) Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.statusAt.IsZero() && time.Since(m.statusAt) < 5*time.Second {
 		return m.status
 	}
-	s := Status{Platform: runtime.GOOS + "/" + runtime.GOARCH, BinaryMode: m.Config().Cloudflared.BinaryMode}
+	s := Status{Platform: runtime.GOOS + "/" + runtime.GOARCH, BinaryMode: m.Config().Cloudflared.BinaryMode, InstallMethod: m.InstallMethod()}
 	if _, err := os.Lstat(m.Binary()); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			s.Error = "cannot inspect cloudflared file"
@@ -90,10 +116,16 @@ func (m *Manager) CachedInfo() Info {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.info
+	checkedCurrent := v.Current
 	v.Current = m.status.CurrentVersion
 	v.Stale = v.Stale || v.Error != "" || m.statusAt.IsZero() || v.CheckedAt.IsZero() || time.Since(v.CheckedAt) > time.Duration(m.Config().Cloudflared.CheckIntervalHours)*time.Hour
-	v.Available = ValidTag(v.Latest) && (v.Current == "" || Compare(v.Latest, v.Current) > 0)
-	v.Installable = v.Available && !v.Stale && v.Error == "" && v.Reason == "" && m.AssetName != "" && m.Config().Cloudflared.BinaryMode == "managed"
+	if v.Method == "pkg" {
+		v.Available = v.Available && v.Current == checkedCurrent
+	} else {
+		v.Available = ValidTag(v.Latest) && (v.Current == "" || Compare(v.Latest, v.Current) > 0)
+	}
+	methodMatches := (v.Method == "pkg") == (m.InstallMethod() == "pkg")
+	v.Installable = v.Available && !v.Stale && v.Error == "" && v.Reason == "" && methodMatches && m.CanManage() && m.Config().Cloudflared.BinaryMode == "managed"
 	return v
 }
 func selectAsset(r Release, name string) (Asset, error) {
@@ -128,6 +160,9 @@ func assetDigest(a Asset) (string, error) {
 }
 
 func (m *Manager) Check(ctx context.Context, tag string) (Info, error) {
+	if m.InstallMethod() == "pkg" {
+		return m.checkPackage(ctx, tag)
+	}
 	s := m.Status(ctx)
 	r, err := m.Releases.Fetch(ctx, tag)
 	if err != nil {
@@ -142,7 +177,7 @@ func (m *Manager) Check(ctx context.Context, tag string) (Info, error) {
 	s = m.Status(ctx)
 	v := Info{Current: s.CurrentVersion, Latest: r.Tag, Available: s.CurrentVersion == "" || Compare(r.Tag, s.CurrentVersion) > 0, URL: r.URL, CheckedAt: time.Now().UTC()}
 	if m.AssetName == "" {
-		v.Reason = "unsupported_platform: official Linux binaries cannot be installed on this host"
+		v.Reason = "unsupported_platform: no official binary for this host"
 	} else if s.BinaryMode == "external" {
 		v.Reason = "external binary is read-only; switch to managed mode locally before installing"
 	} else if a, err := selectAsset(r, m.AssetName); err != nil {
@@ -222,8 +257,11 @@ func (m *Manager) Install(ctx context.Context, run *tasks.Run, tag, sourceID str
 			return nil, err
 		}
 	}
+	if m.InstallMethod() == "pkg" {
+		return m.installPackage(ctx, run, tag, sourceID, restartRunning)
+	}
 	if m.AssetName == "" {
-		return nil, errors.New("unsupported_platform: automatic installation requires Linux")
+		return nil, errors.New("unsupported_platform: no official binary for this host")
 	}
 	if m.Config().Cloudflared.BinaryMode != "managed" {
 		return nil, errors.New("external binary cannot be overwritten")
@@ -252,6 +290,9 @@ func (m *Manager) Install(ctx context.Context, run *tasks.Run, tag, sourceID str
 	}
 	defer m.Store.RemoveTree("updates/cloudflared/" + run.ID())
 	staged := filepath.Join(dir, "download")
+	if runtime.GOOS == "windows" {
+		staged += ".exe"
+	}
 	if err := run.Phase("downloading", true); err != nil {
 		return nil, err
 	}
@@ -313,15 +354,15 @@ func (m *Manager) Install(ctx context.Context, run *tasks.Run, tag, sourceID str
 	if err != nil {
 		return nil, err
 	}
-	target := filepath.Join(binDir, "cloudflared")
-	backup := filepath.Join(binDir, "cloudflared.previous")
+	target := filepath.Join(binDir, managedName())
+	backup := filepath.Join(binDir, previousName())
 	plan := BinarySwitchPlan{TaskID: run.ID(), HadBinary: old.Installed, OldVersion: old.CurrentVersion, NewVersion: r.Tag, NewDigest: want}
 	if old.Installed {
 		plan.OldDigest, err = binaryDigest(target)
 		if err != nil {
 			return nil, err
 		}
-		if err := m.Store.Remove("bin/cloudflared.previous"); err != nil {
+		if err := m.Store.Remove(filepath.Join("bin", previousName())); err != nil {
 			return nil, err
 		}
 		if err := copyBinary(target, backup); err != nil {
@@ -341,7 +382,7 @@ func (m *Manager) Install(ctx context.Context, run *tasks.Run, tag, sourceID str
 	result := map[string]any{"oldVersion": old.CurrentVersion, "newVersion": r.Tag, "rolledBack": false}
 	replaced := false
 	apply := func() error {
-		if err := os.Rename(staged, target); err != nil {
+		if err := replaceBinary(staged, target); err != nil {
 			return err
 		}
 		replaced = true

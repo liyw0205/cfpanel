@@ -17,6 +17,7 @@ import (
 
 func testServer(t *testing.T) (*app.App, *Server, *http.Cookie, string) {
 	t.Helper()
+	t.Setenv("PREFIX", "")
 	a, err := app.Open(t.TempDir(), "v0.1.0-dev")
 	if err != nil {
 		t.Fatal(err)

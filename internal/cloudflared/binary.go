@@ -5,6 +5,7 @@ import (
 	"context"
 	"debug/buildinfo"
 	"debug/elf"
+	"debug/pe"
 	"errors"
 	"fmt"
 	"os"
@@ -26,6 +27,7 @@ type Status struct {
 	CurrentVersion string       `json:"currentVersion"`
 	Platform       string       `json:"platform"`
 	BinaryMode     string       `json:"binaryMode"`
+	InstallMethod  string       `json:"installMethod"`
 	Capabilities   Capabilities `json:"capabilities"`
 	Error          string       `json:"error,omitempty"`
 }
@@ -70,31 +72,49 @@ func command(ctx context.Context, binary string, args ...string) ([]byte, error)
 }
 
 func ValidatePlatform(binary string) error {
+	return validatePlatform(binary, runtime.GOOS, runtime.GOARCH)
+}
+
+func validatePlatform(binary, goos, arch string) error {
 	info, err := os.Lstat(binary)
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || info.Size() > MaxBinarySize {
+	if !info.Mode().IsRegular() || (goos != "windows" && info.Mode().Perm()&0111 == 0) || info.Size() > MaxBinarySize {
 		return errors.New("binary must be a regular executable file within size limit")
 	}
-	f, err := elf.Open(binary)
-	if err != nil {
-		return errors.New("binary is not a supported ELF executable")
-	}
-	defer f.Close()
-	want := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64, "arm": elf.EM_ARM, "386": elf.EM_386}[runtime.GOARCH]
-	if want == 0 || f.Machine != want {
-		return errors.New("binary architecture does not match this host")
+	switch goos {
+	case "windows":
+		f, err := pe.Open(binary)
+		if err != nil {
+			return errors.New("binary is not a supported Windows PE executable")
+		}
+		defer f.Close()
+		want := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64, "386": pe.IMAGE_FILE_MACHINE_I386}[arch]
+		// Windows on ARM may run the official x64 binary. InspectBinary still
+		// executes every required capability check, so missing emulation fails.
+		if want == 0 || (f.Machine != want && !(arch == "arm64" && f.Machine == pe.IMAGE_FILE_MACHINE_AMD64)) || f.Characteristics&pe.IMAGE_FILE_EXECUTABLE_IMAGE == 0 || f.Characteristics&pe.IMAGE_FILE_DLL != 0 {
+			return errors.New("binary architecture or executable type does not match this host")
+		}
+	case "linux", "android":
+		f, err := elf.Open(binary)
+		if err != nil {
+			return errors.New("binary is not a supported ELF executable")
+		}
+		defer f.Close()
+		want := map[string]elf.Machine{"amd64": elf.EM_X86_64, "arm64": elf.EM_AARCH64, "arm": elf.EM_ARM, "386": elf.EM_386}[arch]
+		if want == 0 || f.Machine != want {
+			return errors.New("binary architecture does not match this host")
+		}
+	default:
+		return errors.New("unsupported binary platform")
 	}
 	if b, err := buildinfo.ReadFile(binary); err == nil {
 		for _, setting := range b.Settings {
-			if setting.Key == "GOOS" && setting.Value != runtime.GOOS {
-				return fmt.Errorf("binary OS %s does not match host %s", setting.Value, runtime.GOOS)
+			if setting.Key == "GOOS" && setting.Value != goos {
+				return fmt.Errorf("binary OS %s does not match host %s", setting.Value, goos)
 			}
 		}
-	}
-	if runtime.GOOS != "linux" && runtime.GOOS != "android" {
-		return errors.New("unsupported binary platform")
 	}
 	return nil
 }
@@ -135,12 +155,33 @@ func InspectBinary(ctx context.Context, binary string) (string, Capabilities, er
 }
 
 func NativeAsset() string {
-	if runtime.GOOS != "linux" {
+	return nativeAsset(runtime.GOOS, runtime.GOARCH)
+}
+
+func nativeAsset(goos, arch string) string {
+	if goos == "windows" {
+		switch arch {
+		case "amd64", "arm64":
+			return "cloudflared-windows-amd64.exe"
+		case "386":
+			return "cloudflared-windows-386.exe"
+		}
+	}
+	if goos != "linux" {
 		return ""
 	}
-	switch runtime.GOARCH {
+	switch arch {
 	case "amd64", "arm64", "arm", "386":
-		return "cloudflared-linux-" + runtime.GOARCH
+		return "cloudflared-linux-" + arch
 	}
 	return ""
 }
+
+func managedName() string {
+	if runtime.GOOS == "windows" {
+		return "cloudflared.exe"
+	}
+	return "cloudflared"
+}
+
+func previousName() string { return managedName() + ".previous" }

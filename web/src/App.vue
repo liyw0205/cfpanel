@@ -29,6 +29,8 @@ const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 't
 const title = computed(() => nav.find(item => item.id === page.value)?.name || '概览')
 const running = computed(() => tasks.value.filter(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
 const binaryBusy = computed(() => running.value.some(task => task.targetId === 'cloudflared'))
+const packageManaged = computed(() => binary.value?.installMethod === 'pkg')
+const binaryModeLabel = computed(() => binary.value?.binaryMode === 'external' ? '外部只读' : packageManaged.value ? 'Termux pkg' : '面板托管')
 const canInstall = computed(() => Boolean(update.value?.installable && !update.value.stale && !update.value.error && binary.value?.binaryMode === 'managed' && update.value.current === binary.value.currentVersion))
 const binaryMaintenance = computed(() => running.value.some(task => task.kind === 'cloudflared.install' && !task.canCancel))
 const runningTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => ['running', 'starting', 'backoff', 'stopping'].includes(item.localRuntimeState)).length || 0)
@@ -46,7 +48,7 @@ let sourceRequest = 0
 let versionRequest = 0
 watch([selectedVersion, selectedSource], () => { sourceRequest++; sourceResult.value = undefined; sourceError.value = '' }, { flush: 'sync' })
 watch(selectedVersion, () => { versionRequest++; update.value = undefined; updateError.value = ''; installOpen.value = false }, { flush: 'sync' })
-watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () => binary.value?.usable], () => {
+watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () => binary.value?.usable, () => binary.value?.installMethod], () => {
   versionRequest++; update.value = undefined; updateError.value = ''; installOpen.value = false
   sourceRequest++; sourceResult.value = undefined; sourceError.value = ''
 }, { flush: 'sync' })
@@ -104,7 +106,7 @@ async function loadReleases() {
 }
 async function install() {
   busy.value = true; updateError.value = ''
-  const body = { version: update.value?.latest || selectedVersion.value, source: selectedSource.value, restartRunning: restartRunning.value, confirmStopped: confirmStopped.value }, fingerprint = JSON.stringify(body)
+  const body = { version: packageManaged.value ? '' : update.value?.latest || selectedVersion.value, ...(packageManaged.value ? { packageVersion: update.value?.packageVersion } : {}), source: packageManaged.value ? 'direct' : selectedSource.value, restartRunning: restartRunning.value, confirmStopped: confirmStopped.value }, fingerprint = JSON.stringify(body)
   if (!retryKey || retryParams !== fingerprint) { retryKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); retryParams = fingerprint }
   try { await api('cloudflared/install', 'POST', body, retryKey); retryKey = ''; installOpen.value = false; notify('安装任务已创建'); await refresh() } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
@@ -172,7 +174,7 @@ onUnmounted(() => { events?.close(); window.removeEventListener('popstate', rest
           <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>本机运行</span><strong>{{ locallyRunning }}</strong></div><div><span>远端隧道</span><strong>{{ remoteStatsKnown ? knownRemoteTunnels.length : '未知' }}</strong></div><div><span>远端连接</span><strong>{{ remoteStatsKnown ? remoteConnections : '未知' }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
           <p v-if="tunnelSnapshot?.stale" class="notice">{{ remoteStatsKnown ? '远端统计已过期' : '尚未读取远端状态' }}</p>
           <p v-if="tunnelSnapshot?.error" class="error">{{ tunnelSnapshot.error }}</p>
-          <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binary?.binaryMode === 'external' ? '外部只读' : '面板托管' }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
+          <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binaryModeLabel }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
           <section class="section"><div class="tool-frame"><h2>最近任务</h2><TaskList :tasks="tasks.slice(0, 5)"/></div></section>
         </template>
         <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="refresh().catch(reportError)"/>
@@ -182,13 +184,14 @@ onUnmounted(() => { events?.close(); window.removeEventListener('popstate', rest
         <template v-if="page === 'cloudflared'">
           <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="binary?.usable ? 'succeeded' : 'interrupted'">{{ binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
           <section class="section"><div class="tool-frame">
-            <div class="section-title"><h2>官方版本</h2><button class="quiet" :disabled="busy" @click="checkUpdate"><RefreshCw :size="17"/>检查更新</button></div>
-            <div class="form-grid"><label>版本<div class="inline-control"><select v-model="selectedVersion"><option value="">最新稳定版</option><option v-for="release in releases" :key="release.tag_name" :value="release.tag_name">{{ release.tag_name }}</option></select><button class="icon-button quiet" title="获取版本列表" :disabled="busy" @click="loadReleases"><RefreshCw :size="18"/></button></div></label><label>下载源<div class="inline-control"><select v-model="selectedSource"><option v-for="source in sources" :key="source.id" :value="source.id">{{ source.name }}</option></select><button class="icon-button quiet" title="检测下载源" :disabled="busy" @click="testSource"><RefreshCw :size="18"/></button></div></label></div>
+            <div class="section-title"><h2>{{ packageManaged ? 'Termux 软件包' : '官方版本' }}</h2><button class="quiet" :disabled="busy || binaryBusy" @click="checkUpdate"><RefreshCw :size="17"/>检查更新</button></div>
+            <dl v-if="packageManaged" class="details"><div><dt>安装方式</dt><dd class="mono">pkg install cloudflared</dd></div><div><dt>更新来源</dt><dd>Termux 软件源</dd></div></dl>
+            <div v-else class="form-grid"><label>版本<div class="inline-control"><select v-model="selectedVersion"><option value="">最新稳定版</option><option v-for="release in releases" :key="release.tag_name" :value="release.tag_name">{{ release.tag_name }}</option></select><button class="icon-button quiet" title="获取版本列表" :disabled="busy" @click="loadReleases"><RefreshCw :size="18"/></button></div></label><label>下载源<div class="inline-control"><select v-model="selectedSource"><option v-for="source in sources" :key="source.id" :value="source.id">{{ source.name }}</option></select><button class="icon-button quiet" title="检测下载源" :disabled="busy" @click="testSource"><RefreshCw :size="18"/></button></div></label></div>
             <dl v-if="sourceResult" class="details" aria-live="polite"><div><dt>探测版本</dt><dd>{{ sourceResult.version }}</dd></div><div><dt>资产</dt><dd class="mono">{{ sourceResult.asset }}</dd></div><div><dt>响应样本</dt><dd>{{ sourceResult.bytes }} B</dd></div><div><dt>耗时</dt><dd>{{ sourceResult.latencyMs }} ms</dd></div></dl>
-            <p v-if="sourceError" class="error" role="alert">{{ sourceError }}</p><dl v-if="update" class="details"><div><dt>目标版本</dt><dd>{{ update.latest }}</dd></div><div><dt>检查时间</dt><dd>{{ new Date(update.checkedAt).toLocaleString() }}<span v-if="update.stale" class="badge interrupted">已过期</span></dd></div></dl>
+            <p v-if="sourceError" class="error" role="alert">{{ sourceError }}</p><dl v-if="update" class="details"><div><dt>目标版本</dt><dd>{{ update.packageVersion || update.latest }}</dd></div><div><dt>检查时间</dt><dd>{{ new Date(update.checkedAt).toLocaleString() }}<span v-if="update.stale" class="badge interrupted">已过期</span></dd></div></dl>
             <p v-if="update?.reason" class="notice">{{ update.reason }}</p><p v-if="updateError || update?.error" class="error" role="alert">{{ updateError || update?.error }}</p>
             <p v-if="update && !update.available && !update.reason && !update.stale && !update.error" class="notice">{{ selectedVersion ? '当前版本不低于所选版本' : '当前版本已是最新' }}</p>
-            <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !canInstall" @click="restartRunning = true; confirmStopped = false; installOpen = true"><CloudDownload :size="18"/>{{ binary?.installed ? '更新 cloudflared' : '下载 cloudflared' }}</button></div>
+            <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !canInstall" @click="restartRunning = true; confirmStopped = false; installOpen = true"><CloudDownload :size="18"/>{{ binary?.installed ? '更新 cloudflared' : packageManaged ? '安装 cloudflared' : '下载 cloudflared' }}</button></div>
           </div></section>
           <section class="section"><div class="tool-frame"><h2>安装任务</h2><TaskList :tasks="tasks.filter(task => task.targetId === 'cloudflared')"/></div></section>
         </template>
@@ -199,8 +202,9 @@ onUnmounted(() => { events?.close(); window.removeEventListener('popstate', rest
   </div>
   <EditorDialog v-if="installOpen && state === 'ready'" title="安装 cloudflared" :busy="busy" @close="installOpen = false">
     <form class="form-stack" @submit.prevent="install">
-      <dl class="details"><div><dt>目标版本</dt><dd>{{ update?.latest }}</dd></div><div><dt>下载源</dt><dd>{{ sources.find(source => source.id === selectedSource)?.name }}</dd></div><div><dt>本机运行隧道</dt><dd>{{ runningTunnels }}</dd></div></dl>
+      <dl class="details"><div><dt>目标版本</dt><dd>{{ update?.packageVersion || update?.latest }}</dd></div><div><dt>{{ packageManaged ? '软件源' : '下载源' }}</dt><dd>{{ packageManaged ? 'Termux pkg' : sources.find(source => source.id === selectedSource)?.name }}</dd></div><div><dt>本机运行隧道</dt><dd>{{ runningTunnels }}</dd></div></dl>
       <p v-if="runningTunnels" class="notice">替换期间，本机运行隧道将短暂断开。</p>
+      <p v-if="packageManaged" class="notice">软件包更新不支持自动降级；安装失败且程序不可用时，需要在 Termux 中修复。</p>
       <label class="check-label"><input v-model="restartRunning" type="checkbox"/>更新后恢复原运行隧道</label>
       <label v-if="!restartRunning" class="check-label"><input v-model="confirmStopped" type="checkbox"/>确认原运行隧道在更新后保持停止</label>
       <p v-if="updateError" class="error" role="alert">{{ updateError }}</p>

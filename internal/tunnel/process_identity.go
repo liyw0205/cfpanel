@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -16,6 +17,17 @@ type processIdentity struct {
 	Group      int    `json:"group"`
 	BootID     string `json:"bootId"`
 	StartTicks uint64 `json:"startTicks"`
+	Platform   string `json:"platform,omitempty"`
+}
+
+func validProcessIdentity(identity processIdentity) bool {
+	if identity.PID <= 1 || identity.PID == os.Getpid() || identity.Group != identity.PID || identity.StartTicks == 0 {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return identity.Platform == "windows" && identity.BootID == ""
+	}
+	return identity.Platform == "" && len(identity.BootID) == 36
 }
 
 type processRecord struct {
@@ -30,7 +42,7 @@ func runtimeRecordPath(id string) string { return filepath.Join("tunnels", id, "
 
 func validProcessRecord(s *store.Store, id string, record processRecord) bool {
 	identity, snapshot := record.Identity, record.Snapshot
-	if record.Schema != 1 || record.DataDir != s.Dir || !validID(id) || snapshot.ID != id || identity.PID <= 1 || identity.PID == os.Getpid() || identity.Group != identity.PID || identity.StartTicks == 0 || len(identity.BootID) != 36 {
+	if record.Schema != 1 || record.DataDir != s.Dir || !validID(id) || snapshot.ID != id || !validProcessIdentity(identity) {
 		return false
 	}
 	if !filepath.IsAbs(snapshot.Binary) || strings.ContainsAny(snapshot.Binary, "\r\n\x00") || len(snapshot.Configuration) == 0 || len(snapshot.Configuration) > 64<<10 {

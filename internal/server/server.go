@@ -311,6 +311,10 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, 200, v)
 	case r.URL.Path == "/api/cloudflared/releases" && r.Method == "GET":
+		if a.Cloudflared.InstallMethod() == "pkg" {
+			fail(w, 422, "package_managed", "Termux uses the pkg candidate, not GitHub release versions")
+			return
+		}
 		items, err := a.Cloudflared.Releases.List(r.Context())
 		if err != nil {
 			if errors.Is(err, cloudflared.ErrNoRelease) || errors.Is(err, context.DeadlineExceeded) {
@@ -324,6 +328,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/cloudflared/install" && r.Method == "POST":
 		var b struct {
 			Version        string `json:"version"`
+			PackageVersion string `json:"packageVersion"`
 			Source         string `json:"source"`
 			RestartRunning *bool  `json:"restartRunning"`
 			ConfirmStopped bool   `json:"confirmStopped"`
@@ -339,12 +344,20 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid_input", err.Error())
 			return
 		}
-		if a.Cloudflared.AssetName == "" {
+		if !a.Cloudflared.CanManage() {
 			fail(w, 422, "unsupported_platform", "automatic installation requires an official asset for this host")
 			return
 		}
 		if a.Config().Cloudflared.BinaryMode != "managed" {
 			fail(w, 422, "external_binary", "external binary is read-only")
+			return
+		}
+		if a.Cloudflared.InstallMethod() == "pkg" && (b.Version != "" || b.Source != "" && b.Source != "direct" || b.PackageVersion != "" && !cloudflared.ValidPackageVersion(b.PackageVersion)) {
+			fail(w, 400, "invalid_input", "Termux uses pkg; version and download-source selection are unavailable")
+			return
+		}
+		if a.Cloudflared.InstallMethod() != "pkg" && b.PackageVersion != "" {
+			fail(w, 400, "invalid_input", "packageVersion is only available in Termux pkg mode")
 			return
 		}
 		restartRunning := b.RestartRunning == nil || *b.RestartRunning
@@ -353,7 +366,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		t, err := a.Tasks.Start("cloudflared.install", "cloudflared", r.Header.Get("Idempotency-Key"), b, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-			return a.Cloudflared.Install(ctx, run, b.Version, b.Source, restartRunning)
+			version := b.Version
+			if a.Cloudflared.InstallMethod() == "pkg" {
+				version = b.PackageVersion
+			}
+			return a.Cloudflared.Install(ctx, run, version, b.Source, restartRunning)
 		})
 		if err != nil {
 			errorResponse(w, err)

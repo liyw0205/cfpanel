@@ -136,6 +136,9 @@ func (m *Manager) SwitchBinary(ctx context.Context, run *tasks.Run, restartRunni
 		ids = append(ids, item.ID)
 	}
 	result := map[string]any{"runningBefore": ids, "restartRunning": restartRunning, "localHealth": "not_applicable", "connectorHealth": "not_verified", "oldVersion": plan.OldVersion, "newVersion": plan.NewVersion, "rolledBack": false}
+	if plan.Method == "pkg" {
+		result["installMethod"], result["packageRollbackUnavailable"] = "pkg", true
+	}
 	record := binarySwitchRecord{Schema: 1, DataDir: m.store.Dir, Binary: plan, TaskID: run.ID(), Running: snapshot, RestartRunning: restartRunning}
 	save := func(phase string) error {
 		record.Phase, record.UpdatedAt, record.Result = phase, time.Now().UTC(), result
@@ -174,7 +177,10 @@ func (m *Manager) SwitchBinary(ctx context.Context, run *tasks.Run, restartRunni
 				result["recoveryRequired"] = true
 				return result, tasks.Partial(errors.Join(cause, err, journalErr), result)
 			}
-			result["rolledBack"] = true
+			result["rolledBack"] = plan.Method != "pkg"
+			if plan.Method == "pkg" {
+				result["installedVersion"] = m.binary.Status(ctx).CurrentVersion
+			}
 		}
 		failed := restore()
 		result["failedToRestore"] = failed

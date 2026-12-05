@@ -6,6 +6,26 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，提供 Cloudflare �
 
 ## 安装
 
+### 一键脚本
+
+Linux 和 Termux：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh | sh
+```
+
+Windows PowerShell：
+
+```powershell
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content))
+```
+
+脚本自动选择系统和架构，从 GitHub Releases 下载工作流打包的最新稳定版 ZIP 和对应 SHA-256 校验文件，验证后安装，不下载源码、不在本机编译。命令中的 `main` 仅表示安装脚本来源，不是程序下载版本。默认目录为 Linux/Termux 的 `~/.local/share/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel`。不自动启动、不设置 Token，也不覆盖数据目录；安装完成后会输出启动命令。重复安装前先停止 CFPanel。
+
+指定版本、自定义目录、依赖及 Termux 安装方式见 [安装与平台说明](https://github.com/liyw0205/cfpanel/blob/main/docs/installation.md)。脚本不会把未发布的源码当成 Release：Windows/Termux 的完整隧道托管和 pkg 管理支持当前在 `main`，不包含在 `v0.1.0` 中，使用这些新功能需要源码构建或后续正式版本。
+
+### 手动安装
+
 从 [GitHub Releases](https://github.com/liyw0205/cfpanel/releases) 下载适合系统和架构的 ZIP 安装包及对应的 `.sha256` 文件。Linux amd64 示例：
 
 ```sh
@@ -16,6 +36,19 @@ cd cfpanel
 ```
 
 安装包已内嵌前端，运行时不需要 Go 或 Node.js。其他架构选择相应文件，Windows 使用 `bin/cfpanel.exe`。
+
+## 支持的系统
+
+以下为当前源码的 `cloudflared` 管理与隧道 process 模式支持，不代表所有平台均支持面板自更新：
+
+| 系统 | CFPanel 安装包架构 | cloudflared 安装与更新 |
+| --- | --- | --- |
+| Linux | amd64、arm64、armv7、386 | 官方 Linux 二进制 |
+| Windows | amd64、arm64 | 官方 x64 exe；ARM64 需 x64 仿真 |
+| Termux / Android | arm64 | `pkg install cloudflared`，更新来自 Termux 软件源 |
+| macOS | amd64、arm64 | 仅提供 CFPanel 安装包，完整隧道托管暂不支持 |
+
+Windows 和 Termux 使用进程托管，不使用 systemd。官方目前没有 Windows 原生 ARM64 cloudflared；Windows ARM64 会执行能力检查，缺少 x64 仿真时不能运行。Termux 不使用官方 Linux 二进制，也不使用 GitHub 历史版本或下载代理源。
 
 ## 构建
 

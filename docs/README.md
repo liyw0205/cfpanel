@@ -3,6 +3,7 @@
 CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认端口为 `19119`。
 
 - [构建与运行](../README.md#构建)：环境要求、启动命令与平台支持。
+- [安装与平台说明](installation.md)：一键脚本、Windows、Termux 及支持的架构。
 - [首次配置与登录](usage.md#首次配置与登录)：管理 Token 设置、登录和本地重置。
 - [Cloudflare 授权](usage.md#cloudflare-授权)：浏览器授权与证书导入。
 - [隧道管理](usage.md#隧道管理)：创建、配置、启动、停止、日志和删除。

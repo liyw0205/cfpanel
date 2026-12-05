@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -55,12 +54,7 @@ func (s *outputStream) flush() {
 
 func Execute(ctx context.Context, binary, home string, args []string, line func(string)) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, binary, args...)
-	cmd.Env = []string{"HOME=" + home}
-	for _, key := range []string{"PATH", "LANG", "TZ", "TMPDIR", "USER"} {
-		if value := os.Getenv(key); value != "" {
-			cmd.Env = append(cmd.Env, key+"="+value)
-		}
-	}
+	cmd.Env = CommandEnvironment(home)
 	cmd.Dir = home
 	out, stderr := &outputStream{line: line}, &outputStream{line: line}
 	cmd.Stdout = out

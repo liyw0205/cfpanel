@@ -64,6 +64,7 @@ func credentialFixture() []byte {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	t.Setenv("PREFIX", "")
 	s, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

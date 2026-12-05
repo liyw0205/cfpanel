@@ -185,12 +185,7 @@ func (r *Runtime) launch(ctx context.Context, snapshot runningTunnel) (*process,
 	}
 	config := r.store.Path(filepath.Join("tunnels", id, "runtime.yml"))
 	cmd := exec.Command(binary, "--no-autoupdate", "tunnel", "--config", config, "run", id)
-	cmd.Dir, cmd.Env = home, []string{"HOME=" + home}
-	for _, key := range []string{"PATH", "LANG", "TZ", "USER", "TMPDIR"} {
-		if value := os.Getenv(key); value != "" {
-			cmd.Env = append(cmd.Env, key+"="+value)
-		}
-	}
+	cmd.Dir, cmd.Env = home, cloudflared.CommandEnvironment(home)
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.WaitDelay = 2 * time.Second
 	configureProcess(cmd)

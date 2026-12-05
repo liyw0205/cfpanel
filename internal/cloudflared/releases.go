@@ -290,7 +290,11 @@ func (c *ReleaseClient) Test(ctx context.Context, id string, asset Asset) Source
 	r.Asset = asset.Name
 	resp, err := c.requestWithHeaders(ctx, http.MethodGet, asset.URL, id, downloadprobe.Headers(asset.Size))
 	if err == nil {
-		r.Bytes, err = downloadprobe.Read(resp, asset.Size, "elf")
+		format := "elf"
+		if strings.HasSuffix(asset.Name, ".exe") {
+			format = "pe"
+		}
+		r.Bytes, err = downloadprobe.Read(resp, asset.Size, format)
 	}
 	r.LatencyMs = time.Since(start).Milliseconds()
 	r.OK = err == nil

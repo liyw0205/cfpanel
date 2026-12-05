@@ -2,6 +2,7 @@ package downloadprobe
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -77,6 +78,11 @@ func Read(response *http.Response, size int64, format string) (int64, error) {
 		valid = len(data) >= 16 && bytes.Equal(data[:4], []byte{0x7f, 'E', 'L', 'F'}) && (data[4] == 1 || data[4] == 2) && (data[5] == 1 || data[5] == 2) && data[6] == 1
 	case "zip":
 		valid = len(data) >= 4 && bytes.Equal(data[:4], []byte{'P', 'K', 3, 4})
+	case "pe":
+		if len(data) >= 64 && bytes.Equal(data[:2], []byte{'M', 'Z'}) {
+			offset := uint64(binary.LittleEndian.Uint32(data[60:64]))
+			valid = offset >= 64 && offset+4 <= uint64(len(data)) && bytes.Equal(data[offset:offset+4], []byte{'P', 'E', 0, 0})
+		}
 	}
 	if !valid {
 		return int64(n), errors.New("download source response is not the expected asset format")

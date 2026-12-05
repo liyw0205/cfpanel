@@ -26,6 +26,7 @@ func certFixture(token string) []byte {
 
 func accountFixture(t *testing.T) (*Account, *tasks.Manager) {
 	t.Helper()
+	t.Setenv("PREFIX", "")
 	s, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
