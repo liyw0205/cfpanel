@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ func interruptedCreate(t *testing.T, f *fixture, phase string, input Input, remo
 	t.Helper()
 	f.tasks.Close()
 	if err := f.store.WriteJSON("tasks/"+createRecoveryTaskID+".json", tasks.Task{
-		ID: createRecoveryTaskID, Kind: "tunnel.create", TargetID: "create:" + input.Name,
+		ID: createRecoveryTaskID, Kind: "tunnel.create", TargetID: "tunnel:create:" + strings.ToLower(input.Name),
 		State: "running", StartedAt: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)

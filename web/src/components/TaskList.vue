@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { CircleCheck, CircleAlert, Eraser, X } from '@lucide/vue'
+import { CircleCheck, CircleAlert, Eraser, RotateCw, X } from '@lucide/vue'
 import { api } from '../api'
 import { notify, reportError } from '../feedback'
 import EditorDialog from './EditorDialog.vue'
 import type { Task } from '../types'
-const props = defineProps<{ tasks: Task[] }>()
+const props = defineProps<{ tasks: Task[]; allTasks?: Task[] }>()
+const emit = defineEmits<{ changed: [task: Task] }>()
 const cleanupID = ref(''), confirmName = ref(''), cleanupBusy = ref(false)
 const cleanupTask = computed(() => props.tasks.find(task => task.taskId === cleanupID.value))
+const resumeID = ref(''), resumeBusy = ref(false)
+const resumeTask = computed(() => props.tasks.find(task => task.taskId === resumeID.value))
 let cleanupKey = ''
+let resumeKey = ''
 watch(confirmName, () => { cleanupKey = '' })
 function canCleanup(task: Task) {
   return task.kind === 'tunnel.delete' && task.state === 'partial' && task.result?.remoteDeleted === true && task.result?.cleanupPending === true &&
@@ -36,6 +40,26 @@ async function retryCleanup() {
   } catch (e) { reportError(e) }
   finally { cleanupBusy.value = false }
 }
+function resumeBlocked() {
+  return resumeBusy.value || (props.allTasks || props.tasks).some(item => ['queued', 'running', 'waiting_user', 'cancelling'].includes(item.state) && (item.kind === 'cloudflared.install' || item.kind.startsWith('cloudflare.') || item.kind.startsWith('tunnel.')))
+}
+function openResume(task: Task) {
+  resumeKey = ''
+  resumeID.value = task.taskId
+}
+async function resumeCreation() {
+  const task = resumeTask.value
+  if (!task?.canResume || resumeBlocked()) return
+  resumeBusy.value = true
+  if (!resumeKey) resumeKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+  try {
+    const recovery = await api<Task>(`tasks/${task.taskId}/resume`, 'POST', { confirm: true }, resumeKey)
+    resumeID.value = ''
+    notify('创建恢复任务已提交')
+    emit('changed', recovery)
+  } catch (e) { reportError(e) }
+  finally { resumeBusy.value = false }
+}
 const names: Record<string, string> = { 'cloudflared.install': 'cloudflared 安装 / 更新', 'cloudflare.login': 'Cloudflare 授权', 'cloudflare.import': '导入授权证书', 'cloudflare.clear': '清除本机授权', 'cloudflare.refresh': '刷新隧道', 'tunnel.create': '创建隧道', 'tunnel.configure': '保存隧道配置', 'tunnel.start': '启动隧道', 'tunnel.stop': '停止隧道', 'tunnel.restart': '重启隧道', 'tunnel.autostart': '更新自启策略', 'tunnel.credentials': '导入隧道凭据', 'tunnel.dns': '设置 DNS 路由', 'tunnel.delete': '删除隧道', 'tunnel.migrate': '接管旧脚本隧道' }
 const states: Record<string, string> = { queued: '排队中', running: '进行中', waiting_user: '等待授权', succeeded: '已完成', failed: '失败', partial: '部分完成', cancelling: '取消中', cancelled: '已取消', interrupted: '已中断' }
 const phases: Record<string, string> = { queued: '排队', preparing: '准备', downloading: '下载', verifying: '校验', switching: '替换', authorizing: '发起授权', waiting_user: '等待浏览器授权', verifying_authorization: '验证授权', saving_authorization: '保存授权', clearing_local_authorization: '清除本机证书', reading_remote_tunnels: '读取远端隧道' }
@@ -44,7 +68,9 @@ Object.assign(phases, { checking_remote_name: '核验远端名称', creating_rem
 Object.assign(phases, { verifying_legacy_account: '核验旧账号与远端隧道' })
 Object.assign(phases, { verifying_tunnel_credentials: '核验凭据与远端隧道', verifying_legacy_tunnel: '核验迁移隧道' })
 names['tunnel.cleanup'] = '清理隧道本地残留'
+names['tunnel.create.recover'] = '恢复隧道创建'
 Object.assign(phases, { checking_local_cleanup: '核验本地清理证据', local_cleanup_completed: '本地清理完成' })
+Object.assign(phases, { recovering_creation: '核验并恢复创建', startup_recovery: '恢复核验' })
 async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel`, 'POST') } catch (e) { reportError(e) } }
 </script>
 <template>
@@ -60,6 +86,7 @@ async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel
     <div v-if="task.result && task.kind === 'tunnel.create'" class="meta"><span v-if="task.result.tunnelCreated">远端已创建</span><span v-if="task.result.creationUncertain">远端结果待核验</span><span v-if="task.result.configReady"> · 配置就绪</span><span v-if="task.result.dnsConfigured"> · DNS 已设置</span><span v-if="task.result.started"> · 本机已启动</span><div v-if="task.result.id" class="mono">{{ task.result.id }}</div></div>
     <div v-if="task.result && ['tunnel.delete', 'tunnel.cleanup'].includes(task.kind)" class="meta"><span v-if="task.result.remoteDeleted">远端已删除</span><span v-if="task.result.localCleaned"> · 本地已清理</span><span v-else-if="task.result.cleanupPending"> · 本地清理待完成</span><span v-if="task.result.dnsPreserved"> · DNS 记录保留</span><div v-if="task.result.name" class="mono">{{ task.result.name }}</div></div>
     <div v-if="canCleanup(task)" class="form-actions"><button :disabled="cleanupBlocked(task)" @click="openCleanup(task)"><Eraser :size="18"/>清理本地残留</button></div>
+    <div v-if="task.canResume" class="form-actions"><button :disabled="resumeBlocked()" @click="openResume(task)"><RotateCw :size="18"/>核验并恢复</button></div>
     <details v-if="task.result"><summary>任务结果</summary><pre>{{ JSON.stringify(task.result, null, 2) }}</pre></details>
   </article>
   <EditorDialog v-if="cleanupTask" title="清理本地残留" :busy="cleanupBusy" @close="cleanupID = ''">
@@ -68,6 +95,14 @@ async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel
       <p class="mono">{{ cleanupTask.result?.name }}</p>
       <label>输入隧道名称确认<input v-model="confirmName" required autocomplete="off" :disabled="cleanupBusy"/></label>
       <div class="form-actions"><button class="danger" :disabled="cleanupBlocked(cleanupTask) || !canCleanup(cleanupTask) || confirmName !== cleanupTask.result?.name"><Eraser :size="18"/>确认清理</button></div>
+    </form>
+  </EditorDialog>
+  <EditorDialog v-if="resumeTask" title="恢复隧道创建" :busy="resumeBusy" @close="resumeID = ''">
+    <form class="form-stack" @submit.prevent="resumeCreation">
+      <p class="mono">{{ resumeTask.result?.name || resumeTask.taskId }}</p>
+      <p class="notice">恢复本机配置，可能继续原先选择的 DNS 和启动操作。不会重复创建隧道，也不会重试结果不确定的 DNS。</p>
+      <p v-if="!resumeTask.canResume" class="error">任务状态已变化，当前不能恢复。</p>
+      <div class="form-actions"><button :disabled="resumeBlocked() || !resumeTask.canResume"><RotateCw :size="18"/>确认恢复</button></div>
     </form>
   </EditorDialog>
 </template>

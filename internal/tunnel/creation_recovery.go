@@ -397,6 +397,74 @@ func (m *Manager) RecoverCreations(ctx context.Context, tm *tasks.Manager) (bool
 	return changed, nil
 }
 
+func (m *Manager) CanResumeCreation(task tasks.Task) bool {
+	if !validTaskID(task.ID) || task.Kind != "tunnel.create" || task.State != "partial" && task.State != "interrupted" || task.Result["manualReview"] == true ||
+		task.State == "partial" && task.Result["creationUncertain"] != true && task.Result["recoveryRequired"] != true {
+		return false
+	}
+	stage := m.createStage(task.ID)
+	intent, err := m.validCreateIntent(stage, task.ID)
+	if err != nil || task.TargetID != "tunnel:create:"+strings.ToLower(intent.Input.Name) || intent.Phase == "prepared" ||
+		intent.RemoteID != "" && task.Result["id"] != nil && task.Result["id"] != intent.RemoteID {
+		return false
+	}
+	if name, present := task.Result["name"]; present {
+		remoteName, ok := name.(string)
+		if !ok || !strings.EqualFold(remoteName, intent.Input.Name) {
+			return false
+		}
+	}
+	return !(intent.Phase == "completed" && task.State == "partial" && task.Result["recoveryRequired"] != true)
+}
+
+func (m *Manager) ResumeCreation(ctx context.Context, run *tasks.Run, tm *tasks.Manager, taskID string) (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	if err := run.Deadline(deadline); err != nil {
+		return nil, err
+	}
+	if err := run.Phase("recovering_creation", false); err != nil {
+		return nil, err
+	}
+	m.maintenance.Lock()
+	defer m.maintenance.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := m.CheckUpdateRecovery(); err != nil {
+		return nil, err
+	}
+	task, err := tm.Get(taskID)
+	if err != nil {
+		return nil, err
+	}
+	if !m.CanResumeCreation(task) {
+		return nil, tasks.ErrCannotResume
+	}
+	stage := m.createStage(task.ID)
+	intent, err := m.validCreateIntent(stage, task.ID)
+	if err != nil {
+		return nil, tasks.ErrCannotResume
+	}
+	if _, err := m.recoverCreation(ctx, tm, task, stage, intent); err != nil {
+		return nil, err
+	}
+	updated, err := tm.Get(taskID)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"originalTaskId": taskID, "originalState": updated.State, "result": updated.Result}
+	if updated.State != "succeeded" {
+		message := updated.Error
+		if message == "" {
+			message = "original tunnel creation still needs review"
+		}
+		return result, tasks.Partial(errors.New(message), result)
+	}
+	return result, nil
+}
+
 func (m *Manager) newCreateIntent(run *tasks.Run, input Input) createIntent {
 	return createIntent{Schema: 1, DataDir: m.store.Dir, TaskID: run.ID(), Input: input, Phase: "prepared", StartedAt: time.Now().UTC()}
 }

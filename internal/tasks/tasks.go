@@ -19,6 +19,7 @@ var (
 	ErrBusy         = errors.New("a conflicting task is already running")
 	ErrNotFound     = errors.New("task not found")
 	ErrCannotCancel = errors.New("task is past its cancellable stage")
+	ErrCannotResume = errors.New("task has no verified safe recovery path")
 	ErrIdempotency  = errors.New("idempotency key was reused with different parameters")
 )
 
@@ -41,6 +42,7 @@ type Task struct {
 	Phase       string         `json:"phase"`
 	Error       string         `json:"error,omitempty"`
 	CanCancel   bool           `json:"canCancel"`
+	CanResume   bool           `json:"canResume,omitempty"`
 	StartedAt   time.Time      `json:"startedAt"`
 	ChangedAt   time.Time      `json:"changedAt"`
 	FinishedAt  *time.Time     `json:"finishedAt,omitempty"`
@@ -158,33 +160,68 @@ func Open(s *store.Store) (*Manager, error) {
 	return m, nil
 }
 
-func (m *Manager) save(t Task) error { t.URL = ""; return m.s.WriteJSON("tasks/"+t.ID+".json", t) }
-func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, error) {
+func (m *Manager) save(t Task) error {
+	t.URL, t.CanResume = "", false
+	return m.s.WriteJSON("tasks/"+t.ID+".json", t)
+}
+
+func requestHashes(kind, target, key string, params any) (string, string, error) {
 	b, err := json.Marshal(params)
 	if err != nil {
-		return Task{}, err
+		return "", "", err
 	}
 	requestHash := digest(append([]byte(kind+"\x00"+target+"\x00"), b...))
 	keyHash := ""
 	if key != "" {
 		if len(key) > 128 {
-			return Task{}, ErrIdempotency
+			return "", "", ErrIdempotency
 		}
 		keyHash = digest([]byte(kind + "\x00" + key))
+	}
+	return requestHash, keyHash, nil
+}
+
+func (m *Manager) replayLocked(requestHash, keyHash string) (Task, bool, error) {
+	if keyHash == "" {
+		return Task{}, false, nil
+	}
+	for _, t := range m.items {
+		if t.KeyHash == keyHash && time.Since(t.StartedAt) < 24*time.Hour {
+			if t.RequestHash != requestHash {
+				return Task{}, false, ErrIdempotency
+			}
+			return m.public(t), true, nil
+		}
+	}
+	return Task{}, false, nil
+}
+
+// Replay lets APIs return an accepted request before revalidating mutable state.
+func (m *Manager) Replay(kind, target, key string, params any) (Task, bool, error) {
+	requestHash, keyHash, err := requestHashes(kind, target, key, params)
+	if err != nil {
+		return Task{}, false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.replayLocked(requestHash, keyHash)
+}
+
+func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, error) {
+	requestHash, keyHash, err := requestHashes(kind, target, key, params)
+	if err != nil {
+		return Task{}, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closing {
 		return Task{}, ErrBusy
 	}
+	if task, found, err := m.replayLocked(requestHash, keyHash); found || err != nil {
+		return task, err
+	}
 	count := 0
 	for _, t := range m.items {
-		if keyHash != "" && t.KeyHash == keyHash && time.Since(t.StartedAt) < 24*time.Hour {
-			if t.RequestHash != requestHash {
-				return Task{}, ErrIdempotency
-			}
-			return m.public(t), nil
-		}
 		if active(t.State) {
 			count++
 			if t.TargetID == target || resourceConflict(t.Kind, kind) {
@@ -287,9 +324,12 @@ func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, 
 }
 
 func resourceConflict(a, b string) bool {
+	if a == "tunnel.create.recover" && strings.HasPrefix(b, "tunnel.") || b == "tunnel.create.recover" && strings.HasPrefix(a, "tunnel.") {
+		return true
+	}
 	usesTunnelCLI := func(kind string) bool {
 		switch kind {
-		case "tunnel.create", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh":
+		case "tunnel.create", "tunnel.create.recover", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh":
 			return true
 		}
 		return false

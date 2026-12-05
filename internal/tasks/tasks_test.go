@@ -220,7 +220,7 @@ func TestAfterTerminalCleanupWaitsForDurableFailure(t *testing.T) {
 }
 
 func TestBinaryDownloadResourceBoundaries(t *testing.T) {
-	for _, kind := range []string{"tunnel.create", "tunnel.delete", "tunnel.dns", "tunnel.credentials", "cloudflare.login", "cloudflare.clear", "cloudflare.refresh"} {
+	for _, kind := range []string{"tunnel.create", "tunnel.create.recover", "tunnel.delete", "tunnel.dns", "tunnel.credentials", "cloudflare.login", "cloudflare.clear", "cloudflare.refresh"} {
 		if !resourceConflict("cloudflared.install", kind) || !resourceConflict(kind, "cloudflared.install") {
 			t.Fatalf("binary update did not protect CLI operation %s", kind)
 		}
@@ -228,6 +228,70 @@ func TestBinaryDownloadResourceBoundaries(t *testing.T) {
 	for _, kind := range []string{"tunnel.start", "tunnel.stop", "tunnel.restart", "tunnel.configure", "tunnel.autostart"} {
 		if resourceConflict("cloudflared.install", kind) || resourceConflict(kind, "cloudflared.install") {
 			t.Fatalf("download unnecessarily blocked runtime operation %s", kind)
+		}
+	}
+}
+
+func TestCreationRecoveryResourceBoundaries(t *testing.T) {
+	for _, kind := range []string{"cloudflared.install", "cloudflare.login", "cloudflare.refresh", "tunnel.create", "tunnel.delete", "tunnel.dns", "tunnel.start", "tunnel.stop", "tunnel.restart", "tunnel.configure", "tunnel.autostart", "tunnel.create.recover"} {
+		if !resourceConflict("tunnel.create.recover", kind) || !resourceConflict(kind, "tunnel.create.recover") {
+			t.Fatalf("creation recovery did not protect operation %s", kind)
+		}
+	}
+}
+
+func TestReplayAcceptedRecoveryBeforeMutableStateChecks(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	m, err := Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	params := map[string]string{"taskId": "original"}
+	work := func(ctx context.Context, _ *Run) (map[string]any, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	original, err := m.Start("tunnel.create.recover", "target", "stable", params, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := m.Replay(original.Kind, original.TargetID, "", params); found || err != nil {
+		t.Fatal("empty key replayed a request", err)
+	}
+	if repeated, found, err := m.Replay(original.Kind, original.TargetID, "stable", params); err != nil || !found || repeated.ID != original.ID || repeated.KeyHash != "" || repeated.RequestHash != "" {
+		t.Fatal("accepted recovery was not replayed safely", repeated, found, err)
+	}
+	if _, _, err := m.Replay(original.Kind, "other-target", "stable", params); !errors.Is(err, ErrIdempotency) {
+		t.Fatal("reused recovery key accepted a different target", err)
+	}
+	if _, _, err := m.Replay(original.Kind, original.TargetID, strings.Repeat("a", 129), params); !errors.Is(err, ErrIdempotency) {
+		t.Fatal("oversized recovery key accepted", err)
+	}
+	if err := m.Cancel(original.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		task, _ := m.Get(original.ID)
+		if !active(task.State) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("accepted recovery did not finish cancellation")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err := m.Start("cloudflare.refresh", "cloudflare", "", nil, work); err != nil {
+		t.Fatal(err)
+	}
+	for range 32 {
+		if task, err := m.Start(original.Kind, original.TargetID, "stable", params, work); err != nil || task.ID != original.ID {
+			t.Fatal("accepted key was not replayed before conflicting activity", task, err)
 		}
 	}
 }

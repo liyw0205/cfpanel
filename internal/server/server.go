@@ -79,6 +79,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "update_channel_changed", err.Error()
 	case errors.Is(err, tasks.ErrBusy), errors.Is(err, tasks.ErrIdempotency), errors.Is(err, tasks.ErrCannotCancel):
 		status, code, message = 409, "task_conflict", err.Error()
+	case errors.Is(err, tasks.ErrCannotResume):
+		status, code, message = 409, "resume_unavailable", err.Error()
 	case errors.Is(err, tasks.ErrNotFound):
 		status, code, message = 404, "not_found", err.Error()
 	case errors.Is(err, tunnel.ErrCleanupUnavailable):
@@ -406,7 +408,7 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, 200, a.Cloudflared.TestSource(r.Context(), b.Source, b.Version))
 	case r.URL.Path == "/api/tasks" && r.Method == "GET":
-		respond(w, 200, map[string]any{"items": a.Tasks.List()})
+		respond(w, 200, map[string]any{"items": s.publicTasks()})
 	case strings.HasPrefix(r.URL.Path, "/api/tasks/"):
 		s.taskAPI(w, r)
 	case r.URL.Path == "/api/events" && r.Method == "GET":
@@ -438,6 +440,44 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) taskAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/tasks/"), "/")
+	if len(parts) == 2 && parts[1] == "resume" && r.Method == "POST" {
+		var body struct {
+			Confirm bool `json:"confirm"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if !body.Confirm {
+			fail(w, 400, "invalid_input", "explicit recovery confirmation required")
+			return
+		}
+		original, err := s.App.Tasks.Get(parts[0])
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		params := map[string]string{"taskId": original.ID}
+		if previous, found, err := s.App.Tasks.Replay("tunnel.create.recover", original.TargetID, r.Header.Get("Idempotency-Key"), params); found || err != nil {
+			if err != nil {
+				errorResponse(w, err)
+			} else {
+				respond(w, http.StatusAccepted, previous)
+			}
+			return
+		}
+		if !s.App.Tunnels.CanResumeCreation(original) {
+			errorResponse(w, tasks.ErrCannotResume)
+			return
+		}
+		if err := s.App.Tunnels.CheckUpdateRecovery(); err != nil {
+			fail(w, http.StatusConflict, "recovery_required", err.Error())
+			return
+		}
+		s.startTask(w, r, "tunnel.create.recover", original.TargetID, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return s.App.Tunnels.ResumeCreation(ctx, run, s.App.Tasks, original.ID)
+		})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "cleanup" && r.Method == "POST" {
 		var body struct {
 			ConfirmName string `json:"confirmName"`
@@ -469,7 +509,7 @@ func (s *Server) taskAPI(w http.ResponseWriter, r *http.Request) {
 			errorResponse(w, err)
 			return
 		}
-		respond(w, 200, t)
+		respond(w, 200, s.publicTask(t))
 		return
 	}
 	if len(parts) == 2 && parts[1] == "cancel" && r.Method == "POST" {
@@ -482,6 +522,20 @@ func (s *Server) taskAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	fail(w, 404, "not_found", "task endpoint not found")
 }
+
+func (s *Server) publicTask(task tasks.Task) tasks.Task {
+	task.CanResume = s.App.Tunnels.CanResumeCreation(task)
+	return task
+}
+
+func (s *Server) publicTasks() []tasks.Task {
+	items := s.App.Tasks.List()
+	for i := range items {
+		items[i] = s.publicTask(items[i])
+	}
+	return items
+}
+
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
@@ -500,7 +554,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		snapshot := s.App.Cloudflare.Snapshot()
 		tunnels := map[string]any{"items": s.App.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error}
-		b, err := json.Marshal(map[string]any{"tasks": s.App.Tasks.List(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "tunnels": tunnels})
+		b, err := json.Marshal(map[string]any{"tasks": s.publicTasks(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "tunnels": tunnels})
 		if err != nil {
 			return
 		}

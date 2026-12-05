@@ -49,7 +49,7 @@ watch(() => props.tasks, tasks => {
   }
 })
 onUnmounted(stopFollowing)
-function blocked(item: TunnelView) { return busy.value || props.maintenance || !!pendingAuto.value[item.id] || activeTasks.value.some(t => t.targetId === item.id) }
+function blocked(item: TunnelView) { return busy.value || props.maintenance || !!pendingAuto.value[item.id] || activeTasks.value.some(t => t.targetId === item.id || t.kind === 'tunnel.create.recover') }
 function autoChecked(item: TunnelView) { return pendingAuto.value[item.id]?.enabled ?? item.autoStart }
 function autoStartLabel(item?: TunnelView) { return (item?.runtimeMode || props.runtimeMode) === 'systemd' ? '开机自启' : '随面板启动' }
 function openCreate() {
@@ -137,7 +137,7 @@ function openDetails(item: TunnelView) { error.value = ''; selectedId.value = it
       <td><div class="tunnel-actions"><button class="icon-button quiet" :disabled="blocked(item) || !canStart(item)" title="启动隧道" aria-label="启动隧道" @click="action(item, 'start')"><Play :size="18"/></button><button class="icon-button quiet" :disabled="blocked(item) || item.ownership !== 'managed' || !['running', 'starting', 'backoff'].includes(item.localRuntimeState)" title="停止隧道" aria-label="停止隧道" @click="action(item, 'stop')"><Square :size="18"/></button><button class="icon-button quiet" title="查看隧道" aria-label="查看隧道" @click="openDetails(item)"><Search :size="18"/></button></div></td>
     </tr></tbody></table></div>
   </div></section>
-  <section class="section"><div class="tool-frame"><h2>隧道任务</h2><TaskList :tasks="tunnelTasks"/></div></section>
+  <section class="section"><div class="tool-frame"><h2>隧道任务</h2><TaskList :tasks="tunnelTasks" :all-tasks="tasks" @changed="emit('changed', $event)"/></div></section>
   <EditorDialog v-if="createOpen" title="创建隧道" :busy="busy" @close="createOpen = false">
     <form class="form-stack" @submit.prevent="create"><label>远端名称<input v-model="form.name" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,62}" maxlength="63"/></label><label>源站地址<input v-model="form.originUrl" type="url" required/></label><label>连接协议<select v-model="form.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label>DNS 域名<input v-model="form.domain" spellcheck="false" placeholder="可选"/></label><label class="check-label"><input v-model="form.startAfterCreate" type="checkbox"/>创建后启动</label><label class="check-label"><input v-model="form.autoStart" type="checkbox"/>{{ autoStartLabel() }}</label><p v-if="error" class="error" role="alert">{{ error }}</p><div class="form-actions"><button class="primary" :disabled="busy || maintenance || accountBusy"><Plus :size="18"/>创建</button></div></form>
   </EditorDialog>

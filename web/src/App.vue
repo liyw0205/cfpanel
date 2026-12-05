@@ -39,7 +39,7 @@ const locallyRunning = computed(() => tunnelSnapshot.value?.items.filter(item =>
 const knownRemoteTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => item.remoteState !== 'unknown') || [])
 const remoteConnections = computed(() => knownRemoteTunnels.value.reduce((total, item) => total + item.connections, 0))
 const remoteStatsKnown = computed(() => !!tunnelSnapshot.value?.checkedAt && !tunnelSnapshot.value.checkedAt.startsWith('0001'))
-const accountBusy = computed(() => running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'tunnel.create', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
+const accountBusy = computed(() => running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'tunnel.create', 'tunnel.create.recover', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
 const createBlocked = computed(() => busy.value || binaryBusy.value || accountBusy.value || !binary.value?.usable || cloudflare.value?.state !== 'authorized')
 const authorizationLabels: Record<string, string> = { missing: '未授权', invalid: '证书无效', unverified: '待验证', authorized: '已授权', unknown: '状态未知' }
 let events: EventSource | undefined
@@ -223,7 +223,7 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
           <p v-if="tunnelSnapshot?.stale" class="notice">{{ remoteStatsKnown ? '远端统计已过期' : '尚未读取远端状态' }}</p>
           <p v-if="tunnelSnapshot?.error" class="error">{{ tunnelSnapshot.error }}</p>
           <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binaryModeLabel }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
-          <section class="section"><div class="tool-frame"><h2>最近任务</h2><TaskList :tasks="tasks.slice(0, 5)"/></div></section>
+          <section class="section"><div class="tool-frame"><h2>最近任务</h2><TaskList :tasks="tasks.slice(0, 5)" :all-tasks="tasks" @changed="taskChanged"/></div></section>
         </template>
         <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="taskChanged"/>
         <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="cloudflare?.state === 'authorized'" :maintenance="binaryMaintenance" :can-refresh="!!cloudflare?.certificatePresent && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
@@ -241,7 +241,7 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
             <p v-if="update && !update.available && !update.reason && !update.stale && !update.error" class="notice">{{ selectedVersion ? '当前版本不低于所选版本' : '当前版本已是最新' }}</p>
             <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !canInstall" @click="restartRunning = true; confirmStopped = false; installOpen = true"><CloudDownload :size="18"/>{{ binary?.installed ? '更新 cloudflared' : packageManaged ? '安装 cloudflared' : '下载 cloudflared' }}</button></div>
           </div></section>
-          <section class="section"><div class="tool-frame"><h2>安装任务</h2><TaskList :tasks="tasks.filter(task => task.targetId === 'cloudflared')"/></div></section>
+          <section class="section"><div class="tool-frame"><h2>安装任务</h2><TaskList :tasks="tasks.filter(task => task.targetId === 'cloudflared')" :all-tasks="tasks" @changed="taskChanged"/></div></section>
         </template>
         <SettingsView v-if="page === 'settings' && config" :config="config" :status="status" :platform="binary?.platform || ''" :maintenance="busy || binaryBusy || accountBusy" :managed-tunnels="!!tunnelSnapshot?.items.some(item => item.ownership === 'managed')" @changed="settingsChanged"/>
         <form v-if="page === 'account'" @submit.prevent="changeToken"><section class="section"><div class="tool-frame"><h2>修改管理 Token</h2><div class="form-stack narrow"><label>当前 Token<input v-model="tokenChange.oldToken" type="password" autocomplete="current-password" required/></label><label>新 Token<input v-model="tokenChange.newToken" type="password" autocomplete="new-password" required/></label><label>确认新 Token<input v-model="tokenChange.newTokenConfirm" type="password" autocomplete="new-password" required/></label><button class="primary" :disabled="busy"><ShieldCheck :size="18"/>保存并重新登录</button></div></div></section></form>
