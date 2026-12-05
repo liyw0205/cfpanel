@@ -141,6 +141,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: cfpanel-*
@@ -159,6 +160,12 @@ jobs:
           sha256sum *.zip > SHA256SUMS
           flags=()
           if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+          notes="$GITHUB_WORKSPACE/docs/releases/${VERSION}.md"
+          if [[ -f "$notes" ]]; then
+            flags+=(--notes-file "$notes")
+          else
+            flags+=(--generate-notes)
+          fi
           gh release create "$VERSION" ./*.zip ./*.zip.sha256 SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" \
-            --generate-notes "${flags[@]}"
+            "${flags[@]}"

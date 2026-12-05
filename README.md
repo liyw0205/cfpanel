@@ -4,6 +4,19 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，提供 Cloudflare �
 
 默认监听 `0.0.0.0:19119`。运行状态与凭据保存在进程工作目录下的 `.cfpanel/`，可通过 `--data-dir` 指定其他目录。首次启动时，使用服务输出的一次性初始化码设置管理 Token；面板登录与 Cloudflare 授权相互独立。
 
+## 安装
+
+从 [GitHub Releases](https://github.com/liyw0205/cfpanel/releases) 下载适合系统和架构的 ZIP 安装包及对应的 `.sha256` 文件。Linux amd64 示例：
+
+```sh
+sha256sum --check cfpanel-linux-amd64.zip.sha256
+unzip cfpanel-linux-amd64.zip -d cfpanel
+cd cfpanel
+./bin/cfpanel serve
+```
+
+安装包已内嵌前端，运行时不需要 Go 或 Node.js。其他架构选择相应文件，Windows 使用 `bin/cfpanel.exe`。
+
 ## 构建
 
 需要 Go 1.26.11 或更新版本，以及 Node.js 24。在 Termux 中构建时，需要满足相同版本要求的 Android 原生 Go 工具链。
@@ -32,9 +45,11 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 首次配置、Cloudflare 授权、隧道管理和更新操作见 [中文使用文档](https://github.com/liyw0205/cfpanel/blob/main/docs/README.md)。
 
-## 开发状态
+## 版本状态
 
-当前为开发预览版。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。真实 Linux/systemd 环境及 Cloudflare 端到端流程尚未完成验收，目前尚未发布首个 tag 或 Release。
+首个版本为 `v0.1.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.1.0.md)。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
+
+这是早期版本，真实 Cloudflare 账户的完整流程和 systemd 实机行为尚未验收。默认使用 process 模式，先用测试隧道确认部署环境中的运行效果。
 
 ## 界面参考
 

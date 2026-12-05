@@ -64,7 +64,7 @@
 
 “面板更新”显示 CFPanel 的版本、发布说明和下载源，与 `cloudflared` 更新相互独立。更新面板需要明确确认重启；程序替换后会进行就绪和静态资源检查，失败时尝试恢复旧版本。
 
-面板自更新目前仅支持 Linux amd64/arm64。其他平台在发布后手动下载对应安装包；下载入口为 [GitHub Releases](https://github.com/liyw0205/cfpanel/releases)。目前尚未发布首个 Release，因此暂时没有可供面板下载的 CFPanel 更新。
+面板自更新目前仅支持 Linux amd64/arm64。其他平台手动下载对应安装包；下载入口为 [GitHub Releases](https://github.com/liyw0205/cfpanel/releases)。首次安装后，只有发布了比当前版本更新的可用版本，面板才会提供升级。
 
 ## 运行与数据
 

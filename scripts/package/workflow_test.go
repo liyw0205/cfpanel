@@ -161,3 +161,25 @@ func TestReleaseWorkflowMatchesPackageTargetsAndLocalTestPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseWorkflowUsesVersionedReleaseNotes(t *testing.T) {
+	_, jobs := loadReleaseWorkflow(t)
+	checkedOut := false
+	for _, step := range jobs["publish"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") {
+			checkedOut = true
+		}
+		if strings.Contains(step.Run, "gh release create") {
+			if !checkedOut {
+				t.Fatal("publish must check out versioned release notes before reading them")
+			}
+			for _, command := range []string{"$GITHUB_WORKSPACE/docs/releases/${VERSION}.md", `flags+=(--notes-file "$notes")`, "flags+=(--generate-notes)"} {
+				if !strings.Contains(step.Run, command) {
+					t.Errorf("versioned release publication is missing %q", command)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("missing release publication step")
+}
