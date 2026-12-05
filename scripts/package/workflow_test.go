@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,41 @@ type releaseStep struct {
 	With map[string]string `yaml:"with"`
 	Run  string            `yaml:"run"`
 	Env  map[string]string `yaml:"env"`
+}
+
+func TestProjectVersionMetadataMatches(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := strings.TrimSpace(string(data))
+	if !semver.IsValid(version) {
+		t.Fatalf("invalid project VERSION: %q", version)
+	}
+	want := strings.TrimPrefix(version, "v")
+	for _, name := range []string{"package.json", "package-lock.json"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "..", "web", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var metadata struct {
+				Version  string `json:"version"`
+				Packages map[string]struct {
+					Version string `json:"version"`
+				} `json:"packages"`
+			}
+			if err := json.Unmarshal(data, &metadata); err != nil {
+				t.Fatal(err)
+			}
+			if metadata.Version != want {
+				t.Errorf("%s version = %q, want %q from VERSION", name, metadata.Version, want)
+			}
+			if name == "package-lock.json" && metadata.Packages[""].Version != want {
+				t.Errorf("lockfile root package version = %q, want %q from VERSION", metadata.Packages[""].Version, want)
+			}
+		})
+	}
 }
 
 func TestReleaseWorkflowUsesPatchedGoVersionFile(t *testing.T) {
