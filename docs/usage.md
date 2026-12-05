@@ -106,7 +106,7 @@ Termux：
 
 默认监听 `0.0.0.0:19119`，即所有 IPv4 网卡地址。浏览器使用 `http://<server-ip>:19119`，将 `<server-ip>` 替换为运行机器的地址，并为公网访问配置 HTTPS 和访问限制。已有自定义监听配置在重新安装后保留。
 
-默认数据目录是启动工作目录下的 `.cfpanel/`，不是二进制所在目录。使用自定义目录时，所有命令都应指定同一 `--data-dir`，并将该参数放在子命令之前：
+默认数据目录按环境决定：Linux root 为 `/var/lib/cfpanel`，Linux 普通用户和 Termux 为 `${XDG_DATA_HOME:-$HOME/.local/share}/cfpanel`，Windows 为 `%LOCALAPPDATA%\CFPanel\data`。安装器会保存实际路径；旧安装目录 `data/` 或工作目录 `.cfpanel/` 在识别时继续使用，不会自动迁移。源码/手动运行可使用 `--data-dir` 或 `CFPANEL_DATA_DIR` 指定目录，并将命令行参数放在子命令之前：
 
 ```sh
 ./build/cfpanel --data-dir /srv/cfpanel-data serve
@@ -124,7 +124,9 @@ Termux：
 
 这些命令控制 CFPanel 服务，不是某条隧道。隧道启停在面板中操作。端口被占用时启动会明确失败，不会自动改用其他端口。
 
-默认 process 模式的自动启动表示“随面板启动”；systemd 模式表示“开机自启”，需要可用的 systemd 管理器及相应权限，用户级还需启用 linger。停止隧道不会取消自动启动，取消自动启动也不会停止当前运行的隧道。
+Linux 安装脚本会尝试注册面板 systemd 服务；root 使用系统级 unit，普通用户使用用户级 unit。服务默认 enable 但不立即启动，用户级开机运行需要管理员允许 linger。设置中的“面板开机自启”只 enable/disable 面板 unit，不会启动或停止当前面板；更新会沿用注册和原运行状态。卸载移除本项目登记的面板 unit，但保留数据。
+
+“新隧道默认开机自启”是另一项独立设置：process 模式表示随面板启动，隧道 systemd 模式使用独立 unit。停止隧道不会取消隧道自启，取消自启也不会停止当前运行隧道。Windows 和 Termux 不管理面板 systemd 服务。
 
 Windows 和 Termux 使用 process 模式。Windows 后台无控制台时通过已核验身份的进程句柄终止连接器。Termux 的后台进程可能受到 Android 电池策略限制，随面板启动不等于 Android 开机启动。
 

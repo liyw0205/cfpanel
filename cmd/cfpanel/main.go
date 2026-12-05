@@ -25,7 +25,7 @@ import (
 	"github.com/liyw0205/cfpanel/web"
 )
 
-var version = "v0.4.1"
+var version = "v0.4.2"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -56,27 +56,52 @@ func run(args []string) error {
 		return panelupdate.RunRollbackHelper(dir, args[1])
 	}
 	f := flag.NewFlagSet("cfpanel", flag.ContinueOnError)
-	dir := f.String("data-dir", ".cfpanel", "private runtime data directory")
+	dir := f.String("data-dir", "", "private runtime data directory (environment default)")
 	if err := f.Parse(args); err != nil {
-		return err
-	}
-	absolute, err := filepath.Abs(*dir)
-	if err != nil {
 		return err
 	}
 	rest := f.Args()
 	if len(rest) == 0 {
 		rest = []string{"serve"}
 	}
+	if rest[0] == "version" {
+		fmt.Println(version)
+		return nil
+	}
+	if rest[0] == "help" {
+		defaultDir, _ := config.DefaultDataDir()
+		fmt.Println("CFPanel " + version + "\n\nUsage: cfpanel [--data-dir PATH] <command>\n  serve                    foreground Web service\n  start|stop|restart        background service control\n  status                   service status\n  service install|uninstall|status  Linux panel systemd registration\n  config show|example      configuration\n  config set KEY VALUE     persist a configuration field\n  auth reset               reset administrator Token locally\n  version                  version\n\nDefault: 0.0.0.0:19119, data: " + defaultDir)
+		return nil
+	}
+	absolute, legacy, err := config.ResolveDataDir(*dir)
+	if err != nil {
+		return err
+	}
+	if legacy {
+		fmt.Fprintln(os.Stderr, "Using existing legacy data directory: "+absolute+"; stop and back up before relocating it.")
+	}
 	switch rest[0] {
 	case "serve":
 		return serve(absolute)
-	case "version":
-		fmt.Println(version)
-		return nil
-	case "help":
-		fmt.Println("CFPanel " + version + "\n\nUsage: cfpanel [--data-dir PATH] <command>\n  serve                    foreground Web service\n  start|stop|restart        background service control\n  status                   service status\n  config show|example      configuration\n  config set KEY VALUE     persist a configuration field\n  auth reset               reset administrator Token locally\n  version                  version\n\nDefault: :19119, data: $PWD/.cfpanel")
-		return nil
+	case "service":
+		if len(rest) != 2 {
+			return errors.New("usage: service install|uninstall|status")
+		}
+		m := service.NewPanelSystemd(absolute)
+		switch rest[1] {
+		case "install":
+			executable, err := os.Executable()
+			if err != nil {
+				return err
+			}
+			return m.Register(context.Background(), executable)
+		case "uninstall":
+			return m.Unregister(context.Background())
+		case "status":
+			return printJSON(m.Status(context.Background()))
+		default:
+			return errors.New("usage: service install|uninstall|status")
+		}
 	case "start":
 		c, err := service.Start(absolute)
 		if err != nil {

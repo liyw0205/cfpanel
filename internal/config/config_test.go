@@ -1,9 +1,89 @@
 package config
 
 import (
-	"github.com/liyw0205/cfpanel/internal/store"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/liyw0205/cfpanel/internal/store"
 )
+
+func TestDefaultDataDirectoryByPlatform(t *testing.T) {
+	getenv := func(values map[string]string) func(string) string {
+		return func(key string) string { return values[key] }
+	}
+	for _, test := range []struct {
+		name, platform string
+		uid            int
+		home           string
+		env            map[string]string
+		want           string
+	}{
+		{"linux-root", "linux", 0, "/root", nil, "/var/lib/cfpanel"},
+		{"linux-user", "linux", 1000, "/home/test", nil, "/home/test/.local/share/cfpanel"},
+		{"xdg", "linux", 1000, "/home/test", map[string]string{"XDG_DATA_HOME": "/srv/user-data"}, "/srv/user-data/cfpanel"},
+		{"termux", "android", 1000, "/home/test", map[string]string{"PREFIX": "/data/data/com.termux/files/usr"}, "/home/test/.local/share/cfpanel"},
+		{"windows", "windows", 1000, `C:\Users\test`, map[string]string{"LOCALAPPDATA": `C:\Users\test\AppData\Local`}, filepath.Join(`C:\Users\test\AppData\Local`, "CFPanel", "data")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := defaultDataDir(test.platform, test.uid, test.home, getenv(test.env)); got != test.want {
+				t.Fatalf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestResolveInstalledDataDirectoryPreservesLegacyOrDefaults(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "bin", "cfpanel")
+	cwd := filepath.Join(root, "work")
+	if err := os.MkdirAll(filepath.Dir(executable), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cwd, 0700); err != nil {
+		t.Fatal(err)
+	}
+	fallback := filepath.Join(root, "xdg", "cfpanel")
+	got, legacy, err := resolveInstalledDir(executable, cwd, fallback)
+	if err != nil || got != fallback || legacy {
+		t.Fatalf("default: %q, %v, %v", got, legacy, err)
+	}
+	old := filepath.Join(root, "data")
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "config.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, legacy, err = resolveInstalledDir(executable, cwd, fallback)
+	if err != nil || got != old || !legacy {
+		t.Fatalf("legacy: %q, %v, %v", got, legacy, err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "DATA_DIR"), []byte(fallback+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, legacy, err = resolveInstalledDir(executable, cwd, "/ignored")
+	if err != nil || got != fallback || legacy {
+		t.Fatalf("installed: %q, %v, %v", got, legacy, err)
+	}
+}
+
+func TestResolveInstalledDataDirectoryRejectsAmbiguousLegacyState(t *testing.T) {
+	root := t.TempDir()
+	executable := filepath.Join(root, "bin", "cfpanel")
+	cwd := filepath.Join(root, "work")
+	for _, dir := range []string{filepath.Join(root, "data"), filepath.Join(cwd, ".cfpanel")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := resolveInstalledDir(executable, cwd, filepath.Join(root, "fallback")); err == nil {
+		t.Fatal("ambiguous legacy directories silently selected one")
+	}
+}
 
 func TestDefaultsPersistenceAndValidation(t *testing.T) {
 	s, err := store.Open(t.TempDir())

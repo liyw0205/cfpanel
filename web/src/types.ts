@@ -11,6 +11,7 @@ export type UpdateInfo = { current: string; latest: string; available: boolean; 
 export type SourceTest = { id: string; ok: boolean; latencyMs: number; version?: string; asset?: string; bytes: number; error?: string }
 export type Task = { taskId: string; kind: string; targetId: string; phase: string; state: string; error?: string; canCancel: boolean; canResume?: boolean; startedAt: string; changedAt?: string; finishedAt?: string; deadlineAt?: string; bytes: number; total: number; result?: Record<string, unknown>; url?: string }
 export type Status = { version: string; instanceId: string; port: number; configuredPort: number; restartRequired: boolean; dataDir: string; startedAt: string }
+export type PanelServiceStatus = { supported: boolean; installed: boolean; available: boolean; enabled: boolean; bootReady: boolean; scope?: string; unit?: string; error?: string }
 export type AuthorizationStatus = { state: string; certificatePresent: boolean; accountId?: string; checkedAt: string; stale: boolean; error?: string }
 export type RemoteTunnel = { id: string; name: string; createdAt: string; connections: number; remoteState: string }
 export type TunnelView = RemoteTunnel & {

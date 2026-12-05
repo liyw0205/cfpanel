@@ -142,6 +142,18 @@ func StartExecutable(dir, executable string) (*Client, error) {
 	if c, err := Connect(dir); err == nil {
 		return c, nil
 	}
+	if managed, err := NewPanelSystemd(dir).control(context.Background(), executable, "start"); managed {
+		if err != nil {
+			return nil, err
+		}
+		for n := 0; n < 100; n++ {
+			if c, err := Connect(dir); err == nil {
+				return c, nil
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return nil, errors.New("systemd panel readiness timed out; inspect journalctl for cfpanel.service")
+	}
 	preflight, err := store.Open(dir)
 	if err != nil {
 		return nil, err
@@ -213,13 +225,19 @@ func StartExecutable(dir, executable string) (*Client, error) {
 	}
 }
 func Stop(dir string) error {
-	c, err := Connect(dir)
+	managed, err := NewPanelSystemd(dir).control(context.Background(), "", "stop")
 	if err != nil {
 		return err
 	}
-	defer c.http.CloseIdleConnections()
-	if _, err = c.Request("POST", "/api/control/shutdown", nil); err != nil {
-		return err
+	if !managed {
+		c, err := Connect(dir)
+		if err != nil {
+			return err
+		}
+		defer c.http.CloseIdleConnections()
+		if _, err = c.Request("POST", "/api/control/shutdown", nil); err != nil {
+			return err
+		}
 	}
 	for n := 0; n < 100; n++ {
 		if _, statErr := os.Stat(filepath.Join(dir, "instance.json")); errors.Is(statErr, fs.ErrNotExist) {

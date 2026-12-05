@@ -6,7 +6,8 @@ export default async function uiSurfaces(page, { baseURL = 'http://127.0.0.1:191
   const cloudflare = { state: 'authorized', certificatePresent: true, checkedAt, stale: false };
   const config = { schemaVersion: 1, revision: 1, server: { bind: '0.0.0.0', port: 19119, publicBaseUrl: '' }, cloudflared: { binaryMode: 'managed', checkIntervalHours: 24 }, runtime: { mode: 'process', systemdScope: 'user', autoStartDefault: false }, tunnelDefaults: { originUrl: 'http://localhost:80', protocol: 'auto' }, update: { channel: 'auto', checkIntervalHours: 24 } };
   const check = (condition, message) => { if (!condition) throw new Error(message); };
-  let releaseClear, signalClear, clearAttempts = 0;
+  let releaseClear, signalClear, clearAttempts = 0, panelAutoStart = true, failPanelChange = false, panelSupported = true;
+  const panelStatus = () => ({ supported: panelSupported, installed: panelSupported, available: panelSupported, enabled: panelAutoStart, bootReady: true, scope: 'system', unit: 'cfpanel.service', ...(!panelSupported ? { error: '当前环境不支持面板 systemd 服务' } : {}) });
   const pendingClear = new Promise(resolve => { releaseClear = resolve; });
   const clearStarted = new Promise(resolve => { signalClear = resolve; });
   view.on('pageerror', error => errors.push(error.message));
@@ -27,6 +28,15 @@ export default async function uiSurfaces(page, { baseURL = 'http://127.0.0.1:191
     const request = route.request(), path = request.url().split('/api/')[1].split('?')[0];
     const send = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
     if (request.method() !== 'GET') {
+      if (path === 'panel-service') {
+        writes.push(path);
+        if (failPanelChange) {
+          failPanelChange = false;
+          return send({ error: { code: 'task_conflict', message: 'fixture service failure' } }, 409);
+        }
+        panelAutoStart = request.postDataJSON().enabled;
+        return send(panelStatus());
+      }
       writes.push(path);
       check(path === 'cloudflare/logout', `Unexpected write: ${path}`);
       if (++clearAttempts === 1) {
@@ -40,6 +50,7 @@ export default async function uiSurfaces(page, { baseURL = 'http://127.0.0.1:191
     if (path === 'auth/session') return send({ csrf: 'fixture-csrf' });
     if (path === 'status') return send({ version: 'v0.1.0', port: 19119, configuredPort: 19119, dataDir: '/fixture', startedAt: checkedAt });
     if (path === 'config') return send(config);
+    if (path === 'panel-service') return send(panelStatus());
     if (path === 'cloudflared/status') return send({ installed: true, usable: true, currentVersion: '2026.12.0', platform: 'linux/arm64', binaryMode: 'managed' });
     if (path === 'cloudflare/status') return send(cloudflare);
     if (path === 'tunnels') return send({ items: [item], checkedAt, stale: false });
@@ -109,13 +120,36 @@ export default async function uiSurfaces(page, { baseURL = 'http://127.0.0.1:191
     await view.keyboard.press('Escape');
     check(await clearDialog.count() === 1 && await clearDialog.getByRole('button', { name: '关闭', exact: true }).isDisabled(), 'Busy dialog could be dismissed');
     releaseClear();
-    await clearDialog.getByRole('alert').getByText('fixture clear failed', { exact: true }).waitFor();
+    await clearDialog.getByRole('alert').getByText('任务冲突或状态已变化，请等待现有任务完成并核对状态。', { exact: true }).waitFor();
     check(await clearDialog.getByRole('button', { name: '确认清除', exact: true }).isEnabled(), 'Inline dialog error left the action busy');
     await clearDialog.getByRole('button', { name: '确认清除', exact: true }).click();
     await view.getByRole('status').getByText('清除授权任务已创建', { exact: true }).waitFor();
     check(await clearDialog.count() === 0 && await view.locator('.toast:not(.dialog-toast)').count() === 1, 'Closed dialog swallowed the task-created toast');
-    check(writes.join(',') === 'cloudflare/logout,cloudflare/logout' && errors.length === 0 && expectedNetworkErrors.length === 1, `Unexpected writes/errors: ${JSON.stringify({ writes, errors, expectedNetworkErrors })}`);
-    return { theme, toolFrames: true, dialogToastUnobstructed: true, dialogScroll: true, escapeIdleAndBusy: true, cancellationWithoutWrite: true, dialogErrorVisible: true, taskToastAfterClose: true, dimensions, errors, expectedNetworkErrors };
+    for (const width of [390, 1440]) {
+      await view.setViewportSize({ width, height: 900 });
+      panelSupported = true;
+      await visit('settings', '设置');
+      const autoStart = view.getByRole('checkbox', { name: '面板开机自启', exact: true });
+      await autoStart.uncheck();
+      await view.getByRole('status').getByText('面板开机自启已关闭', { exact: true }).waitFor();
+      check(!panelAutoStart, 'Disabling panel autostart did not update state');
+      await autoStart.check();
+      await view.getByRole('status').getByText('面板开机自启已开启', { exact: true }).waitFor();
+      failPanelChange = true;
+      await autoStart.uncheck();
+      await view.getByRole('alert').getByText('任务冲突或状态已变化，请等待现有任务完成并核对状态。', { exact: true }).waitFor();
+      await view.waitForFunction(() => { const input = [...document.querySelectorAll('input[type="checkbox"]')].find(element => element.parentElement.textContent.trim() === '面板开机自启'); return input?.checked && !input.disabled; });
+      check(panelAutoStart, 'Failed panel change modified its actual state');
+      await view.getByRole('button', { name: '刷新面板服务状态', exact: true }).click();
+      await view.waitForFunction(() => document.querySelectorAll('[role="alert"]').length === 0);
+      panelSupported = false;
+      await view.getByRole('button', { name: '刷新面板服务状态', exact: true }).click();
+      await view.getByText('当前环境不支持面板 systemd 服务', { exact: true }).waitFor();
+      check(await autoStart.count() === 0, 'Unsupported environment exposed panel autostart');
+      if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/panel-service-unsupported-${width}.png`, fullPage: true });
+    }
+    check(panelAutoStart && writes.filter(path => path === 'panel-service').length === 6 && writes.filter(path => path !== 'panel-service').join(',') === 'cloudflare/logout,cloudflare/logout' && errors.length === 0 && expectedNetworkErrors.length === 3, `Unexpected writes/errors: ${JSON.stringify({ writes, errors, expectedNetworkErrors })}`);
+    return { theme, toolFrames: true, dialogToastUnobstructed: true, dialogScroll: true, escapeIdleAndBusy: true, cancellationWithoutWrite: true, dialogErrorVisible: true, taskToastAfterClose: true, panelAutostartEnableDisable: true, panelServiceFailureRecovery: true, unsupportedPanelService: true, dimensions, errors, expectedNetworkErrors };
   } catch (error) {
     throw new Error(`${error.message}\nErrors: ${JSON.stringify(errors)}\nPage: ${await view.locator('body').innerText()}`);
   } finally { releaseClear(); await context.close(); }

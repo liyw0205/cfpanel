@@ -2,7 +2,7 @@
 
 CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，提供 Cloudflare 浏览器授权、隧道创建与配置、启动与停止、删除，以及 `cloudflared` 二进制的下载和更新。
 
-默认监听 `0.0.0.0:19119`。运行状态与凭据保存在进程工作目录下的 `.cfpanel/`，可通过 `--data-dir` 指定其他目录。首次打开面板时，直接设置并确认管理 Token；面板登录与 Cloudflare 授权相互独立。
+默认监听 `0.0.0.0:19119`。运行状态与凭据按系统保存在 Linux root 的 `/var/lib/cfpanel`、Linux 普通用户和 Termux 的 `${XDG_DATA_HOME:-$HOME/.local/share}/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel\data`；可通过 `--data-dir` 或 `CFPANEL_DATA_DIR` 覆盖。旧安装目录会继续使用，不会静默搬动隧道配置。首次打开面板时，直接设置并确认管理 Token；面板登录与 Cloudflare 授权相互独立。
 
 ## 安装
 
@@ -22,7 +22,7 @@ Windows PowerShell：
 
 脚本自动选择系统和架构，从 GitHub Releases 下载工作流打包的最新稳定版 ZIP，不下载源码、不在本机编译。内置官方直连及五个加速源，自动测速，优先使用最低延迟的可用源；下载或校验失败时依次切换。版本、大小和 SHA-256 以官方 GitHub API 元数据为准，不信任代理自行提供的摘要。Linux 需 `curl`、`unzip`、`sha256sum`、`jq`，Termux 可自动补齐依赖。
 
-命令中的 `main` 仅表示安装脚本来源，不是程序下载版本。程序和公开文件保存在 Linux/Termux 的 `~/.local/share/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel`。Linux root 在 `/usr/local/bin`、普通用户在 `~/.local/bin`、Termux 在 `$PREFIX/bin` 创建 `cfpanel` 命令链接；Windows 将安装目录的 `bin` 加入当前会话和用户 `PATH`。不自动启动、不设置 Token，也不覆盖数据目录；安装完成后会输出启动命令及默认监听 `0.0.0.0:19119`。重复安装前先停止 CFPanel。
+命令中的 `main` 仅表示安装脚本来源，不是程序下载版本。程序和公开文件保存在 Linux root 的 `/usr/local/lib/cfpanel`、普通用户和 Termux 的 `~/.local/lib/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel`。Linux root 在 `/usr/local/bin`、普通用户在 `~/.local/bin`、Termux 在 `$PREFIX/bin` 创建 `cfpanel` 命令链接；Windows 将安装目录的 `bin` 加入当前会话和用户 `PATH`。Linux 安装时会尝试注册并启用面板 systemd 服务，但不会立即启动；若主机没有 systemd 或权限不足，仍可手动启动。前端“面板开机自启”只切换 systemd enable 状态，不会启停当前面板。安装不设置 Token，也不覆盖旧数据；安装完成后会输出启动命令及默认监听 `0.0.0.0:19119`。
 
 指定版本、自定义目录、依赖及 Termux 安装方式见 [安装与平台说明](https://github.com/liyw0205/cfpanel/blob/main/docs/installation.md)。Windows/Termux 的隧道进程托管和 Termux pkg 管理已包含在 `v0.2.0`；一键脚本默认安装最新稳定版 Release。
 
@@ -42,7 +42,7 @@ Windows PowerShell：
 & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Action Uninstall
 ```
 
-更新先校验下载，再停止安装目录 `data/` 中已登记的面板并替换程序，完成后按输出命令手动启动。卸载只移除程序、公开文件及匹配的命令入口/PATH，不删除数据、凭证、cloudflared 或远端隧道。自定义安装/数据目录须传入原目录参数，详情见 [更新与卸载](docs/installation.md#更新与卸载)。
+更新先校验下载，再停止登记的数据目录中的面板并替换程序；Linux 上更新前正在运行且已注册的面板会通过 systemd 恢复运行，其他情况按输出命令手动启动。卸载只移除程序、公开文件、匹配的命令入口/PATH 和本项目登记的 Linux 面板 unit，不删除数据、凭证、cloudflared 或远端隧道。自定义安装/数据目录须传入原目录参数，详情见 [更新与卸载](docs/installation.md#更新与卸载)。
 
 ### 手动安装
 
@@ -68,7 +68,7 @@ cd cfpanel
 | Termux / Android | arm64 | `pkg install cloudflared`，更新来自 Termux 软件源 |
 | macOS | amd64、arm64 | 仅提供 CFPanel 安装包，完整隧道托管暂不支持 |
 
-Windows 和 Termux 使用进程托管，不使用 systemd。官方目前没有 Windows 原生 ARM64 cloudflared；Windows ARM64 会执行能力检查，缺少 x64 仿真时不能运行。Termux 不使用官方 Linux 二进制，也不使用 GitHub 历史版本或下载代理源。
+Linux 的面板服务使用 systemd（root 安装为系统级，普通用户安装为用户级）；隧道仍可独立使用进程托管或现有隧道 systemd 配置。Windows 和 Termux 不注册面板 systemd 服务，隧道使用进程托管。官方目前没有 Windows 原生 ARM64 cloudflared；Windows ARM64 会执行能力检查，缺少 x64 仿真时不能运行。Termux 不使用官方 Linux 二进制，也不使用 GitHub 历史版本或下载代理源。
 
 ## 构建
 
@@ -99,9 +99,9 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.4.1`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.4.1.md)。本版完善 Linux、Termux、Windows 的系统命令安装入口，补充更新/保留数据卸载，统一默认监听提示为 `0.0.0.0:19119`；保留自动下载源选择、校验失败回退及 [API 文档](docs/api.md)。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
+当前版本为 `v0.4.2`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.4.2.md)。本版按系统分离数据与程序目录，为 Linux 面板注册 systemd 服务并增加独立开机自启开关；Windows/Termux 保持进程模式。安装器更新、卸载保留数据并处理已登记服务；旧数据不会静默搬迁。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖相关控制逻辑、前端开关、下载校验和更新回滚。
 
-这是早期版本，真实 Cloudflare 账户的完整流程和 systemd 实机行为尚未验收。默认使用 process 模式，先用测试隧道确认部署环境中的运行效果。
+这是早期版本，真实 Cloudflare 账户完整流程和 Linux systemd 主机行为尚未实机验收；本次只做本地替身/浏览器测试，没有运行虚拟机。默认使用 process 隧道模式，部署后按主机实际权限确认服务状态。
 
 ## 界面参考
 

@@ -17,7 +17,7 @@ func TestShellInstallerOffline(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("requires POSIX shell")
 	}
-	for _, mode := range []string{"linux", "termux", "pinned", "fallback", "bad-digest", "html-probe", "all-failed", "no-probes", "missing-digest", "duplicate-asset", "invalid-version", "bad-contents", "custom-bin", "linked-command", "direct-bin", "command-conflict", "update", "update-failed", "update-missing", "update-stop", "update-stop-failed", "uninstall", "uninstall-again", "uninstall-unrelated", "uninstall-stop"} {
+	for _, mode := range []string{"linux", "termux", "pinned", "fallback", "bad-digest", "html-probe", "all-failed", "no-probes", "missing-digest", "duplicate-asset", "invalid-version", "bad-contents", "custom-bin", "linked-command", "direct-bin", "command-conflict", "update", "update-failed", "update-missing", "update-stop", "update-stop-failed", "uninstall", "uninstall-again", "uninstall-unrelated", "uninstall-stop", "data-default", "legacy-data", "systemd", "update-systemd", "uninstall-systemd"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := filepath.Join(dir, "tools")
@@ -25,6 +25,19 @@ func TestShellInstallerOffline(t *testing.T) {
 				t.Fatal(err)
 			}
 			program := "#!/bin/sh\nprintf 'CFPanel v0.2.0\\n'\n"
+			if strings.Contains(mode, "systemd") {
+				program = `#!/bin/sh
+if [ "$1" = version ]; then printf 'CFPanel v0.2.0\n'; exit; fi
+[ "$1" = --data-dir ] || exit 9
+case "$3/$4" in
+  service/install) printf 'register\n' >> "$FIXTURE_CONTROL_LOG"; printf '{}' > "$2/panel-service.json" ;;
+  service/uninstall) printf 'unregister\n' >> "$FIXTURE_CONTROL_LOG"; rm -f "$2/panel-service.json" "$2/instance.json" ;;
+  stop/) printf 'stop\n' >> "$FIXTURE_CONTROL_LOG"; rm -f "$2/instance.json" ;;
+  start/) printf 'start\n' >> "$FIXTURE_CONTROL_LOG" ;;
+  *) exit 9 ;;
+esac
+`
+			}
 			var buffer bytes.Buffer
 			archive := zip.NewWriter(&buffer)
 			for _, name := range []string{"bin/cfpanel", "LICENSE", "README.md", "THIRD_PARTY_NOTICES.md", "VERSION"} {
@@ -121,6 +134,7 @@ esac
 				t.Fatal(err)
 			}
 			writeFixture(t, filepath.Join(bin, "id"), []byte("#!/bin/sh\n[ \"$1\" = -u ] || exit 9\nprintf '1000\\n'\n"), 0700)
+			writeFixture(t, filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nexit 99\n"), 0700)
 			// Use real jq when present; otherwise a structured, isolated CLI fixture.
 			if _, err := exec.LookPath("jq"); err != nil {
 				binary, err := os.Executable()
@@ -157,16 +171,31 @@ esac
 				binOverride = commandDir
 			}
 			commandPath := filepath.Join(commandDir, "cfpanel")
-			if err := os.MkdirAll(filepath.Join(installDir, "data"), 0700); err != nil {
-				t.Fatal(err)
+			if mode != "data-default" {
+				if err := os.MkdirAll(filepath.Join(installDir, "data"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(installDir, "data", "sentinel"), []byte("preserve"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if err := os.WriteFile(filepath.Join(installDir, "data", "sentinel"), []byte("preserve"), 0600); err != nil {
+			if mode == "legacy-data" {
+				writeFixture(t, filepath.Join(installDir, "data", "config.json"), []byte("{}"), 0600)
+			}
+			if err := os.MkdirAll(installDir, 0700); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Mkdir(filepath.Join(installDir, "bin"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			oldProgram := "old program"
+			if strings.Contains(mode, "systemd") {
+				oldProgram = program
+				if mode != "systemd" {
+					writeFixture(t, filepath.Join(installDir, "data", "panel-service.json"), []byte("{}"), 0600)
+					writeFixture(t, filepath.Join(installDir, "data", "instance.json"), []byte("fixture"), 0600)
+				}
+			}
 			if mode == "update-stop" || mode == "update-stop-failed" || mode == "uninstall-stop" || mode == "update-failed" {
 				oldProgram = "#!/bin/sh\n[ \"$1\" = --data-dir ] && [ \"$3\" = stop ] || exit 9\nprintf 'stop\\n' >> \"$FIXTURE_CONTROL_LOG\"\n[ \"$FIXTURE_MODE\" != update-stop-failed ] || exit 1\nrm -f \"$2/instance.json\"\n"
 				writeFixture(t, filepath.Join(installDir, "data", "instance.json"), []byte("fixture instance"), 0600)
@@ -203,9 +232,14 @@ esac
 			if mode == "invalid-version" {
 				version = "v0.2.0\nunsafe"
 			}
-			cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+string(os.PathListSeparator)+commandDir+string(os.PathListSeparator)+os.Getenv("PATH"), "PREFIX="+prefix, "CFPANEL_INSTALL_DIR="+installDir, "CFPANEL_BIN_DIR="+binOverride, "CFPANEL_DATA_DIR="+filepath.Join(installDir, "data"), "CFPANEL_VERSION="+version, "FIXTURE_ZIP="+fixture, "FIXTURE_DIGEST="+digest, "FIXTURE_LOG="+log, "FIXTURE_NETWORK_LOG="+networkLog, "FIXTURE_CONTROL_LOG="+controlLog, "FIXTURE_MODE="+mode, "FIXTURE_METADATA="+filepath.Join(dir, "release.json"))
+			dataOverride := filepath.Join(installDir, "data")
+			if mode == "data-default" || mode == "legacy-data" {
+				dataOverride = ""
+			}
+			xdgData := filepath.Join(dir, "xdg-data")
+			cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+xdgData, "PATH="+bin+string(os.PathListSeparator)+commandDir+string(os.PathListSeparator)+os.Getenv("PATH"), "PREFIX="+prefix, "CFPANEL_INSTALL_DIR="+installDir, "CFPANEL_BIN_DIR="+binOverride, "CFPANEL_DATA_DIR="+dataOverride, "CFPANEL_VERSION="+version, "FIXTURE_ZIP="+fixture, "FIXTURE_DIGEST="+digest, "FIXTURE_LOG="+log, "FIXTURE_NETWORK_LOG="+networkLog, "FIXTURE_CONTROL_LOG="+controlLog, "FIXTURE_MODE="+mode, "FIXTURE_METADATA="+filepath.Join(dir, "release.json"))
 			output, err := cmd.CombinedOutput()
-			wantSuccess := mode == "linux" || mode == "termux" || mode == "pinned" || mode == "fallback" || mode == "bad-digest" || mode == "html-probe" || mode == "custom-bin" || mode == "linked-command" || mode == "direct-bin" || mode == "update" || mode == "update-stop" || action == "uninstall"
+			wantSuccess := mode == "linux" || mode == "termux" || mode == "pinned" || mode == "fallback" || mode == "bad-digest" || mode == "html-probe" || mode == "custom-bin" || mode == "linked-command" || mode == "direct-bin" || mode == "update" || mode == "update-stop" || mode == "data-default" || mode == "legacy-data" || strings.Contains(mode, "systemd") || action == "uninstall"
 			if (err == nil) != wantSuccess {
 				t.Fatalf("installer result: %v\n%s", err, output)
 			}
@@ -216,8 +250,22 @@ esac
 			if !wantSuccess && mode != "update-missing" && (readErr != nil || string(data) != oldProgram) {
 				t.Fatal("failed validation changed the existing binary")
 			}
-			if data, err := os.ReadFile(filepath.Join(installDir, "data", "sentinel")); err != nil || string(data) != "preserve" {
-				t.Fatal("installer changed existing data")
+			if mode != "data-default" {
+				if data, err := os.ReadFile(filepath.Join(installDir, "data", "sentinel")); err != nil || string(data) != "preserve" {
+					t.Fatal("installer changed existing data")
+				}
+			}
+			if wantSuccess && (mode == "data-default" || mode == "legacy-data") {
+				wantDir := filepath.Join(xdgData, "cfpanel")
+				if mode == "legacy-data" {
+					wantDir = filepath.Join(installDir, "data")
+				}
+				if data, err := os.ReadFile(filepath.Join(installDir, "DATA_DIR")); err != nil || strings.TrimSpace(string(data)) != wantDir {
+					t.Fatalf("installer recorded data path %q, want %q (%v)", data, wantDir, err)
+				}
+				if mode == "legacy-data" && !strings.Contains(string(output), "保留旧数据目录") {
+					t.Fatalf("legacy data was not reported: %s", output)
+				}
 			}
 			if mode == "update-missing" && !os.IsNotExist(readErr) {
 				t.Fatal("update silently became a first installation")
@@ -230,6 +278,18 @@ esac
 			if mode == "update-failed" {
 				if _, err := os.Stat(controlLog); !os.IsNotExist(err) {
 					t.Fatal("download failure stopped the old panel")
+				}
+			}
+			if strings.Contains(mode, "systemd") {
+				want := "register\n"
+				if mode == "update-systemd" {
+					want = "stop\nregister\nstart\n"
+				}
+				if mode == "uninstall-systemd" {
+					want = "unregister\n"
+				}
+				if data, err := os.ReadFile(controlLog); err != nil || string(data) != want {
+					t.Fatalf("systemd installer lifecycle: %q, want %q (%v)", data, want, err)
 				}
 			}
 			if action == "uninstall" {

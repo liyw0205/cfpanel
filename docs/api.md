@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.4.1` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.4.2` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -75,6 +75,10 @@ const overview = await response.json();
 | `GET /api/status` | 返回 `version`、`instanceId`、`startedAt`、`port`、`configuredPort`、`restartRequired`、`dataDir` |
 | `GET /api/config` | 返回完整公开配置；不返回外部二进制路径 |
 | `PATCH /api/config` | 提交当前完整公开配置及其 `revision`，成功返回 `{ "config": {...}, "restartRequired": false }` |
+| `GET /api/panel-service` | 返回 Linux 面板 systemd 服务的 `supported`、`installed`、`available`、`enabled`、`bootReady`、`scope`、`unit`、可选 `error` |
+| `PATCH /api/panel-service` | `{ "enabled": true }`；只 enable/disable 已登记的面板 unit，不启停当前服务；返回新的服务状态 |
+
+`/api/panel-service` 需要登录，`PATCH` 还需通过同源和 CSRF 校验。修改时若 systemd 不可用、unit 与安装身份不符或用户级 linger 不可用，会返回 `422 panel_service`，并附带当前 `status`；不会执行 sudo 或修改隧道服务。Windows/Termux 报告 `supported: false`。
 
 配置包含 `schemaVersion`、`revision`、`server`（`bind`、`port`、`publicBaseUrl`）、`cloudflared`（`binaryMode`、`checkIntervalHours`）、`runtime`（`mode`、`systemdScope`、`autoStartDefault`）、`tunnelDefaults`（`originUrl`、`protocol`）、`update`（`channel`、`checkIntervalHours`）。修改监听配置可能需要重启，不会立即换端口。配置过期返回 `409 revision_conflict`。浏览器不能设置 `cloudflared.externalPath`。
 

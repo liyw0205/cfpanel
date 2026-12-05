@@ -273,6 +273,25 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		} else {
 			respond(w, 200, a.PublicConfig())
 		}
+	case r.URL.Path == "/api/panel-service" && r.Method == "GET":
+		respond(w, 200, a.PanelService.Status(r.Context()))
+	case r.URL.Path == "/api/panel-service" && r.Method == "PATCH":
+		var body struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Enabled == nil {
+			fail(w, 400, "invalid_input", "enabled must be a boolean")
+			return
+		}
+		status, err := a.PanelService.SetAutoStart(r.Context(), *body.Enabled)
+		if err != nil {
+			respond(w, 422, map[string]any{"error": map[string]string{"code": "panel_service", "message": err.Error()}, "status": status})
+			return
+		}
+		respond(w, 200, status)
 	case r.URL.Path == "/api/config" && r.Method == "PATCH":
 		var c config.Config
 		if !decode(w, r, &c) {

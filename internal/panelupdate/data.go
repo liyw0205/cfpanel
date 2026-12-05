@@ -20,6 +20,9 @@ const maxDataTotal int64 = 128 << 20
 const maxDataVersions = 8
 
 var dataFiles = []string{"config.json", "auth.json", "control.key", "setup.code", "bin/cloudflared", "bin/cloudflared.previous", "updates/cloudflared/check.json", "updates/cfpanel/check.json"}
+
+// Keep legacy schema 2 plans valid when newer registration metadata is absent.
+var optionalDataFiles = []string{"panel-service.json"}
 var dataDirectories = []string{"cloudflare", "tasks", "tunnels", "systemd", "tmp"}
 
 type BackupFile struct {
@@ -55,7 +58,7 @@ func dataScope(name string, directory bool) bool {
 	if !validDataPath(name) || volatileData(name) {
 		return false
 	}
-	if !directory && slices.Contains(dataFiles, filepath.ToSlash(name)) {
+	if !directory && (slices.Contains(dataFiles, filepath.ToSlash(name)) || slices.Contains(optionalDataFiles, filepath.ToSlash(name))) {
 		return true
 	}
 	for _, root := range dataDirectories {
@@ -136,6 +139,16 @@ func collectData(s *store.Store, contents bool) (*DataBackup, error) {
 	}
 	for _, name := range dataFiles {
 		if err := add(filepath.FromSlash(name)); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range optionalDataFiles {
+		if _, err := s.Stat(name); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		if err := add(name); err != nil {
 			return nil, err
 		}
 	}

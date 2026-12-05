@@ -28,6 +28,14 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 		return nil, err
 	}
 	paths := append([]string(nil), criticalFiles...)
+	for _, name := range optionalDataFiles {
+		if _, err := s.Stat(name); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return nil, err
+		}
+		paths = append(paths, name)
+	}
 	tunnelsRoot := s.Path("tunnels")
 	info, err := os.Lstat(tunnelsRoot)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

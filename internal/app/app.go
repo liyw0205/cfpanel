@@ -12,6 +12,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/panelupdate"
+	"github.com/liyw0205/cfpanel/internal/service"
 	"github.com/liyw0205/cfpanel/internal/store"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 	"github.com/liyw0205/cfpanel/internal/tunnel"
@@ -25,6 +26,7 @@ type App struct {
 	Cloudflare           *cloudflared.Account
 	Tunnels              *tunnel.Manager
 	Updater              *panelupdate.Manager
+	PanelService         *service.PanelSystemd
 	PanelUpdateRestoreID string
 	Version              string
 	InstanceID           string
@@ -80,6 +82,7 @@ func Open(dir, version string) (a *App, err error) {
 		return nil, err
 	}
 	a = &App{Store: s, Auth: am, Tasks: tm, Version: version, InstanceID: store.Secret(), StartedAt: time.Now().UTC(), ListeningServer: cfg.Server, Shutdown: make(chan struct{}), config: cfg, control: string(key)}
+	a.PanelService = service.NewPanelSystemd(s.Dir)
 	cf, err := cloudflared.New(s, a.Config)
 	if err != nil {
 		tm.Close()

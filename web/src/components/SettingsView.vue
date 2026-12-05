@@ -3,17 +3,39 @@ import { computed, ref, watch } from 'vue'
 import { RefreshCw, Save } from '@lucide/vue'
 import { ApiError, api } from '../api'
 import { notify } from '../feedback'
-import type { Config, Status } from '../types'
+import type { Config, PanelServiceStatus, Status } from '../types'
 
 const props = defineProps<{ config: Config; status?: Status; platform: string; maintenance: boolean; managedTunnels: boolean }>()
 const emit = defineEmits<{ changed: [config: Config] }>()
 const copy = (config: Config): Config => JSON.parse(JSON.stringify(config))
 const draft = ref(copy(props.config)), original = ref(JSON.stringify(props.config))
 const busy = ref(false), error = ref(''), serverConflict = ref(false), restartRequired = ref(!!props.status?.restartRequired)
+const panelService = ref<PanelServiceStatus | null>(null), serviceBusy = ref(false), serviceError = ref('')
 const dirty = computed(() => JSON.stringify(draft.value) !== original.value)
 const conflict = computed(() => serverConflict.value || draft.value.revision !== props.config.revision)
 const systemdSupported = computed(() => props.platform.startsWith('linux/'))
 const autoStartLabel = computed(() => draft.value.runtime.mode === 'systemd' ? '新隧道默认开机自启' : '新隧道默认随面板启动')
+
+async function loadPanelService(preserveError = false) {
+  serviceBusy.value = true
+  if (!preserveError) serviceError.value = ''
+  try { panelService.value = await api<PanelServiceStatus>('panel-service') }
+  catch (e) { serviceError.value = e instanceof Error ? e.message : String(e) }
+  finally { serviceBusy.value = false }
+}
+async function setPanelAutoStart(event: Event) {
+  if (serviceBusy.value || props.maintenance) return
+  const input = event.target as HTMLInputElement
+  serviceBusy.value = true; serviceError.value = ''
+  try {
+    panelService.value = await api<PanelServiceStatus>('panel-service', 'PATCH', { enabled: input.checked })
+    notify(input.checked ? '面板开机自启已开启' : '面板开机自启已关闭')
+  } catch (e) {
+    input.checked = !!panelService.value?.enabled
+    serviceError.value = e instanceof Error ? e.message : String(e)
+    await loadPanelService(true)
+  } finally { serviceBusy.value = false }
+}
 
 function reset(config: Config) { draft.value = copy(config); original.value = JSON.stringify(config); serverConflict.value = false; error.value = '' }
 watch(() => props.config, config => { if (!dirty.value) reset(config) })
@@ -42,6 +64,7 @@ async function save() {
     if (e instanceof ApiError && e.code === 'revision_conflict') serverConflict.value = true
   } finally { busy.value = false }
 }
+void loadPanelService()
 </script>
 
 <template>
@@ -51,6 +74,22 @@ async function save() {
         <div class="section-title"><h2>服务监听</h2><button class="icon-button quiet" type="button" title="重新载入配置" aria-label="重新载入配置" @click="reload"><RefreshCw :size="18"/></button></div>
         <dl class="details"><div><dt>实际端口</dt><dd>{{ status?.port }}</dd></div><div><dt>已保存端口</dt><dd>{{ config.server.port }}<span v-if="restartRequired" class="badge interrupted">重启待生效</span></dd></div></dl>
         <div class="form-grid"><label>监听 IP<input v-model="draft.server.bind" required spellcheck="false"/></label><label>端口<input v-model.number="draft.server.port" type="number" min="1" max="65535" step="1" required/></label><label>公开访问地址<input v-model="draft.server.publicBaseUrl" type="url" spellcheck="false"/></label></div>
+      </div></section>
+      <section class="section"><div class="tool-frame">
+        <div class="section-title"><h2>面板服务</h2><button class="icon-button quiet" type="button" title="刷新面板服务状态" aria-label="刷新面板服务状态" :disabled="serviceBusy" @click="loadPanelService()"><RefreshCw :size="18"/></button></div>
+        <dl class="details"><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div></dl>
+        <div v-if="!panelService && !serviceError" class="skeleton" aria-label="正在读取面板服务状态"/>
+        <p v-else-if="!panelService?.supported" class="notice">{{ panelService?.error || '面板 systemd 服务仅适用于 Linux' }}</p>
+        <template v-else>
+          <p v-if="!panelService.installed" class="notice">{{ panelService.error || '安装程序尚未注册面板 systemd 服务' }}</p>
+          <template v-else>
+            <label class="check-label"><input type="checkbox" :checked="panelService.enabled" :disabled="serviceBusy || !panelService.available" @change="setPanelAutoStart"/>面板开机自启</label>
+            <p class="meta">{{ panelService.scope === 'system' ? '系统级服务' : '用户级服务' }} · {{ panelService.unit }}</p>
+            <p v-if="!panelService.available || panelService.error" class="notice">{{ panelService.error }}</p>
+            <p v-if="!panelService.bootReady && panelService.scope === 'user'" class="notice">用户级开机自启需要管理员允许 linger</p>
+          </template>
+        </template>
+        <p v-if="serviceError" class="error" role="alert">{{ serviceError }}</p>
       </div></section>
       <section class="section"><div class="tool-frame">
         <h2>隧道运行</h2>

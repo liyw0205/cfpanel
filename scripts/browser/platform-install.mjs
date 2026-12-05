@@ -19,6 +19,7 @@ export default async function platformInstall(page, { baseURL = 'http://127.0.0.
     if (path === 'auth/session') return send({ csrf: 'fixture' });
     if (path === 'status') return send({ version: 'v0.1.0', port: 19119, dataDir: platform.startsWith('windows') ? 'C:\\CFPanel\\data' : '/fixture', startedAt: checkedAt });
     if (path === 'config') return send(config);
+    if (path === 'panel-service') return send({ supported: false, installed: false, available: false, enabled: false, bootReady: false, error: '当前环境不支持面板 systemd 服务' });
     if (path === 'cloudflared/status') return send({ installed, usable: installed, currentVersion: installed ? '2026.11.2' : '', platform, binaryMode: 'managed', installMethod: platform.startsWith('android') ? 'pkg' : 'github' });
     if (path === 'cloudflare/status') return send({ state: 'missing', certificatePresent: false });
     if (path === 'tunnels') return send({ items: [], checkedAt, stale: false });
@@ -69,6 +70,7 @@ export default async function platformInstall(page, { baseURL = 'http://127.0.0.
       }
       await view.goto(`${baseURL}/settings`);
       await view.getByRole('heading', { name: '设置', exact: true, level: 1 }).waitFor();
+      await view.getByText('当前环境不支持面板 systemd 服务', { exact: true }).waitFor();
       const systemd = view.locator('option[value="systemd"]');
       await systemd.waitFor({ state: 'attached' });
       check(await systemd.evaluate(element => element.disabled && element.textContent.includes('当前平台不可用')), `Non-Linux systemd was enabled on ${platform}`);

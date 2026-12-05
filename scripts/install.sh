@@ -3,7 +3,16 @@ set -eu
 umask 077
 
 repo=https://github.com/liyw0205/cfpanel
-install_dir=${CFPANEL_INSTALL_DIR:-"$HOME/.local/share/cfpanel"}
+install_dir=${CFPANEL_INSTALL_DIR:-}
+if [ -z "$install_dir" ]; then
+    if [ -x "$HOME/.local/share/cfpanel/bin/cfpanel" ] || [ -d "$HOME/.local/share/cfpanel/data" ]; then
+        install_dir="$HOME/.local/share/cfpanel"
+    elif [ "$(id -u)" -eq 0 ] && [ -z "${PREFIX:-}" ]; then
+        install_dir=/usr/local/lib/cfpanel
+    else
+        install_dir="$HOME/.local/lib/cfpanel"
+    fi
+fi
 version=${CFPANEL_VERSION:-}
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 action=${1:-install}
@@ -41,16 +50,40 @@ case "$bin_dir" in /*) ;; *) fail 'CFPANEL_BIN_DIR must be absolute.' ;; esac
 case "$bin_dir" in /) fail 'Refusing to install the command into /.' ;; esac
 binary="$install_dir/bin/cfpanel"
 command_path="$bin_dir/cfpanel"
-data_dir=${CFPANEL_DATA_DIR:-"$install_dir/data"}
+data_dir=${CFPANEL_DATA_DIR:-}
+if [ -z "$data_dir" ]; then
+    if [ -e "$install_dir/DATA_DIR" ] || [ -L "$install_dir/DATA_DIR" ]; then
+        [ -f "$install_dir/DATA_DIR" ] && [ ! -L "$install_dir/DATA_DIR" ] || fail 'Invalid DATA_DIR installation record.'
+        data_dir=$(cat "$install_dir/DATA_DIR")
+    elif [ -d "$install_dir/data" ]; then
+        data_dir="$install_dir/data"
+        printf '保留旧数据目录：%s；迁移前请停止并备份。\n' "$data_dir"
+    elif [ -f "$PWD/.cfpanel/config.json" ]; then
+        data_dir="$PWD/.cfpanel"
+        printf '保留旧数据目录：%s；迁移前请停止并备份。\n' "$data_dir"
+    elif [ "$os" = Linux ] && [ "$(id -u)" -eq 0 ]; then
+        data_dir=/var/lib/cfpanel
+    else
+        data_base=${XDG_DATA_HOME:-"$HOME/.local/share"}
+        case "$data_base" in /*) ;; *) data_base="$HOME/.local/share" ;; esac
+        data_dir="$data_base/cfpanel"
+    fi
+fi
 case "$data_dir" in /*) ;; *) fail 'CFPANEL_DATA_DIR must be absolute.' ;; esac
+newline='
+'
+carriage=$(printf '\r')
+case "$data_dir" in *"$newline"*|*"$carriage"*) fail 'CFPANEL_DATA_DIR must not contain line breaks.' ;; esac
 case "$data_dir" in /) fail 'Refusing to use / as the data directory.' ;; esac
+[ ! -L "$data_dir" ] || fail 'Data directory cannot be a symbolic link.'
+if [ -d "$data_dir" ]; then data_dir=$(CDPATH= cd "$data_dir" && pwd -P); fi
 
 check_install_files() {
     for directory in "$install_dir" "$install_dir/bin"; do
         [ ! -L "$directory" ] || fail 'Installation directory cannot be a symbolic link.'
         if [ -e "$directory" ]; then [ -d "$directory" ] || fail 'Installation path is not a directory.'; fi
     done
-    for file in "$binary" "$install_dir/LICENSE" "$install_dir/README.md" "$install_dir/THIRD_PARTY_NOTICES.md" "$install_dir/VERSION"; do
+    for file in "$binary" "$install_dir/LICENSE" "$install_dir/README.md" "$install_dir/THIRD_PARTY_NOTICES.md" "$install_dir/VERSION" "$install_dir/DATA_DIR"; do
         [ ! -L "$file" ] || fail 'Installed files cannot be symbolic links.'
         if [ -e "$file" ]; then [ -f "$file" ] || fail 'Installed files must be regular files.'; fi
     done
@@ -65,6 +98,9 @@ stop_panel() {
 }
 check_install_files
 if [ "$action" = uninstall ]; then
+    if [ "$os" = Linux ] && [ -f "$data_dir/panel-service.json" ]; then
+        "$binary" --data-dir "$data_dir" service uninstall || fail 'Cannot remove registered panel service; program and data preserved.'
+    fi
     stop_panel
     if [ "$command_path" != "$binary" ]; then
         if [ -L "$command_path" ] && [ "$(readlink "$command_path")" = "$binary" ]; then
@@ -73,7 +109,7 @@ if [ "$action" = uninstall ]; then
             printf 'Unrelated command preserved: %s\n' "$command_path"
         fi
     fi
-    rm -f "$binary" "$install_dir/LICENSE" "$install_dir/README.md" "$install_dir/THIRD_PARTY_NOTICES.md" "$install_dir/VERSION"
+    rm -f "$binary" "$install_dir/LICENSE" "$install_dir/README.md" "$install_dir/THIRD_PARTY_NOTICES.md" "$install_dir/VERSION" "$install_dir/DATA_DIR"
     rmdir "$install_dir/bin" 2>/dev/null || :
     rmdir "$install_dir" 2>/dev/null || :
     printf 'CFPanel uninstalled. Data and credentials preserved: %s\ncloudflared was not removed.\n' "$data_dir"
@@ -205,7 +241,9 @@ if [ "$command_path" != "$binary" ]; then
 fi
 cp "$tmp/package/bin/cfpanel" "$staged"
 chmod 755 "$staged"
-if [ "$action" = update ]; then stop_panel; fi
+was_running=false
+if [ -f "$data_dir/instance.json" ]; then was_running=true; fi
+stop_panel
 mv -f "$staged" "$binary"
 for file in LICENSE README.md THIRD_PARTY_NOTICES.md VERSION; do
     cp "$tmp/package/$file" "$install_dir/$file"
@@ -213,7 +251,22 @@ done
 if [ -n "$command_staged" ]; then
     mv -f "$command_staged" "$command_path"
 fi
-printf '\nInstalled: %s/bin/cfpanel\nData is preserved; the service was not started.\n' "$install_dir"
+printf '%s\n' "$data_dir" > "$install_dir/DATA_DIR"
+registered=false
+if [ "$os" = Linux ] && command -v systemctl >/dev/null 2>&1; then
+    if "$binary" --data-dir "$data_dir" service install; then
+        registered=true
+        printf '已注册 Linux 面板 systemd 服务；自启可在前端设置中开关。\n'
+    else
+        printf 'systemd 注册/启用未完成，请检查本机权限或 linger；仍可手动启动。\n' >&2
+        if [ -f "$data_dir/panel-service.json" ]; then registered=true; fi
+    fi
+fi
+if [ "$os" = Linux ] && [ "$registered" = true ] && [ "$was_running" = true ]; then
+    "$binary" --data-dir "$data_dir" start || fail 'Program updated, but restarting its systemd service failed; inspect the service on this host.'
+fi
+printf '\nInstalled: %s/bin/cfpanel\nData: %s\n' "$install_dir" "$data_dir"
+if [ "$was_running" = false ] || [ "$registered" = false ]; then printf '数据已保留，按下方命令启动。\n'; fi
 printf 'Command: %s\n' "$command_path"
 case ":$PATH:" in
     *":$bin_dir:"*) ;;

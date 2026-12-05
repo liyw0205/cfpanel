@@ -10,9 +10,21 @@ if ($env:OS -ne "Windows_NT") { throw "This installer requires Windows." }
 if (-not [IO.Path]::IsPathRooted($InstallDir)) { throw "InstallDir must be absolute." }
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 if ($InstallDir.TrimEnd([char[]]"\/") -ieq [IO.Path]::GetPathRoot($InstallDir).TrimEnd([char[]]"\/")) { throw "InstallDir cannot be a filesystem root." }
-if (-not $DataDir) { $DataDir = Join-Path $InstallDir "data" }
+if (-not $DataDir) {
+    $record = Join-Path $InstallDir "DATA_DIR"
+    if (Test-Path -LiteralPath $record) {
+        $item = Get-Item -LiteralPath $record
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Invalid DATA_DIR installation record." }
+        $DataDir = (Get-Content -LiteralPath $record -Raw).TrimEnd([char[]]"`r`n")
+    } elseif (Test-Path -LiteralPath (Join-Path $InstallDir "data")) {
+        $DataDir = Join-Path $InstallDir "data"
+    } else {
+        $DataDir = Join-Path $env:LOCALAPPDATA "CFPanel\data"
+    }
+}
 if (-not [IO.Path]::IsPathRooted($DataDir)) { throw "DataDir must be absolute." }
 $DataDir = [IO.Path]::GetFullPath($DataDir)
+if ($DataDir -match '[\r\n\0]') { throw "DataDir cannot contain control characters." }
 if ($DataDir.TrimEnd([char[]]"\/") -ieq [IO.Path]::GetPathRoot($DataDir).TrimEnd([char[]]"\/")) { throw "DataDir cannot be a filesystem root." }
 $bin = Join-Path $InstallDir "bin"
 $binary = Join-Path $bin "cfpanel.exe"
@@ -38,7 +50,7 @@ function Assert-InstallationFiles {
             if (-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Installation paths must be regular directories." }
         }
     }
-    foreach ($path in $expected | ForEach-Object { Join-Path $InstallDir $_ }) {
+    foreach ($path in (@($expected) + @("DATA_DIR") | ForEach-Object { Join-Path $InstallDir $_ })) {
         if (Test-Path -LiteralPath $path) {
             $item = Get-Item -LiteralPath $path
             if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Installed files must be regular files." }
@@ -58,6 +70,7 @@ Assert-InstallationFiles
 if ($Action -eq "Uninstall") {
     Stop-InstalledPanel
     foreach ($file in $expected) { [IO.File]::Delete((Join-Path $InstallDir $file)) }
+    [IO.File]::Delete((Join-Path $InstallDir "DATA_DIR"))
     try {
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
         $newUserPath = Remove-CommandPath $userPath $bin
@@ -219,6 +232,7 @@ try {
     foreach ($file in $expected | Where-Object { $_ -notlike "bin/*" }) {
         Copy-Item (Join-Path $package $file) (Join-Path $InstallDir $file) -Force
     }
+    [IO.File]::WriteAllText((Join-Path $InstallDir "DATA_DIR"), $DataDir + "`n", [Text.UTF8Encoding]::new($false))
     if ($backup) { Remove-Item $backup -Force; $backup = $null }
     try {
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")

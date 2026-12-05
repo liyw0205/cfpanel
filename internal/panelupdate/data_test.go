@@ -14,6 +14,11 @@ import (
 
 func dataPlanFixture(t *testing.T) (*store.Store, Plan, map[string][]byte) {
 	t.Helper()
+	return dataPlanFixtureWithPanelService(t, false)
+}
+
+func dataPlanFixtureWithPanelService(t *testing.T, registered bool) (*store.Store, Plan, map[string][]byte) {
+	t.Helper()
 	dir, id, _, _, _, plan, _ := rollbackFixture(t, "rollback", false)
 	s, err := store.Open(dir)
 	if err != nil {
@@ -31,6 +36,9 @@ func dataPlanFixture(t *testing.T) (*store.Store, Plan, map[string][]byte) {
 		"tunnels/01234567-89ab-cdef-0123-456789abcdef/credentials.json": []byte("original credentials"),
 		"tunnels/01234567-89ab-cdef-0123-456789abcdef/config.yml":       []byte("original tunnel config"),
 		"tunnels/01234567-89ab-cdef-0123-456789abcdef/state.json":       []byte("original policy"),
+	}
+	if registered {
+		previous["panel-service.json"] = []byte("original panel service identity")
 	}
 	for name, data := range previous {
 		if err := s.Write(name, data); err != nil {
@@ -50,6 +58,52 @@ func dataPlanFixture(t *testing.T) (*store.Store, Plan, map[string][]byte) {
 		t.Fatal(err)
 	}
 	return s, plan, previous
+}
+
+func TestPanelServiceRegistrationUpdateRecovery(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
+			s, plan, previous := dataPlanFixtureWithPanelService(t, registered)
+			if (plan.Critical["panel-service.json"] != "") != registered {
+				t.Fatal("panel service identity is not protected when present")
+			}
+			found := false
+			for _, file := range plan.DataBackup.Files {
+				if file.Path == "panel-service.json" {
+					found = file.Existed
+				}
+			}
+			if found != registered {
+				t.Fatal("panel service backup does not reflect the original registration")
+			}
+			if err := writePlan(s, plan); err != nil {
+				t.Fatalf("schema 2 plan compatibility: %v", err)
+			}
+			if err := dataMatches(s, plan); err != nil {
+				t.Fatalf("original data rejected: %v", err)
+			}
+			if err := s.Write("panel-service.json", []byte("changed by new version")); err != nil {
+				t.Fatal(err)
+			}
+			if err := dataMatches(s, plan); err == nil {
+				t.Fatal("changed panel service registration was not detected")
+			}
+			if err := criticalMatches(plan.Critical, s); err == nil {
+				t.Fatal("changed panel service identity was not detected")
+			}
+			if err := restoreData(s, plan); err != nil {
+				t.Fatal(err)
+			}
+			if registered {
+				got, err := s.Read("panel-service.json", 1024)
+				if err != nil || !bytes.Equal(got, previous["panel-service.json"]) {
+					t.Fatalf("original registration not restored: %q %v", got, err)
+				}
+			} else if _, err := s.Stat("panel-service.json"); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("legacy plan retained a new registration: %v", err)
+			}
+		})
+	}
 }
 
 func TestUpdateDataRestorePreservesBytesPermissionsAndUnrelatedFiles(t *testing.T) {
