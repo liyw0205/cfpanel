@@ -1,6 +1,7 @@
 # CFPanel Development
 
 - Reply in Simplified Chinese unless requested otherwise.
+- Default user-facing documentation and the GitHub description to Simplified Chinese; preserve upstream license texts verbatim.
 - Read local docs/README.md and its linked plans before implementation.
 - The user has resumed implementation: follow docs/README.md and track verified progress in docs/implementation-status.md. The full P1-P7 objective is not complete.
 - Do not commit, push, tag or publish without explicit user authorization.
