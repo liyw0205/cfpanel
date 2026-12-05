@@ -23,6 +23,7 @@ import (
 const CredentialLimit = 64 << 10
 
 var uuidPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var errLocalState = errors.New("Cloudflare local state is unavailable; check the data directory and permissions")
 
 func ValidUUID(id string) bool { return uuidPattern.MatchString(id) }
 
@@ -332,7 +333,7 @@ func certificateHash(data []byte) string { h := sha256.Sum256(data); return hex.
 func (a *Account) saveSnapshot(items []RemoteTunnel, data []byte) error {
 	s := RemoteSnapshot{Items: items, CheckedAt: time.Now().UTC(), CertificateHash: certificateHash(data)}
 	if err := a.Store.WriteJSON("cloudflare/remote.json", s); err != nil {
-		return err
+		return errLocalState
 	}
 	a.mu.Lock()
 	a.snapshot = s

@@ -79,7 +79,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.3.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.3.0.md)。本版补齐导入自动刷新、后端目录与文件夹上传、安全恢复创建、更新状态同步及只读概览 API。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
+当前版本为 `v0.3.1`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.3.1.md)。本版修复 Cloudflare 本机状态存储失败时可能回显数据目录路径的问题。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
 
 这是早期版本，真实 Cloudflare 账户的完整流程和 systemd 实机行为尚未验收。默认使用 process 模式，先用测试隧道确认部署环境中的运行效果。
 

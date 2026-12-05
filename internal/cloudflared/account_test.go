@@ -243,6 +243,48 @@ func TestRemoteSnapshotFailureDoesNotBecomeEmpty(t *testing.T) {
 	}
 }
 
+func TestRemoteRefreshStorageErrorsDoNotExposePaths(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		block func(*testing.T, *Account)
+	}{
+		{
+			name: "command home",
+			block: func(t *testing.T, a *Account) {
+				if err := a.Store.Write("cloudflare/home", []byte("not a directory")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "remote snapshot",
+			block: func(t *testing.T, a *Account) {
+				if _, err := a.Store.Mkdir("cloudflare/remote.json"); err != nil {
+					t.Fatal(err)
+				}
+				a.Execute = func(context.Context, string, string, []string, func(string)) ([]byte, error) {
+					return []byte(`[]`), nil
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := accountFixture(t)
+			if err := a.Store.Write("cloudflare/cert.pem", certFixture("fixture")); err != nil {
+				t.Fatal(err)
+			}
+			tc.block(t, a)
+			_, err := a.Refresh(context.Background())
+			if err == nil || err.Error() != errLocalState.Error() || strings.Contains(err.Error(), a.Store.Dir) {
+				t.Fatalf("local storage failure was not redacted: %v", err)
+			}
+			if got := a.Status().Error; got != errLocalState.Error() || strings.Contains(got, a.Store.Dir) {
+				t.Fatalf("snapshot error was not redacted: %q", got)
+			}
+		})
+	}
+}
+
 func TestCertificateChangeInvalidatesRemoteCache(t *testing.T) {
 	a, _ := accountFixture(t)
 	if err := a.Store.Write("cloudflare/cert.pem", certFixture("first")); err != nil {

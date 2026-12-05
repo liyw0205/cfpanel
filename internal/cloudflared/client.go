@@ -78,10 +78,10 @@ func (a *Account) command(ctx context.Context, cert string, args ...string) ([]b
 	}
 	home, err := a.Store.Mkdir("cloudflare/home")
 	if err != nil {
-		return nil, err
+		return nil, errLocalState
 	}
 	if err := a.Store.Write("cloudflare/home/empty.yml", []byte("{}\n")); err != nil {
-		return nil, err
+		return nil, errLocalState
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
