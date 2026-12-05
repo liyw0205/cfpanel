@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { Copy, Eraser, FileText, FileUp, Globe, Pencil, Play, Plus, RefreshCw, RotateCw, Save, Search, Square, Trash2 } from '@lucide/vue'
-import { api } from '../api'
+import { ApiError, api } from '../api'
 import { copyText } from '../clipboard'
 import { notify } from '../feedback'
 import type { Config, RemoteSnapshot, Task, TunnelFilters, TunnelView } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import TaskList from './TaskList.vue'
+import ErrorNotice from './ErrorNotice.vue'
+import { presentError } from '../errors'
 
 const props = defineProps<{ snapshot?: RemoteSnapshot; tasks: Task[]; filters: TunnelFilters; accountBusy: boolean; usable: boolean; authorized: boolean; maintenance: boolean; canRefresh: boolean; defaults?: Config['tunnelDefaults']; defaultAutoStart?: boolean; runtimeMode?: string }>()
 const emit = defineEmits<{ changed: [task?: Task]; filtersChanged: [filters: TunnelFilters] }>()
@@ -14,6 +16,7 @@ const query = computed({ get: () => props.filters.query, set: query => emit('fil
 const filter = computed({ get: () => props.filters.remote, set: remote => emit('filtersChanged', { ...props.filters, remote }) })
 const localFilter = computed({ get: () => props.filters.local, set: local => emit('filtersChanged', { ...props.filters, local }) })
 const error = ref(''), busy = ref(false)
+const errorDetail = ref('')
 const selectedId = ref(''), createOpen = ref(false), mode = ref('config'), deleteName = ref('')
 const logs = ref<string[]>([]), logError = ref(''), following = ref(false), selectedFile = ref<File>(), confirmAdopt = ref(false)
 const form = reactive({ name: '', originUrl: 'http://localhost:80', protocol: 'auto', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
@@ -55,17 +58,17 @@ function autoStartLabel(item?: TunnelView) { return (item?.runtimeMode || props.
 function openCreate() {
   if (busy.value || props.maintenance || props.accountBusy || !props.authorized || !props.usable) return
   Object.assign(form, { name: '', originUrl: props.defaults?.originUrl || 'http://localhost:80', protocol: props.defaults?.protocol || 'auto', autoStart: !!props.defaultAutoStart, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
-  error.value = ''; createOpen.value = true
+  error.value = ''; errorDetail.value = ''; createOpen.value = true
 }
 defineExpose({ openCreate })
 function canStart(item: TunnelView) { return props.usable && item.ownership === 'managed' && item.localConfigState === 'valid' && item.credentialsPresent && !['running', 'starting', 'backoff', 'stopping'].includes(item.localRuntimeState) }
 function remoteLabel(item: TunnelView) { return item.remoteState === 'connected' ? '已连接' : item.remoteState === 'deleted' ? '已删除' : item.remoteState === 'unknown' ? '未知' : '未连接' }
 async function submit(path: string, method = 'POST', body?: unknown) {
-  busy.value = true; error.value = ''
+  busy.value = true; error.value = ''; errorDetail.value = ''
   const fingerprint = JSON.stringify([path, method, body instanceof FormData ? selectedFile.value?.name : body])
   if (fingerprint !== requestFingerprint || !requestKey) { requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); requestFingerprint = fingerprint }
   try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; notify('任务已创建'); emit('changed', task); return task }
-  catch (e) { error.value = e instanceof Error ? e.message : String(e); return undefined }
+  catch (e) { error.value = presentError(e); errorDetail.value = e instanceof ApiError ? e.detail : ''; return undefined }
   finally { busy.value = false }
 }
 async function create() { if (await submit('tunnels', 'POST', form)) { createOpen.value = false; form.name = ''; form.domain = '' } }
@@ -82,7 +85,7 @@ async function routeDNS() { const item = selected.value; if (item) await submit(
 async function remove() { const item = selected.value; if (item && await submit(`tunnels/${item.id}`, 'DELETE', { revision: item.revision, confirmName: deleteName.value })) selectedId.value = '' }
 async function importCredentials() {
   const item = selected.value, file = selectedFile.value; if (!item || !file) return
-  if (file.size > 65536) { error.value = '凭据文件不能超过 64 KiB'; return }
+  if (file.size > 65536) { errorDetail.value = ''; error.value = '凭据文件不能超过 64 KiB'; return }
   const params = new URLSearchParams({ revision: String(item.revision), confirmAdopt: String(confirmAdopt.value), originUrl: edit.originUrl, protocol: edit.protocol })
   const body = new FormData(); body.append('file', file)
   if (await submit(`tunnels/${item.id}/credentials/import?${params}`, 'POST', body)) { selectedFile.value = undefined; confirmAdopt.value = false }
@@ -120,14 +123,14 @@ function followLogs() {
   source.onerror = () => { if (logEvents === source) logError.value = '日志连接中断，正在重连' }
 }
 async function copy(id: string) { if (await copyText(id)) notify('UUID 已复制'); else error.value = '复制失败' }
-function openDetails(item: TunnelView) { error.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; confirmAdopt.value = false; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false }); reloadDraft() }
+function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; confirmAdopt.value = false; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false }); reloadDraft() }
 </script>
 
 <template>
   <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>隧道列表</h2><div class="row"><button :disabled="busy || !canRefresh || accountBusy" @click="submit('tunnels/refresh')"><RefreshCw :size="18"/>刷新远端</button><button class="primary" :disabled="busy || maintenance || accountBusy || !authorized || !usable" @click="openCreate"><Plus :size="18"/>创建隧道</button></div></div>
     <div class="table-tools"><label class="search-input"><Search :size="18"/><input v-model="query" aria-label="搜索隧道" placeholder="搜索名称或 UUID"/></label><select v-model="filter" aria-label="远端状态筛选"><option value="all">全部远端状态</option><option value="connected">已连接</option><option value="disconnected">未连接</option></select><select v-model="localFilter" aria-label="本机状态筛选"><option value="all">全部本机状态</option><option value="running">运行中</option><option value="starting">启动中</option><option value="stopped">已停止</option><option value="stopping">停止中</option><option value="failed">异常</option><option value="backoff">等待重试</option><option value="unknown">未知</option><option value="unmanaged">未接管 / 外部管理</option></select></div>
-    <p v-if="snapshot?.stale" class="notice">{{ snapshot.checkedAt.startsWith('0001') ? '尚未读取远端状态' : '远端状态已过期' }}</p><p v-if="snapshot?.error" class="error">{{ snapshot.error }}</p><p v-if="error && !selected && !createOpen" class="error" role="alert">{{ error }}</p>
+    <p v-if="snapshot?.stale" class="notice">{{ snapshot.checkedAt.startsWith('0001') ? '尚未读取远端状态' : '远端状态已过期' }}</p><ErrorNotice :error="snapshot?.error"/><p v-if="error && !selected && !createOpen" class="error" role="alert">{{ error }}</p>
     <p v-if="!snapshot?.items.length" class="empty">{{ snapshot?.error ? '远端状态暂不可用' : '暂无隧道' }}</p><p v-else-if="!visible.length" class="empty">无匹配隧道</p>
     <div v-else class="table-scroll"><table class="tunnel-table"><thead><tr><th>名称</th><th class="desktop-cell">源站</th><th class="desktop-cell">远端连接</th><th class="desktop-cell">本机运行</th><th class="desktop-cell">自启</th><th>操作</th></tr></thead><tbody><tr v-for="item in visible" :key="item.id">
       <td><strong>{{ item.displayName || item.name }}</strong><div class="meta mono tunnel-id">{{ item.id }}</div><div class="mobile-tunnel-state meta">{{ labels[item.localRuntimeState] || '未接管' }} · {{ remoteLabel(item) }}</div><div v-if="item.restartRequired" class="notice meta">配置待重启</div></td>
@@ -149,7 +152,7 @@ function openDetails(item: TunnelView) { error.value = ''; selectedId.value = it
     <form v-if="mode === 'dns'" class="form-stack" @submit.prevent="routeDNS"><p v-if="selected.dnsRoutes?.length" class="mono meta">{{ selected.dnsRoutes.join(', ') }}</p><label>域名<input v-model="dns.domain" required spellcheck="false"/></label><label class="check-label"><input v-model="dns.overwrite" type="checkbox"/>覆盖已有 DNS 记录</label><label v-if="dns.overwrite" class="check-label"><input v-model="dns.confirmOverwrite" type="checkbox" required/>确认覆盖此域名的已有记录</label><button :disabled="selectedBusy || accountBusy || !authorized || !usable || (dns.overwrite && !dns.confirmOverwrite)"><Globe :size="18"/>设置路由</button></form>
     <div v-if="mode === 'logs'" class="tunnel-log"><div class="section-title"><h2>最近日志</h2><div class="row"><button class="icon-button quiet" title="刷新日志" aria-label="刷新日志" @click="loadLogs"><RefreshCw :size="18"/></button><button class="icon-button quiet" :title="following ? '暂停跟随' : '跟随日志'" :aria-label="following ? '暂停跟随' : '跟随日志'" @click="following ? stopFollowing() : followLogs()"><Square v-if="following" :size="18"/><Play v-else :size="18"/></button><button class="icon-button quiet" title="复制日志" aria-label="复制日志" :disabled="!logs.length" @click="copyLogs"><Copy :size="18"/></button><button class="icon-button quiet" title="清空显示" aria-label="清空显示" :disabled="!logs.length" @click="clearLogs"><Eraser :size="18"/></button></div></div><p v-if="logError" class="error" role="alert">{{ logError }}</p><pre>{{ logs.length ? logs.join('\n') : '暂无日志' }}</pre></div>
     <form v-if="mode === 'credentials'" class="form-stack" @submit.prevent="importCredentials"><label>凭据 JSON<input type="file" accept=".json" :disabled="selectedBusy" @change="selectedFile = ($event.target as HTMLInputElement).files?.[0]"/></label><label>源站地址<input v-model="edit.originUrl" type="url" required/></label><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label v-if="selected.ownership !== 'managed'" class="check-label"><input v-model="confirmAdopt" type="checkbox" required/>确认接管此隧道的本机配置</label><button :disabled="selectedBusy || accountBusy || !selectedFile || ['running', 'starting', 'backoff', 'stopping'].includes(selected.localRuntimeState) || (selected.ownership !== 'managed' && !confirmAdopt)"><FileUp :size="18"/>验证并导入</button></form>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <ErrorNotice v-if="error" :error="errorDetail || error" :message="error"/>
     <div class="form-actions"><button class="danger" :disabled="selectedBusy || accountBusy || !authorized || !usable" @click="mode = mode === 'delete' ? 'config' : 'delete'"><Trash2 :size="18"/>删除隧道</button></div>
     <form v-if="mode === 'delete'" class="delete-confirm form-stack" @submit.prevent="remove"><p>删除远端隧道和本机托管文件。DNS 记录保留。</p><label>输入远端名称 {{ selected.name }}<input v-model="deleteName" autocomplete="off"/></label><button class="danger" :disabled="selectedBusy || accountBusy || deleteName !== selected.name"><Trash2 :size="18"/>确认删除</button></form>
   </EditorDialog>

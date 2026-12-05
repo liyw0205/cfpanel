@@ -1,6 +1,12 @@
 # 安装与平台说明
 
-默认 Web 端口为 `19119`。一键脚本从 GitHub Releases 下载工作流打包的对应平台 ZIP 和 SHA-256 校验文件，验证后安装，不下载源码、不在本机编译。命令中的 `main` 只是脚本来源；程序版本默认取最新已发布稳定版，也可显式指定。
+默认 Web 端口为 `19119`。一键脚本从 GitHub Releases 下载工作流打包的对应平台 ZIP，验证后安装，不下载源码、不在本机编译。命令中的 `main` 只是脚本来源；程序版本默认取最新已发布稳定版，也可显式指定。
+
+## 自动下载源
+
+从 `v0.4.0` 的安装脚本开始，内置 GitHub 直连、`gh-proxy.com`、`ghfast.top`、`ghproxy.net`、`ghproxy.icu`、`ghproxy.imciel.com`。每次安装先读取官方 GitHub API 的版本、目标包大小和 SHA-256，再用最多 256 字节的 checksum 文件测试各源响应耗时，按最低延迟优先下载。测速不是大文件吞吐测试，不保证最快源的实际下载速度。
+
+Shell 并发测速，每源最多 5 秒；Windows 依次测速，每源最多 5 秒。下载每源最多 180 秒，失败、大小或 SHA-256 不符时删除暂存包并尝试下一个通过测速的源；全部失败不覆盖原程序。代理只用于传输，不能自行决定版本或可信摘要；测速文件也必须匹配官方元数据。官方 API 不可用、限流或缺少摘要时停止安装，不降级信任代理。脚本自身的 raw.githubusercontent.com 下载不在此加速范围内。
 
 Windows/Termux 的隧道进程托管和 Termux pkg 管理从 `v0.2.0` 开始提供。一键脚本默认安装最新稳定版，`v0.1.0` 安装包不包含这些新功能。
 
@@ -25,7 +31,7 @@ Windows 原生 ARM64 cloudflared 尚无官方发布资产；原生 ARM64 外部�
 curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh | sh
 ```
 
-Linux 需要 `curl`、`unzip`、`sha256sum`，缺少时先用发行版包管理器安装。Termux 在缺少依赖时通过 pkg 安装 `curl unzip coreutils`，不需要 root。
+Linux 需要 `curl`、`unzip`、`sha256sum`、`jq`，缺少时先用发行版包管理器安装。Termux 在缺少依赖时通过 pkg 安装 `curl unzip coreutils jq`，不需要 root。
 
 默认安装到 `~/.local/share/cfpanel`，建议使用同一数据目录启动和管理：
 
@@ -39,7 +45,7 @@ Linux 需要 `curl`、`unzip`、`sha256sum`，缺少时先用发行版包管理�
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh -o "$HOME/cfpanel-install.sh"
-CFPANEL_VERSION=v0.3.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" sh "$HOME/cfpanel-install.sh"
+CFPANEL_VERSION=v0.4.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" sh "$HOME/cfpanel-install.sh"
 ```
 
 重复安装前停止服务。脚本只安装程序与公开文件，保留 `data/`，不自动启动、授权或修改管理 Token。默认数据目录仍是启动工作目录下的 `.cfpanel/`；上面的 `--data-dir` 是显式指定，不是改变默认值。
@@ -62,7 +68,7 @@ CFPANEL_VERSION=v0.3.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" sh "$HOME/cfpane
 指定版本与目录：
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.3.0 -InstallDir 'C:\Apps\CFPanel'
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.4.0 -InstallDir 'C:\Apps\CFPanel'
 ```
 
 脚本检查 ZIP 文件列表和 SHA-256，不要求管理员权限，不注册 Windows 系统服务。更新前先停止 CFPanel；失败时不会用未校验文件覆盖已安装程序。

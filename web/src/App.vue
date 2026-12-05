@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { ArrowRight, Cloud, CloudDownload, Eye, EyeOff, FolderInput, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
 import { ApiError, api, setCSRF } from './api'
 import { notify, reportError } from './feedback'
+import { presentError } from './errors'
+import ErrorNotice from './components/ErrorNotice.vue'
 import ToastHost from './components/ToastHost.vue'
 import TaskList from './components/TaskList.vue'
 import CloudflareView from './components/CloudflareView.vue'
@@ -156,7 +158,7 @@ async function initialize() {
     if (info.setupRequired) { state.value = 'setup'; return }
     try { const session = await api<{ csrf: string }>('auth/session'); setCSRF(session.csrf); await refresh(); state.value = 'ready' }
     catch (e) { if (e instanceof ApiError && e.status === 401) state.value = 'login'; else throw e }
-  } catch (e) { authError.value = e instanceof Error ? e.message : String(e); state.value = 'offline' }
+  } catch (e) { authError.value = presentError(e); state.value = 'offline' }
 }
 function validToken(token: string) { return Array.from(token).length >= 8 && new TextEncoder().encode(token).length <= 128 }
 function generateToken() { auth.token = Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''); auth.tokenConfirm = auth.token; showToken.value = true }
@@ -166,7 +168,7 @@ async function submitAuth() {
     if (state.value === 'setup' && (!validToken(auth.token) || auth.token !== auth.tokenConfirm)) throw new Error('Token 至少 8 个字符、最多 128 字节，且两次输入一致')
     const session = await api<{ csrf: string }>(state.value === 'setup' ? 'auth/setup' : 'auth/login', 'POST', state.value === 'setup' ? auth : { token: auth.token })
     setCSRF(session.csrf); Object.assign(auth, { token: '', tokenConfirm: '' }); await refresh(); state.value = 'ready'
-  } catch (e) { authError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+  } catch (e) { authError.value = presentError(e) } finally { busy.value = false }
 }
 async function logout() { try { await api('auth/logout', 'POST'); unauthorized() } catch (e) { reportError(e) } }
 async function changeToken() {
@@ -269,7 +271,7 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
         <template v-if="page === 'overview'">
           <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>本机运行</span><strong>{{ locallyRunning }}</strong></div><div><span>远端隧道</span><strong>{{ remoteStatsKnown ? knownRemoteTunnels.length : '未知' }}</strong></div><div><span>远端连接</span><strong>{{ remoteStatsKnown ? remoteConnections : '未知' }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
           <p v-if="tunnelSnapshot?.stale" class="notice">{{ remoteStatsKnown ? '远端统计已过期' : '尚未读取远端状态' }}</p>
-          <p v-if="tunnelSnapshot?.error" class="error">{{ tunnelSnapshot.error }}</p>
+          <ErrorNotice :error="tunnelSnapshot?.error"/>
           <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binaryModeLabel }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
           <section class="section"><div class="tool-frame"><h2>最近任务</h2><TaskList :tasks="tasks.slice(0, 5)" :all-tasks="tasks" @changed="taskChanged"/></div></section>
         </template>

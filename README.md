@@ -20,7 +20,9 @@ Windows PowerShell：
 & ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content))
 ```
 
-脚本自动选择系统和架构，从 GitHub Releases 下载工作流打包的最新稳定版 ZIP 和对应 SHA-256 校验文件，验证后安装，不下载源码、不在本机编译。命令中的 `main` 仅表示安装脚本来源，不是程序下载版本。默认目录为 Linux/Termux 的 `~/.local/share/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel`。不自动启动、不设置 Token，也不覆盖数据目录；安装完成后会输出启动命令。重复安装前先停止 CFPanel。
+脚本自动选择系统和架构，从 GitHub Releases 下载工作流打包的最新稳定版 ZIP，不下载源码、不在本机编译。内置官方直连及五个加速源，自动测速，优先使用最低延迟的可用源；下载或校验失败时依次切换。版本、大小和 SHA-256 以官方 GitHub API 元数据为准，不信任代理自行提供的摘要。Linux 需 `curl`、`unzip`、`sha256sum`、`jq`，Termux 可自动补齐依赖。
+
+命令中的 `main` 仅表示安装脚本来源，不是程序下载版本。默认目录为 Linux/Termux 的 `~/.local/share/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel`。不自动启动、不设置 Token，也不覆盖数据目录；安装完成后会输出启动命令。重复安装前先停止 CFPanel。
 
 指定版本、自定义目录、依赖及 Termux 安装方式见 [安装与平台说明](https://github.com/liyw0205/cfpanel/blob/main/docs/installation.md)。Windows/Termux 的隧道进程托管和 Termux pkg 管理已包含在 `v0.2.0`；一键脚本默认安装最新稳定版 Release。
 
@@ -39,7 +41,7 @@ cd cfpanel
 
 ## 支持的系统
 
-以下为 `v0.3.0` 的 `cloudflared` 管理与隧道 process 模式支持，不代表所有平台均支持面板自更新：
+以下为当前版本的 `cloudflared` 管理与隧道 process 模式支持，不代表所有平台均支持面板自更新：
 
 | 系统 | CFPanel 安装包架构 | cloudflared 安装与更新 |
 | --- | --- | --- |
@@ -79,7 +81,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.3.1`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.3.1.md)。本版修复 Cloudflare 本机状态存储失败时可能回显数据目录路径的问题。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
+当前版本为 `v0.4.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.4.0.md)。本版新增安装脚本自动下载源选择和失败回退、任务动态等待时长、授权与导入中文错误反馈，并补齐 [API 文档](docs/api.md)。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
 
 这是早期版本，真实 Cloudflare 账户的完整流程和 systemd 实机行为尚未验收。默认使用 process 模式，先用测试隧道确认部署环境中的运行效果。
 

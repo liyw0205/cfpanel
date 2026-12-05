@@ -1,4 +1,5 @@
 import { ref, shallowRef } from 'vue'
+import { presentError } from './errors'
 
 type Toast = { id: number; message: string; kind: 'status' | 'alert' }
 export const toast = ref<Toast | null>(null)
@@ -27,5 +28,5 @@ export function notify(message: string) {
 
 export function reportError(reason: unknown) {
   pauseToast()
-  toast.value = { id: ++nextID, message: reason instanceof Error ? reason.message : String(reason), kind: 'alert' }
+  toast.value = { id: ++nextID, message: presentError(reason), kind: 'alert' }
 }

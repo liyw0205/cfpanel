@@ -1,12 +1,31 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { CircleCheck, CircleAlert, Eraser, RotateCw, X } from '@lucide/vue'
 import { api } from '../api'
 import { notify, reportError } from '../feedback'
 import EditorDialog from './EditorDialog.vue'
+import ErrorNotice from './ErrorNotice.vue'
 import type { Task } from '../types'
 const props = defineProps<{ tasks: Task[]; allTasks?: Task[] }>()
 const emit = defineEmits<{ changed: [task: Task] }>()
+const activeStates = ['queued', 'running', 'waiting_user', 'cancelling']
+const hasActive = computed(() => props.tasks.some(task => activeStates.includes(task.state)))
+const now = ref(Date.now())
+let clock: ReturnType<typeof setInterval> | undefined
+function syncClock() {
+  clearInterval(clock); clock = undefined
+  if (!hasActive.value || document.visibilityState !== 'visible') return
+  now.value = Date.now()
+  clock = setInterval(() => { now.value = Date.now() }, 1000)
+}
+function duration(task: Task) {
+  const end = activeStates.includes(task.state) ? now.value : Date.parse(task.finishedAt || task.changedAt || task.startedAt)
+  const seconds = (end - Date.parse(task.startedAt)) / 1000
+  return Number.isFinite(seconds) ? Math.max(0, seconds).toFixed(1) : '0.0'
+}
+watch(hasActive, syncClock)
+onMounted(() => { syncClock(); document.addEventListener('visibilitychange', syncClock) })
+onUnmounted(() => { clearInterval(clock); document.removeEventListener('visibilitychange', syncClock) })
 const cleanupID = ref(''), confirmName = ref(''), cleanupBusy = ref(false)
 const cleanupTask = computed(() => props.tasks.find(task => task.taskId === cleanupID.value))
 const resumeID = ref(''), resumeBusy = ref(false)
@@ -77,10 +96,10 @@ async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel
   <p v-if="tasks.length === 0" class="empty">暂无任务</p>
   <article v-for="task in tasks" :key="task.taskId" class="task-row">
     <div class="task-heading"><div><strong>{{ names[task.kind] || task.kind }}</strong><span class="badge" :class="task.state"><CircleCheck v-if="task.state === 'succeeded'" :size="14"/><CircleAlert v-else-if="task.error" :size="14"/>{{ states[task.state] || task.state }}</span></div><button v-if="task.canCancel" class="icon-button quiet" title="取消任务" @click="cancel(task)"><X :size="17"/></button></div>
-    <div class="meta" aria-live="polite">{{ ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state) ? phases[task.phase] || task.phase : states[task.state] || task.state }} · {{ new Date(task.startedAt).toLocaleString() }}<span v-if="task.finishedAt"> · {{ Math.max(0, (Date.parse(task.finishedAt) - Date.parse(task.startedAt)) / 1000).toFixed(1) }} 秒</span></div>
+    <div class="meta" aria-live="polite">{{ activeStates.includes(task.state) ? phases[task.phase] || task.phase : states[task.state] || task.state }} · {{ new Date(task.startedAt).toLocaleString() }}<span class="task-duration" aria-live="off"> · {{ activeStates.includes(task.state) ? '已等待' : '耗时' }} {{ duration(task) }} 秒</span></div>
     <div v-if="task.deadlineAt && task.canCancel" class="meta">截止时间 {{ new Date(task.deadlineAt).toLocaleString() }}</div>
     <div v-if="task.total > 0" class="download-progress"><progress :value="task.bytes" :max="task.total"></progress><span>{{ (task.bytes / 1048576).toFixed(1) }} / {{ (task.total / 1048576).toFixed(1) }} MB</span></div>
-    <p v-if="task.error" class="error">{{ task.error }}</p>
+    <ErrorNotice :error="task.error"/>
     <p v-if="task.kind === 'cloudflared.install' && task.result?.rolledBack" class="notice">已恢复旧二进制<span v-if="task.result.runtimeRestored">与原运行隧道</span></p>
     <p v-if="task.result?.recoveryRequired" class="error">恢复未完成，需要检查本机状态</p>
     <div v-if="task.result && task.kind === 'tunnel.create'" class="meta"><span v-if="task.result.tunnelCreated">远端已创建</span><span v-if="task.result.creationUncertain">远端结果待核验</span><span v-if="task.result.configReady"> · 配置就绪</span><span v-if="task.result.dnsConfigured"> · DNS 已设置</span><span v-if="task.result.started"> · 本机已启动</span><div v-if="task.result.id" class="mono">{{ task.result.id }}</div></div>

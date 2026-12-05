@@ -1,0 +1,79 @@
+const messages: Record<string, string> = {
+  unauthorized: 'Token 不正确或登录已过期，请重新登录。',
+  csrf: '会话校验失败，请刷新页面后重试。',
+  origin: '请求来源不匹配，请使用已配置的面板地址。',
+  directory_unavailable: '目录不存在或无法访问，请检查后端路径与权限。',
+  stream_unavailable: '日志流暂不可用，请稍后重新连接。',
+  rate_limited: '请求过于频繁，请稍后重试。',
+  already_configured: '面板已配置，请登录。',
+  invalid_input: '提交内容不符合要求，请检查输入和确认项。',
+  invalid_credentials: '证书或隧道凭据格式无效，请检查所选文件。',
+  upload_too_large: '上传文件超过大小限制。',
+  invalid_upload: '上传目录或文件无效，请检查所选文件。',
+  content_type: '请求格式不正确。',
+  invalid_json: '请求内容不是有效的 JSON。',
+  revision_conflict: '配置已变化，请刷新后重新操作。',
+  task_conflict: '任务冲突或状态已变化，请等待现有任务完成并核对状态。',
+  cloudflare_not_ready: 'Cloudflare 授权或 cloudflared 尚未就绪，请检查状态。',
+  tunnel_not_ready: '隧道配置或凭据尚未就绪，请检查本机配置。',
+  upstream_timeout: '远端核验超时，授权是否有效尚不能确定，请检查网络。',
+  upstream_failed: '远端操作未完成，请检查网络、账户权限和 cloudflared 兼容性。',
+  not_found: '目标不存在或已被移除，请刷新状态。',
+  no_release: '暂时无法取得可用的发布版本。',
+  unsupported_platform: '当前平台不支持此操作。',
+  external_binary: '外部 cloudflared 为只读模式，不能自动安装或更新。',
+  package_managed: 'Termux 使用 pkg 候选版本，不支持选择 GitHub 版本。',
+  resume_unavailable: '当前任务没有可安全执行的恢复操作。',
+  cleanup_unavailable: '当前任务不能重试本地清理，请核对状态。',
+  recovery_required: '本机恢复尚未完成，请先检查本机状态。',
+  migration_preview_failed: '目录预览失败，请检查路径、文件格式和读取权限。',
+  legacy_service_confirmation: '请确认旧隧道服务已停止并禁用自启。',
+  updating: 'CFPanel 正在更新，请等待服务重新连接。',
+  update_channel_changed: '更新渠道已变化，请重新检查更新。',
+  update_conflict: '更新状态冲突，请等待现有操作完成并重新检查。',
+  release_metadata: '无法取得官方发布信息，请检查网络。',
+  release_check: '检查发布版本失败，请检查版本和网络。',
+  restart_confirmation: '请确认更新后将重启 CFPanel。',
+  internal_error: '操作未完成，请检查本机服务状态。',
+}
+
+// Only translate fixed, safe application errors, never infer authorization from CLI logs.
+const diagnostics: Record<string, string> = {
+  'invalid Cloudflare certificate or tunnel credentials': messages.invalid_credentials,
+  'Cloudflare authorization is missing or invalid': 'Cloudflare 授权缺失或未通过核验，请检查证书。',
+  'a usable cloudflared binary is required': '需要可运行的 cloudflared，请先检查或安装。',
+  'cloudflared command failed; verify account permissions and CLI compatibility': messages.upstream_failed,
+  'context deadline exceeded': messages.upstream_timeout,
+  'operation timed out': messages.upstream_timeout,
+  'a conflicting task is already running': messages.task_conflict,
+  'task is past its cancellable stage': '任务已进入不可取消阶段，请等待最终结果。',
+  'idempotency key was reused with different parameters': '请求标识已用于其他参数，请核对任务状态后重新提交。',
+  'stop the tunnel before replacing credentials': '更换凭据前请先停止本机隧道。',
+  'explicit adoption confirmation required': '请确认将隧道接管到本机。',
+  'Cloudflare local state is unavailable; check the data directory and permissions': 'Cloudflare 本机状态不可用，请检查数据目录和权限。',
+  'certificate commit and restore failed; previous certificate is backed up': '证书保存与恢复失败，旧证书已备份，请检查本机文件。',
+  'snapshot save and certificate restore failed; previous certificate is backed up': '状态保存与证书恢复失败，旧证书已备份，请检查本机文件。',
+  'credential save and rollback failed; inspect local tunnel files': '凭据保存与回滚失败，请检查本机隧道文件。',
+  'invalid tunnel name': '隧道名称格式无效。',
+  'invalid tunnel protocol': '隧道连接协议无效。',
+  'invalid DNS hostname': 'DNS 域名格式无效。',
+  'confirmation name does not match tunnel': '确认名称与隧道名称不一致。',
+}
+
+export function errorMessage(message: string, code = ''): string {
+  const known = diagnostics[message]
+  if (code && messages[code]) {
+    if (['invalid_input', 'cloudflare_not_ready', 'task_conflict'].includes(code) && known) return known
+    if (['invalid_input', 'invalid_upload', 'upload_too_large'].includes(code) && /[\u3400-\u9fff]/.test(message)) return message
+    return messages[code]
+  }
+  if (known) return known
+  if (/[\u3400-\u9fff]/.test(message)) return message
+  if (code) return '请求未完成，请核对当前状态。'
+  return '操作未完成，请查看诊断详情并核对当前状态。'
+}
+
+export function presentError(reason: unknown): string {
+  if (reason instanceof TypeError || (reason instanceof DOMException && reason.name === 'AbortError')) return '连接失败或请求超时，请检查网络后重试。'
+  return errorMessage(reason instanceof Error ? reason.message : String(reason))
+}

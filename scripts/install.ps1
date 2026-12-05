@@ -14,26 +14,112 @@ switch ($architecture) {
     "ARM64" { $target = "windows-arm64" }
     default { throw "Unsupported Windows architecture: $architecture" }
 }
-if (-not $Version) {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/liyw0205/cfpanel/releases/latest" -TimeoutSec 30
-    if ($release.draft -or $release.prerelease) { throw "A stable Release is required." }
-    $Version = $release.tag_name
-}
-if ($Version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw "Invalid release version." }
+if ($Version -and $Version -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') { throw "Invalid release version." }
+$endpoint = "latest"
+if ($Version) { $endpoint = "tags/$Version" }
+$release = Invoke-RestMethod -Uri "https://api.github.com/repos/liyw0205/cfpanel/releases/$endpoint" -Headers @{ Accept = "application/vnd.github+json"; "User-Agent" = "CFPanel-Installer" } -TimeoutSec 20
+if ($release.draft -ne $false -or (-not $Version -and $release.prerelease -ne $false)) { throw "A published stable Release is required." }
+if ($release.tag_name -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z') { throw "Invalid release version." }
+if ($Version -and $Version -cne $release.tag_name) { throw "Release version mismatch." }
+$Version = $release.tag_name
 $archive = "cfpanel-$target.zip"
+$assets = @($release.assets | Where-Object { $_.name -ceq $archive })
+if ($assets.Count -ne 1) { throw "Release has no unique installable asset." }
+if ($assets[0].digest -notmatch '\Asha256:([0-9a-fA-F]{64})\z') { throw "Official SHA-256 digest is missing or invalid." }
+$digest = $Matches[1].ToLowerInvariant()
+if ([string]$assets[0].size -notmatch '\A[0-9]+\z') { throw "Invalid official archive size." }
+$size = [long]$assets[0].size
+if ($size -le 0 -or $size -gt 100663296) { throw "Official archive exceeds size limit." }
+$sources = @(
+    @{ id = "direct"; prefix = "" },
+    @{ id = "gh-proxy"; prefix = "https://gh-proxy.com/" },
+    @{ id = "ghfast"; prefix = "https://ghfast.top/" },
+    @{ id = "ghproxy-net"; prefix = "https://ghproxy.net/" },
+    @{ id = "ghproxy-icu"; prefix = "https://ghproxy.icu/" },
+    @{ id = "ghproxy-imciel"; prefix = "https://ghproxy.imciel.com/" }
+)
+
+# Bound redirects, total time and bytes, including responses without Content-Length.
+function Receive-ReleaseFile([string]$Uri, [string]$Path, [long]$MaxBytes, [int]$TimeoutSec) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $current = [Uri]$Uri
+    for ($redirect = 0; $redirect -le 8; $redirect++) {
+        if ($current.Scheme -cne "https") { throw "Only HTTPS download URLs are allowed." }
+        $remaining = $TimeoutSec * 1000 - $clock.ElapsedMilliseconds
+        if ($remaining -le 0) { throw "Download timed out." }
+        $request = [Net.HttpWebRequest]::Create($current)
+        $request.AllowAutoRedirect = $false
+        $request.Timeout = [int]$remaining
+        $request.ReadWriteTimeout = [int]$remaining
+        $request.UserAgent = "CFPanel-Installer"
+        $response = $null; $stream = $null; $file = $null
+        try {
+            $response = $request.GetResponse()
+            $status = [int]$response.StatusCode
+            if ($status -in @(301, 302, 303, 307, 308)) {
+                if (-not $response.Headers["Location"]) { throw "Redirect has no location." }
+                $current = [Uri]::new($current, $response.Headers["Location"])
+                continue
+            }
+            if ($status -ne 200 -or $response.ContentLength -gt $MaxBytes) { throw "Invalid download response or size." }
+            $stream = $response.GetResponseStream()
+            $file = [IO.File]::Create($Path)
+            $buffer = New-Object byte[] 8192
+            $count = 0L
+            while ($true) {
+                $remaining = $TimeoutSec * 1000 - $clock.ElapsedMilliseconds
+                if ($remaining -le 0) { throw "Download timed out." }
+                $stream.ReadTimeout = [int]$remaining
+                $read = $stream.Read($buffer, 0, $buffer.Length)
+                if ($read -eq 0) { break }
+                $count += $read
+                if ($count -gt $MaxBytes) { throw "Download exceeds size limit." }
+                $file.Write($buffer, 0, $read)
+            }
+            return $clock.Elapsed.TotalSeconds
+        } finally {
+            if ($file) { $file.Dispose() }
+            if ($stream) { $stream.Dispose() }
+            if ($response) { $response.Dispose() }
+            $request.Abort()
+        }
+    }
+    throw "Too many download redirects."
+}
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("cfpanel-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tmp | Out-Null
 $backup = $null
 $switched = $false
 $staged = $null
 try {
-    Write-Host "Downloading CFPanel $Version ($target)"
-    Invoke-WebRequest -UseBasicParsing -Uri "$repo/releases/download/$Version/$archive" -OutFile (Join-Path $tmp $archive) -TimeoutSec 180
-    Invoke-WebRequest -UseBasicParsing -Uri "$repo/releases/download/$Version/$archive.sha256" -OutFile (Join-Path $tmp "$archive.sha256") -TimeoutSec 30
-    $checksum = (Get-Content -Raw (Join-Path $tmp "$archive.sha256")).Trim()
-    if ($checksum -notmatch ('^([0-9a-fA-F]{64})\s+' + [Regex]::Escape($archive) + '$')) { throw "Invalid SHA-256 checksum." }
-    $digest = $Matches[1]
-    if ((Get-FileHash (Join-Path $tmp $archive) -Algorithm SHA256).Hash -ne $digest) { throw "SHA-256 mismatch; nothing was installed." }
+    Write-Host "Checking download sources: CFPanel $Version ($target)"
+    $ranked = @()
+    foreach ($source in $sources) {
+        $url = $source.prefix + "$repo/releases/download/$Version/$archive"
+        $probe = Join-Path $tmp ("probe-" + $source.id)
+        try {
+            $seconds = Receive-ReleaseFile ($url + ".sha256") $probe 256 5
+            $checksum = (Get-Content -Raw $probe).Trim()
+            if ($checksum -notmatch ('\A([0-9a-fA-F]{64})\s+' + [Regex]::Escape($archive) + '\z') -or $Matches[1] -ne $digest) { throw "Probe checksum differs from official metadata." }
+            $ranked += @{ id = $source.id; url = $url; seconds = $seconds }
+            Write-Host ($source.id + ": " + [Math]::Round($seconds * 1000) + " ms")
+        } catch { Write-Host ($source.id + ": unavailable") }
+    }
+    $downloaded = $false
+    foreach ($source in @($ranked | Sort-Object { $_.seconds })) {
+        Write-Host ("Download source: " + $source.id)
+        $path = Join-Path $tmp $archive
+        try {
+            Receive-ReleaseFile $source.url $path $size 180 | Out-Null
+            if ((Get-Item $path).Length -ne $size -or (Get-FileHash $path -Algorithm SHA256).Hash -ne $digest) { throw "Archive does not match official metadata." }
+            $downloaded = $true
+            break
+        } catch {
+            if (Test-Path $path) { Remove-Item $path -Force }
+            Write-Host "Download or SHA-256 verification failed; trying the next source."
+        }
+    }
+    if (-not $downloaded) { throw "All download sources failed; nothing was installed." }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $tmp $archive))
     try {

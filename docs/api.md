@@ -1,6 +1,42 @@
-# CFPanel 概览 API
+# CFPanel API
 
-从 `v0.3.0` 开始提供 `GET /api/overview`。使用面板登录后的会话 Cookie，未登录返回 `401`；该接口只读，响应包含 `Cache-Control: no-store`。管理 Token 不是 Cloudflare API Token，也不是此接口的 Bearer Token。
+本文对应 `v0.4.0` 的公开 HTTP 接口。默认地址为 `http://127.0.0.1:19119`，所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+
+## 认证与请求约定
+
+| 方法与路径 | 请求 | 成功响应 |
+| --- | --- | --- |
+| `GET /api/auth/state` | 无需登录 | `{ "setupRequired": true }` |
+| `POST /api/auth/setup` | `{ "token": "example-token-123", "tokenConfirm": "example-token-123" }`；仅首次配置 | `{ "csrf": "...", "expires": "..." }`，并设置会话 Cookie |
+| `POST /api/auth/login` | `{ "token": "example-token-123" }` | 同上 |
+| `GET /api/auth/session` | 登录会话 | `{ "csrf": "...", "expires": "..." }` |
+| `POST /api/auth/logout` | 无请求体，需 CSRF | `{ "ok": true }`，仅退出面板会话 |
+| `PUT /api/auth/token` | `oldToken`、`newToken`、`newTokenConfirm` | `{ "ok": true }`，所有旧会话失效 |
+
+Token 至少 8 个 Unicode 字符、最多 128 个 UTF-8 字节。会话 Cookie 名为 `cfpanel_session`，有效期 24 小时，`HttpOnly`、`SameSite=Strict`，路径为 `/api/`；HTTPS 部署使用 `Secure`。
+
+除 `auth/state`、`auth/setup`、`auth/login` 外，接口需要会话 Cookie。登录后的非 GET/HEAD 请求还必须携带 `X-CSRF-Token`。浏览器写请求需同源，反向代理域名通过 `server.publicBaseUrl` 配置；不提供跨域 CORS。JSON 请求使用 `Content-Type: application/json`，最多 1 MiB，只接受一个 JSON 文档，拒绝未知字段。
+
+任务写请求可携带 `Idempotency-Key`：同种操作、同目标、相同参数返回原任务；同键不同参数返回 `409 task_conflict`。不要对结果不确定的写操作自动生成新键重试。
+
+在已登录的同源页面中提交只读刷新任务：
+
+```js
+const session = await fetch('/api/auth/session', { credentials: 'same-origin' }).then(r => r.json());
+const response = await fetch('/api/tunnels/refresh', {
+  method: 'POST', credentials: 'same-origin',
+  headers: { 'X-CSRF-Token': session.csrf, 'Idempotency-Key': 'example-refresh-001' }
+});
+const result = await response.json();
+if (!response.ok) throw new Error(result.error.code);
+// result.taskId 用于查询最终状态，不能把 202 当成已成功。
+```
+
+本地控制接口 `/api/control/*` 仅供 CLI/helper 使用，不是浏览器管理接口，不应转发或暴露控制密钥。
+
+## 概览
+
+从 `v0.3.0` 开始提供 `GET /api/overview`。该接口只读，未登录返回 `401`。
 
 在已登录的同源页面中读取：
 
@@ -10,7 +46,7 @@ if (!response.ok) throw new Error(`HTTP ${response.status}`);
 const overview = await response.json();
 ```
 
-## 返回内容
+### 返回内容
 
 | 字段 | 内容 |
 | --- | --- |
@@ -31,3 +67,155 @@ const overview = await response.json();
 任务摘要只包含 `taskId`、`kind`、`targetId`、`state`、`phase`、`startedAt`、`changedAt` 和可选的 `finishedAt`、`deadlineAt`。活动状态包括 `queued`、`running`、`waiting_user`、`cancelling`；摘要不包含授权链接、凭据、任务结果、错误详情或请求摘要。
 
 读取概览不会授权 Cloudflare、刷新远端列表、检查更新或安装程序。远端数据由现有授权与刷新流程维护；本机运行与远端连接是不同指标，进程存活不代表远端连接健康。概览页面仍使用已有模块快照和实时同步，不额外增加轮询。
+
+## 配置与状态
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/status` | 返回 `version`、`instanceId`、`startedAt`、`port`、`configuredPort`、`restartRequired`、`dataDir` |
+| `GET /api/config` | 返回完整公开配置；不返回外部二进制路径 |
+| `PATCH /api/config` | 提交当前完整公开配置及其 `revision`，成功返回 `{ "config": {...}, "restartRequired": false }` |
+
+配置包含 `schemaVersion`、`revision`、`server`（`bind`、`port`、`publicBaseUrl`）、`cloudflared`（`binaryMode`、`checkIntervalHours`）、`runtime`（`mode`、`systemdScope`、`autoStartDefault`）、`tunnelDefaults`（`originUrl`、`protocol`）、`update`（`channel`、`checkIntervalHours`）。修改监听配置可能需要重启，不会立即换端口。配置过期返回 `409 revision_conflict`。浏览器不能设置 `cloudflared.externalPath`。
+
+## Cloudflare 授权
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/cloudflare/status` | 返回 `state`、`certificatePresent`、可选 `accountId`、`checkedAt`、`stale`、可选 `error` |
+| `POST /api/cloudflare/login` | 无请求体；返回 `202 Task`，任务可携带官方授权 `url` |
+| `GET /api/cloudflare/login/{taskId}` | 返回对应授权任务 |
+| `POST /api/cloudflare/cert/import` | 单文件 multipart，字段 `file`，最多 64 KiB；返回 `202 Task` |
+| `POST /api/cloudflare/logout` | `{ "confirm": true }`；返回清除本机授权的 `202 Task` |
+
+授权状态为 `missing`、`invalid`、`unverified`、`authorized`、`unknown`。读取状态不触发远端核验。导入会校验文件并核验账户，成功才替换本机证书；失败保留旧授权。网络超时与授权无效不是同一回事，不能仅凭任务错误判定证书已失效。Cloudflare logout 只清除本机账户证书，保留隧道凭据与远端隧道，不撤销云端授权。
+
+## 隧道
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/tunnels` | `{ "items": [...], "checkedAt": "...", "stale": false, "error": "" }`；远端缓存与本机记录合并 |
+| `POST /api/tunnels/refresh` | 无请求体；只读远端查询，返回 `202 Task` |
+| `GET /api/tunnels/{id}` | 单条隧道 View，`id` 为 UUID |
+| `POST /api/tunnels` | 创建参数见下，返回 `202 Task` |
+| `PATCH /api/tunnels/{id}` | `revision`、`originUrl`、`protocol`、`displayName`；返回 `202 Task` |
+| `POST /api/tunnels/{id}/start` | `{ "revision": 1 }`；返回 `202 Task` |
+| `POST /api/tunnels/{id}/stop` | 同上 |
+| `POST /api/tunnels/{id}/restart` | 同上 |
+| `PUT /api/tunnels/{id}/autostart` | `revision`、`enabled`；返回 `202 Task`，不等于立即启停 |
+| `POST /api/tunnels/{id}/dns` | `revision`、`domain`、`overwrite`、`confirmOverwrite`；返回 `202 Task` |
+| `POST /api/tunnels/{id}/credentials/import` | 单文件 multipart 字段 `file`，最多 64 KiB；查询参数见下；返回 `202 Task` |
+| `DELETE /api/tunnels/{id}` | `revision`、`confirmName`，名称须完全匹配；返回 `202 Task` |
+
+创建参数示例，默认不启动、不自启：
+
+```json
+{
+  "name": "example-tunnel",
+  "originUrl": "http://localhost:8080",
+  "protocol": "auto",
+  "autoStart": false,
+  "startAfterCreate": false,
+  "domain": "",
+  "overwriteDNS": false,
+  "confirmOverwriteDNS": false
+}
+```
+
+`protocol` 支持 `auto`、`quic`、`http2`；源站必须为不带用户凭据的 HTTP(S) URL。覆盖 DNS 必须单独确认。修改、启停、删除、DNS 与导入凭据均校验当前 `revision`，冲突时重新读取，不盲目重放。
+
+凭据导入的查询参数：`revision` 必填；接管未托管隧道时还需 `confirmAdopt=true`、`originUrl`、`protocol`。凭据 UUID 须匹配目标隧道，并核验远端账户。替换凭据前须停止本机隧道。
+
+View 包含 `id`、`name`、可选 `displayName`、`originUrl`、`protocol`、`revision`、`ownership`、`localConfigState`、`runtimeMode`、`localRuntimeState`、`autoStart`、`remoteState`、`connections`、`credentialsPresent`、`restartRequired`、`createdAt`、`updatedAt`，以及可选 `lastError`、`dnsRoutes`、`remoteCreatedAt`。`ownership` 为 `managed`、`external`、`remote_only`；`stale` 属于列表快照，不是单条字段。本机运行与远端连接健康分开表示。
+
+删除默认保留 DNS。`partial` 可能表示远端删除成功但本地清理未完成，检查 `result` 后才使用清理接口；不要重复删除远端。
+
+## 目录迁移
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/migration/directories?path=...` | 浏览后端所在机器的目录，返回 `path`、`parent`、`roots`、`items`、`truncated`；条目为 `name`、`path` |
+| `GET /api/migration/preview?path=...` | 只读预览后端绝对路径，返回 LegacyPreview |
+| `POST /api/migration/import` | `path`、`id`、`fingerprint`、`confirmLegacyStopped: true`；返回 `202 Task` |
+| `POST /api/migration/upload` | 多文件 multipart，重复字段 `files`；返回 `uploadId` 与 `preview` |
+| `POST /api/migration/upload/import` | `uploadId`、`id`、`fingerprint`、`confirmLegacyStopped: true`；返回 `202 Task` |
+| `DELETE /api/migration/upload/{uploadId}` | 丢弃暂存上传，成功返回 `{ "ok": true }` |
+
+后端目录浏览适用于 Linux/Windows 本地目录，不是浏览器所在设备的文件选择，也不支持 UNC 网络路径。浏览器本机文件夹用 upload 上传，文件名必须是平面白名单文件，不带目录路径；允许 `cert.pem`、UUID 命名的 `.json` 与 `.yml`/`.yaml` 配置。最多 128 个文件、总计 2 MiB，证书/凭据单文件最多 64 KiB，配置单文件最多 1 MiB。
+
+LegacyPreview 包含 `directory`、`certificatePresent`、`certificateValid`、可选 `certificateAccount`、`items`。每条包含 `configFile`、可选 `id`、`originUrl`、`protocol`、`credentialsPresent`、`credentialsValid`、`ingressRules`、`adoptable`、可选 `reasons` 与 `fingerprint`，以及旧服务核验信息 `legacyUnit`、`unitFragment`、`unitState`、`unitEnabled`、`unitVerified`。
+
+导入使用预览时返回的 fingerprint（64 位十六进制摘要），文件变化后需重新预览。只接管 `adoptable=true` 的配置；复杂 ingress 只识别并说明原因，不提供高级规则托管。必须先停止旧服务并禁用其自启，成功导入保持停止、关闭自启。
+
+## 任务与日志
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/tasks` | `{ "items": [Task] }`，最多最近 100 条 |
+| `GET /api/tasks/{taskId}` | 单条 Task |
+| `POST /api/tasks/{taskId}/cancel` | 无请求体，成功 `{ "ok": true }`；仍需等待任务终态 |
+| `POST /api/tasks/{taskId}/resume` | `{ "confirm": true }`；仅有可验证创建恢复路径时返回 `202 Task` |
+| `POST /api/tasks/{taskId}/cleanup` | `{ "confirmName": "example-tunnel" }`；仅可重试本地残留清理，返回 `202 Task` |
+| `GET /api/events` | SSE，`snapshot` 事件包含 `tasks`、`update`（cloudflared 检查缓存）、`cloudflare`、`tunnels` |
+| `GET /api/tunnels/{id}/logs?limit=200` | 最近日志，返回 `lines` 等日志信息；limit 为 1-1000，默认 200 |
+| `GET /api/tunnels/{id}/logs/events?limit=200` | SSE 日志，支持 `Last-Event-ID` 游标恢复 |
+
+Task 字段：`taskId`、`kind`、`targetId`、`state`、`phase`、`canCancel`、`startedAt`、`changedAt`、`bytes`、`total`；可选 `error`、`canResume`、`finishedAt`、`deadlineAt`、`result`、`url`、请求/幂等摘要 `requestHash`、`keyHash`。它没有 `errorCode` 或 `steps` 字段，错误为安全摘要，结果字段随操作类型变化。
+
+活动状态为 `queued`、`running`、`waiting_user`、`cancelling`；终态为 `succeeded`、`failed`、`partial`、`cancelled`、`interrupted`。`phase` 是业务阶段标识，不是百分比。取消只看 `canCancel`，不能仅凭 state 判断。前端活动耗时由本地时钟计算，最终耗时以 `finishedAt - startedAt` 为准。
+
+`/api/events` 每秒发送完整 snapshot，没有事件游标；会话失效或服务关闭时连接结束。日志 SSE 的 `snapshot` 表示重置，`append` 表示追加，数据包含 `lines`、`cursor`、`reset` 等信息；读取失败时 snapshot 包含 `error` 并关闭连接。日志原文不翻译。反向代理应关闭 SSE 缓冲。
+
+## cloudflared 下载与更新
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/cloudflared/status` | `installed`、`usable`、`currentVersion`、`platform`、`binaryMode`、`installMethod`、`capabilities`（`json`、`login`、`noAutoUpdate`）、可选 `error` |
+| `GET /api/cloudflared/releases` | `{ "items": [Release] }`；Termux pkg 模式返回 `422 package_managed` |
+| `GET /api/cloudflared/update?version=...` | 检查最新或指定版本，返回 UpdateInfo，不安装 |
+| `POST /api/cloudflared/install` | `version`、可选 `packageVersion`、`source`、`restartRunning`、`confirmStopped`；返回 `202 Task` |
+| `GET /api/update/sources` | `{ "items": [{ "id": "direct", "name": "官方直连" }] }` |
+| `POST /api/update/sources/test` | `target: "cloudflared"`、`source`、`version`；返回 SourceTest |
+
+UpdateInfo 包含 `current`、`latest`、`available`、`installable`、`checkedAt`、`stale`，以及可选 `reason`、`url`、`error`、`method`、`packageVersion`。检查失败可能在错误响应中附带 `info`，不能把缓存旧候选视为可安装。版本格式为 `2026.12.0`，不是 CFPanel 的版本号。
+
+`restartRunning` 省略时默认 true，只恢复更新前实际运行的隧道；设为 false 时必须 `confirmStopped=true`。external 模式只读。Termux 使用 pkg 候选，`version` 为空、source 为空或 `direct`，可提交检查返回的 `packageVersion` 固定候选；不能选择 GitHub 历史版本或代理源。此处更新的是 cloudflared，不是 CFPanel。
+
+## CFPanel 自更新
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/panel-update?version=...` | 检查最新或指定版本，返回 PanelUpdateInfo |
+| `GET /api/panel-update/releases` | `{ "items": [Release] }`，包括更新日志 `body` 与资产信息 |
+| `GET /api/panel-update/sources` | `{ "items": [{ "id": "direct", "name": "GitHub 直连" }] }` |
+| `POST /api/panel-update/sources/test` | `source`、`version`；返回 SourceTest |
+| `POST /api/panel-update/install` | `version`、`source`、`confirmRestart: true`；返回 `202 PanelUpdateState` |
+| `GET /api/panel-update/state` | 返回当前 PanelUpdateState，不在 `/api/tasks` 或 `/api/events` 中 |
+
+PanelUpdateInfo 包含 `current`、可选 `latest`、`target`、`channel`、`available`、`installable`、`stale`、`checkedAt`、可选 `reason`、`error`、`url`。版本如 `v0.4.0`，渠道为 `auto`、`stable`、`prerelease`。Web 自动替换仅支持 Linux amd64/arm64，Windows/Termux 使用停止服务后重新运行安装脚本的方式更新。
+
+PanelUpdateState 使用 `id`、`phase`、`startedAt`、`changedAt`、可选 `version`、`error`、`finishedAt`，不是 Task：没有 `taskId`、`state`、`canCancel` 或下载进度字段。未开始时 id/phase 为空；阶段包括 `downloading`、`verifying`、`restarting`、`rollback`，终态包括 `succeeded`、`failed`、`rolled_back`、`interrupted`。重启期间短暂断连是正常现象；重新连接后查询相同 id 的状态并核对 `/api/status` 的真实版本，不能只凭断连或启动成功判定更新完成。
+
+两套 Web 更新的 SourceTest 均包含 `id`、`ok`、`latencyMs`、`bytes`、可选 `version`、`asset`、`error`。`200` 不代表源可达，必须检查 `ok`。支持的 source ID 为 `direct`、`gh-proxy`、`ghfast`、`ghproxy-net`、`ghproxy-icu`、`ghproxy-imciel`。Web 请求仍使用用户选择的源；安装脚本的自动测速/回退是独立功能，不改变这些 API 的行为。
+
+## 错误响应
+
+```json
+{ "error": { "code": "task_conflict", "message": "a conflicting task is already running" } }
+```
+
+HTTP 错误有 `code`、`message`，前端默认中文呈现；后台任务失败通常仍是 HTTP 200 返回带 error 的 Task。两者不可混淆，未知任务错误需核对状态和诊断，不解析 CLI 文本猜测权限或自动清除授权。
+
+| HTTP | 常见 code |
+| --- | --- |
+| 400 | `invalid_input`、`invalid_json`、`invalid_credentials`、`invalid_upload`、`directory_unavailable`、`migration_preview_failed`、`legacy_service_confirmation`、`restart_confirmation` |
+| 401 / 403 | `unauthorized` / `csrf`、`origin` |
+| 404 | `not_found` |
+| 409 | `already_configured`、`revision_conflict`、`task_conflict`、`resume_unavailable`、`cleanup_unavailable`、`recovery_required`、`updating`、`update_channel_changed`、`update_conflict` |
+| 413 / 415 | `upload_too_large` / `content_type` |
+| 422 | `no_release`、`cloudflare_not_ready`、`tunnel_not_ready`、`unsupported_platform`、`external_binary`、`package_managed` |
+| 429 | `rate_limited`，`Retry-After: 60` |
+| 500 | `internal_error`、`stream_unavailable` |
+| 502 / 504 | `upstream_failed`、`release_metadata` / `upstream_timeout` |
+
+`release_check` 可按原因返回 400/422/502。错误不会承诺回滚全部业务副作用，尤其是创建/删除的 `partial` 或 `interrupted`；请先读取任务结果及当前远端/本机状态。

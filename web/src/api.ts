@@ -1,8 +1,10 @@
+import { errorMessage } from './errors'
+
 let csrf = ''
 export function setCSRF(value: string) { csrf = value }
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number, public code: string) { super(message) }
+  constructor(public detail: string, public status: number, public code: string) { super(errorMessage(detail, code)) }
 }
 
 export async function api<T = any>(path: string, method = 'GET', body?: unknown, key?: string, signal?: AbortSignal): Promise<T> {

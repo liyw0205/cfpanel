@@ -84,6 +84,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .form-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 .narrow { max-width: 400px; }
 .meta { color: var(--muted); font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }
+.task-duration { font-variant-numeric: tabular-nums; }
 .mono, pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .error { color: var(--danger); }
 .notice { color: #805619; }
