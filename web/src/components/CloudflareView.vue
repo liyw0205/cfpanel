@@ -9,7 +9,7 @@ import EditorDialog from './EditorDialog.vue'
 import TaskList from './TaskList.vue'
 
 const props = defineProps<{ status?: AuthorizationStatus; usable: boolean; tasks: Task[]; maintenance: boolean }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ changed: [task?: Task] }>()
 const busy = ref(false), error = ref(''), confirmClear = ref(false), selectedFile = ref<File>(), fileInput = ref<HTMLInputElement>()
 const accountTasks = computed(() => props.tasks.filter(t => t.kind.startsWith('cloudflare.')))
 const active = computed(() => accountTasks.value.find(t => ['queued', 'running', 'waiting_user', 'cancelling'].includes(t.state)))
@@ -29,8 +29,8 @@ async function importCert() {
   try {
     if (file.size > 65536) throw new Error('证书文件不能超过 64 KiB')
     const form = new FormData(); form.append('file', file)
-    await api('cloudflare/cert/import', 'POST', form)
-    selectedFile.value = undefined; if (fileInput.value) fileInput.value.value = ''; notify('证书验证任务已创建'); emit('changed')
+    const task = await api<Task>('cloudflare/cert/import', 'POST', form)
+    selectedFile.value = undefined; if (fileInput.value) fileInput.value.value = ''; notify('证书验证任务已创建'); emit('changed', task)
   } catch (e) { error.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
 async function clear() {

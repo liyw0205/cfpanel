@@ -72,6 +72,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .settings-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .inline-control { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .inline-control select { flex: 1; }
+.inline-control input { flex: 1; min-width: 0; }
+.directory-path, .directory-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; min-width: 0; }
+.directory-path input, .directory-tools .search-input { flex: 1; min-width: 0; }
+.directory-tools select { width: 140px; }
+.directory-list { height: 280px; overflow: auto; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.directory-row { display: flex; width: 100%; justify-content: flex-start; text-align: left; border-radius: 0; box-shadow: none; }
+.directory-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.directory-current { overflow-wrap: anywhere; margin-top: 12px; }
+@media (max-width: 480px) { .directory-tools { flex-wrap: wrap; } .directory-tools .search-input { flex-basis: 100%; order: 1; } .directory-tools select { flex: 1; } }
 .form-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 24px; }
 .narrow { max-width: 400px; }
 .meta { color: var(--muted); font-size: 12px; line-height: 20px; overflow-wrap: anywhere; }

@@ -35,6 +35,7 @@ type Manager struct {
 	systemd       *systemdDriver
 	config        func() config.Config
 	mu            sync.Mutex
+	uploadMu      sync.Mutex
 	locks         map[string]*sync.Mutex
 	maintenance   sync.RWMutex
 	drainInterval time.Duration

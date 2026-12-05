@@ -5,10 +5,11 @@ export class ApiError extends Error {
   constructor(message: string, public status: number, public code: string) { super(message) }
 }
 
-export async function api<T = any>(path: string, method = 'GET', body?: unknown, key?: string): Promise<T> {
+export async function api<T = any>(path: string, method = 'GET', body?: unknown, key?: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/${path}`, {
     method,
     credentials: 'same-origin',
+    signal,
     headers: { ...(body instanceof FormData ? {} : { 'Content-Type': 'application/json' }), ...(csrf ? { 'X-CSRF-Token': csrf } : {}), ...(key ? { 'Idempotency-Key': key } : {}) },
     body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
   })

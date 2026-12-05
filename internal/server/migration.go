@@ -12,6 +12,22 @@ import (
 
 func (s *Server) migrationAPI(w http.ResponseWriter, r *http.Request) {
 	switch {
+	case r.URL.Path == "/api/migration/directories" && r.Method == http.MethodGet:
+		s.directoriesAPI(w, r)
+	case r.URL.Path == "/api/migration/upload" && r.Method == http.MethodPost:
+		s.uploadLegacy(w, r)
+	case r.URL.Path == "/api/migration/upload/import" && r.Method == http.MethodPost:
+		s.importLegacyUpload(w, r)
+	case strings.HasPrefix(r.URL.Path, "/api/migration/upload/") && r.Method == http.MethodDelete:
+		if s.App.Tasks.UsingCLI() {
+			errorResponse(w, tasks.ErrBusy)
+			return
+		}
+		if err := s.App.Tunnels.DiscardLegacyUpload(strings.TrimPrefix(r.URL.Path, "/api/migration/upload/")); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]bool{"ok": true})
 	case r.URL.Path == "/api/migration/preview" && r.Method == http.MethodGet:
 		path := r.URL.Query().Get("path")
 		if path == "" || len(path) > 4096 {

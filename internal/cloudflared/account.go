@@ -480,6 +480,9 @@ func (a *Account) Import(ctx context.Context, run *tasks.Run, data []byte) (map[
 	if err := a.Store.Write(name+"/cert.pem", data); err != nil {
 		return nil, err
 	}
+	if err := run.Phase("verifying_authorization", true); err != nil {
+		return nil, err
+	}
 	items, err := a.readRemote(ctx, a.Store.Path(name+"/cert.pem"))
 	if err != nil {
 		return nil, err

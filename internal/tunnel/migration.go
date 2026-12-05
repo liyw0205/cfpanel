@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -148,6 +149,17 @@ func yamlString(fields map[string]*yaml.Node, key string) (string, error) {
 	return node.Value, nil
 }
 
+func legacyOrigin(raw string) string {
+	if config.ValidOrigin(raw) {
+		return raw
+	}
+	// cloudflared accepts bare HTTP host:port values in older configurations.
+	if raw != "" && !strings.Contains(raw, "://") && config.ValidOrigin("http://"+raw) {
+		return "http://" + raw
+	}
+	return ""
+}
+
 func legacyCredentialPath(dir, raw, id string) (string, error) {
 	if raw == "" {
 		raw = id + ".json"
@@ -238,6 +250,11 @@ func legacyUnitStopped(info legacyUnitInfo) bool {
 }
 
 func (m *Manager) PreviewLegacy(rawDir string) (LegacyPreview, error) {
+	return m.previewLegacy(rawDir, false)
+}
+
+func (m *Manager) previewLegacy(rawDir string, uploaded bool) (LegacyPreview, error) {
+	checkUnit := !uploaded && runtime.GOOS != "windows"
 	dir, err := secureLegacyDir(rawDir)
 	if err != nil {
 		return LegacyPreview{}, err
@@ -274,9 +291,14 @@ func (m *Manager) PreviewLegacy(rawDir string) (LegacyPreview, error) {
 		if m.systemd != nil {
 			unitCommand = m.systemd.run
 		}
-		unitInfo := inspectLegacyUnit(item.LegacyUnit, configPath, unitCommand)
+		unitInfo := legacyUnitInfo{State: "unknown"}
+		if checkUnit {
+			unitInfo = inspectLegacyUnit(item.LegacyUnit, configPath, unitCommand)
+		} else {
+			unitInfo.State = "not_applicable"
+		}
 		item.UnitFragment, item.UnitState, item.UnitEnabled, item.UnitVerified = unitInfo.Fragment, unitInfo.State, unitInfo.Enabled, unitInfo.Verified
-		if !unitInfo.Present && !unitInfo.Verified {
+		if checkUnit && !unitInfo.Present && !unitInfo.Verified {
 			item.Reasons = append(item.Reasons, "无法确认旧 systemd unit 状态，拒绝接管")
 		}
 		configData, readErr := readLegacyRegular(configPath, legacyConfigLimit)
@@ -319,8 +341,11 @@ func (m *Manager) PreviewLegacy(rawDir string) (LegacyPreview, error) {
 		item.OriginURL, fieldErr = yamlString(fields, "url")
 		if fieldErr != nil {
 			item.Reasons = append(item.Reasons, fieldErr.Error())
-		} else if !config.ValidOrigin(item.OriginURL) {
-			item.Reasons = append(item.Reasons, "仅支持无 ingress 的有效 HTTP(S) url")
+		} else {
+			item.OriginURL = legacyOrigin(item.OriginURL)
+			if item.OriginURL == "" {
+				item.Reasons = append(item.Reasons, "仅支持无 ingress 的有效 HTTP(S) url")
+			}
 		}
 		protocol, protocolErr := yamlString(fields, "protocol")
 		if protocolErr != nil {
@@ -342,6 +367,9 @@ func (m *Manager) PreviewLegacy(rawDir string) (LegacyPreview, error) {
 			item.Reasons = append(item.Reasons, credentialErr.Error())
 		} else if cloudflared.ValidUUID(item.ID) {
 			credentialPath, pathErr := legacyCredentialPath(dir, credentialRef, item.ID)
+			if uploaded {
+				credentialPath, pathErr = uploadedCredentialPath(dir, credentialRef, item.ID)
+			}
 			if pathErr != nil {
 				item.Reasons = append(item.Reasons, pathErr.Error())
 			} else {
@@ -373,13 +401,17 @@ func (m *Manager) PreviewLegacy(rawDir string) (LegacyPreview, error) {
 }
 
 func (m *Manager) ImportLegacy(ctx context.Context, run *tasks.Run, rawDir, id, fingerprint string, confirmStopped bool) (map[string]any, error) {
+	return m.importLegacy(ctx, run, rawDir, id, fingerprint, confirmStopped, false)
+}
+
+func (m *Manager) importLegacy(ctx context.Context, run *tasks.Run, rawDir, id, fingerprint string, confirmStopped, uploaded bool) (map[string]any, error) {
 	if !confirmStopped {
 		return nil, errors.New("confirm that the legacy tunnel service has been stopped and disabled")
 	}
 	if err := m.CheckMigrationRecovery(); err != nil {
 		return nil, err
 	}
-	preview, err := m.PreviewLegacy(rawDir)
+	preview, err := m.previewLegacy(rawDir, uploaded)
 	if err != nil {
 		return nil, err
 	}
@@ -399,9 +431,11 @@ func (m *Manager) ImportLegacy(ctx context.Context, run *tasks.Run, rawDir, id, 
 	if m.systemd != nil {
 		unitCommand = m.systemd.run
 	}
-	fresh := inspectLegacyUnit(selected.LegacyUnit, filepath.Join(preview.Directory, selected.ConfigFile), unitCommand)
-	if !legacyUnitStopped(fresh) {
-		return nil, errors.New("legacy systemd unit is unverified, changed or still active; stop and disable it, then preview again")
+	if !uploaded && runtime.GOOS != "windows" {
+		fresh := inspectLegacyUnit(selected.LegacyUnit, filepath.Join(preview.Directory, selected.ConfigFile), unitCommand)
+		if !legacyUnitStopped(fresh) {
+			return nil, errors.New("legacy systemd unit is unverified, changed or still active; stop and disable it, then preview again")
+		}
 	}
 	if !preview.CertificateValid {
 		return nil, errors.New("a valid legacy cert.pem is required for remote verification")

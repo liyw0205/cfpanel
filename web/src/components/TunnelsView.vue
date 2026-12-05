@@ -9,7 +9,7 @@ import EditorDialog from './EditorDialog.vue'
 import TaskList from './TaskList.vue'
 
 const props = defineProps<{ snapshot?: RemoteSnapshot; tasks: Task[]; filters: TunnelFilters; accountBusy: boolean; usable: boolean; authorized: boolean; maintenance: boolean; canRefresh: boolean; defaults?: Config['tunnelDefaults']; defaultAutoStart?: boolean; runtimeMode?: string }>()
-const emit = defineEmits<{ changed: []; filtersChanged: [filters: TunnelFilters] }>()
+const emit = defineEmits<{ changed: [task?: Task]; filtersChanged: [filters: TunnelFilters] }>()
 const query = computed({ get: () => props.filters.query, set: query => emit('filtersChanged', { ...props.filters, query }) })
 const filter = computed({ get: () => props.filters.remote, set: remote => emit('filtersChanged', { ...props.filters, remote }) })
 const localFilter = computed({ get: () => props.filters.local, set: local => emit('filtersChanged', { ...props.filters, local }) })
@@ -64,7 +64,7 @@ async function submit(path: string, method = 'POST', body?: unknown) {
   busy.value = true; error.value = ''
   const fingerprint = JSON.stringify([path, method, body instanceof FormData ? selectedFile.value?.name : body])
   if (fingerprint !== requestFingerprint || !requestKey) { requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); requestFingerprint = fingerprint }
-  try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; notify('任务已创建'); emit('changed'); return task }
+  try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; notify('任务已创建'); emit('changed', task); return task }
   catch (e) { error.value = e instanceof Error ? e.message : String(e); return undefined }
   finally { busy.value = false }
 }

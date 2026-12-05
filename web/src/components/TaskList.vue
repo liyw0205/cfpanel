@@ -42,6 +42,7 @@ const phases: Record<string, string> = { queued: '排队', preparing: '准备', 
 Object.assign(phases, { stopping_running_tunnels: '停止原运行隧道', switching_binary: '替换二进制', restoring_running_tunnels: '恢复原运行隧道', rolling_back: '回滚旧版本', waiting_remote_disconnect: '等待远端连接排空' })
 Object.assign(phases, { checking_remote_name: '核验远端名称', creating_remote_tunnel: '创建远端隧道', saving_local_configuration: '保存本机配置', configuring_dns: '设置 DNS', starting_tunnel: '启动本机进程', stopping_tunnel: '停止本机进程', restarting_tunnel: '重启本机进程', updating_start_policy: '保存自启策略', saving_configuration: '保存配置', checking_tunnel: '核验删除目标', stopping_local_tunnel: '停止本机实例', deleting_remote_tunnel: '删除远端隧道', cleaning_local_tunnel: '清理本机文件', saving_tunnel_credentials: '保存凭据' })
 Object.assign(phases, { verifying_legacy_account: '核验旧账号与远端隧道' })
+Object.assign(phases, { verifying_tunnel_credentials: '核验凭据与远端隧道', verifying_legacy_tunnel: '核验迁移隧道' })
 names['tunnel.cleanup'] = '清理隧道本地残留'
 Object.assign(phases, { checking_local_cleanup: '核验本地清理证据', local_cleanup_completed: '本地清理完成' })
 async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel`, 'POST') } catch (e) { reportError(e) } }
@@ -50,7 +51,7 @@ async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel
   <p v-if="tasks.length === 0" class="empty">暂无任务</p>
   <article v-for="task in tasks" :key="task.taskId" class="task-row">
     <div class="task-heading"><div><strong>{{ names[task.kind] || task.kind }}</strong><span class="badge" :class="task.state"><CircleCheck v-if="task.state === 'succeeded'" :size="14"/><CircleAlert v-else-if="task.error" :size="14"/>{{ states[task.state] || task.state }}</span></div><button v-if="task.canCancel" class="icon-button quiet" title="取消任务" @click="cancel(task)"><X :size="17"/></button></div>
-    <div class="meta">{{ phases[task.phase] || task.phase }} · {{ new Date(task.startedAt).toLocaleString() }}</div>
+    <div class="meta" aria-live="polite">{{ ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state) ? phases[task.phase] || task.phase : states[task.state] || task.state }} · {{ new Date(task.startedAt).toLocaleString() }}<span v-if="task.finishedAt"> · {{ Math.max(0, (Date.parse(task.finishedAt) - Date.parse(task.startedAt)) / 1000).toFixed(1) }} 秒</span></div>
     <div v-if="task.deadlineAt && task.canCancel" class="meta">截止时间 {{ new Date(task.deadlineAt).toLocaleString() }}</div>
     <div v-if="task.total > 0" class="download-progress"><progress :value="task.bytes" :max="task.total"></progress><span>{{ (task.bytes / 1048576).toFixed(1) }} / {{ (task.total / 1048576).toFixed(1) }} MB</span></div>
     <p v-if="task.error" class="error">{{ task.error }}</p>

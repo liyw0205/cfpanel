@@ -42,6 +42,9 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 		return nil, ErrInvalidInput
 	}
 	if item.Ownership != "managed" {
+		if err := run.Phase("verifying_tunnel_credentials", true); err != nil {
+			return nil, err
+		}
 		snapshot, err := m.account.Refresh(ctx)
 		if err != nil {
 			return nil, err
