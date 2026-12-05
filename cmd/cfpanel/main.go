@@ -75,7 +75,7 @@ func run(args []string) error {
 		fmt.Println(version)
 		return nil
 	case "help":
-		fmt.Println("CFPanel " + version + "\n\nUsage: cfpanel [--data-dir PATH] <command>\n  serve                    foreground Web service\n  start|stop|restart        background service control\n  status                   service status\n  config show|example      configuration\n  config set KEY VALUE     persist a configuration field\n  auth setup-code          show or renew local initialization code\n  auth reset               reset administrator Token locally\n  version                  version\n\nDefault: :19119, data: $PWD/.cfpanel")
+		fmt.Println("CFPanel " + version + "\n\nUsage: cfpanel [--data-dir PATH] <command>\n  serve                    foreground Web service\n  start|stop|restart        background service control\n  status                   service status\n  config show|example      configuration\n  config set KEY VALUE     persist a configuration field\n  auth reset               reset administrator Token locally\n  version                  version\n\nDefault: :19119, data: $PWD/.cfpanel")
 		return nil
 	case "start":
 		c, err := service.Start(absolute)
@@ -190,9 +190,6 @@ func serve(dir string) (err error) {
 	go func() { defer close(checksDone); periodicCheck(checks, a) }()
 	defer func() { cancelChecks(); <-checksDone }()
 	fmt.Printf("CFPanel %s listening on %s\n", version, cfg.Server.Address())
-	if a.Auth.NeedsSetup() {
-		fmt.Println("Initialization code: cfpanel --data-dir " + a.Store.Dir + " auth setup-code")
-	}
 	select {
 	case <-signals:
 	case <-a.Shutdown:
@@ -346,26 +343,12 @@ func hasManagedTunnelState(s *store.Store) (bool, error) {
 }
 
 func authCommand(dir string, args []string) error {
-	if len(args) != 1 || (args[0] != "setup-code" && args[0] != "reset") {
-		return errors.New("usage: auth setup-code|reset")
+	if len(args) != 1 || args[0] != "reset" {
+		return errors.New("usage: auth reset")
 	}
 	if client, err := service.Connect(dir); err == nil {
-		if args[0] == "reset" {
-			_, err := client.Request("POST", "/api/control/reset", nil)
-			return err
-		}
-		b, err := client.Request("GET", "/api/control/setup-code", nil)
-		if err != nil {
-			return err
-		}
-		var result struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal(b, &result); err != nil {
-			return err
-		}
-		fmt.Println(result.Code)
-		return nil
+		_, err := client.Request("POST", "/api/control/reset", nil)
+		return err
 	}
 	s, err := store.Open(dir)
 	if err != nil {
@@ -376,19 +359,7 @@ func authCommand(dir string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if args[0] == "reset" {
-		if err := manager.Reset(); err != nil {
-			return err
-		}
-		_, err := manager.SetupCode(true)
-		return err
-	}
-	code, err := manager.SetupCode(false)
-	if err != nil {
-		return err
-	}
-	fmt.Println(code)
-	return nil
+	return manager.Reset()
 }
 func printJSON(value any) error {
 	b, err := json.MarshalIndent(value, "", "  ")

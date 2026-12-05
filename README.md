@@ -2,7 +2,7 @@
 
 CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，提供 Cloudflare 浏览器授权、隧道创建与配置、启动与停止、删除，以及 `cloudflared` 二进制的下载和更新。
 
-默认监听 `0.0.0.0:19119`。运行状态与凭据保存在进程工作目录下的 `.cfpanel/`，可通过 `--data-dir` 指定其他目录。首次启动时，使用服务输出的一次性初始化码设置管理 Token；面板登录与 Cloudflare 授权相互独立。
+默认监听 `0.0.0.0:19119`。运行状态与凭据保存在进程工作目录下的 `.cfpanel/`，可通过 `--data-dir` 指定其他目录。首次打开面板时，直接设置并确认管理 Token；面板登录与 Cloudflare 授权相互独立。
 
 ## 安装
 
@@ -36,10 +36,9 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ```sh
 ./build/cfpanel serve
-./build/cfpanel auth setup-code
 ```
 
-在另一个终端中，从同一工作目录执行第二条命令获取初始化码。访问 `http://127.0.0.1:19119`，设置面板管理 Token，然后单独完成 Cloudflare 浏览器授权。下载和更新都需要明确操作，打开面板不会自动安装或替换二进制。
+访问 `http://127.0.0.1:19119`，设置至少 8 个字符、最多 128 字节的管理 Token，然后单独完成 Cloudflare 浏览器授权。下载和更新都需要明确操作，打开面板不会自动安装或替换二进制。
 
 ## 使用说明
 

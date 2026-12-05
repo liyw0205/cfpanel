@@ -15,7 +15,7 @@ import type { AuthorizationStatus, BinaryStatus, Config, RemoteSnapshot, SourceT
 
 const state = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
 const page = ref('overview'), mobileNav = ref(false), busy = ref(false), connected = ref(false), showToken = ref(false)
-const auth = reactive({ setupCode: '', token: '', tokenConfirm: '' })
+const auth = reactive({ token: '', tokenConfirm: '' })
 const tokenChange = reactive({ oldToken: '', newToken: '', newTokenConfirm: '' })
 const authError = ref(''), updateError = ref('')
 const config = ref<Config>(), status = ref<Status>(), binary = ref<BinaryStatus>()
@@ -68,7 +68,7 @@ async function submitAuth() {
   try {
     if (state.value === 'setup' && (!validToken(auth.token) || auth.token !== auth.tokenConfirm)) throw new Error('Token 至少 8 个字符、最多 128 字节，且两次输入一致')
     const session = await api<{ csrf: string }>(state.value === 'setup' ? 'auth/setup' : 'auth/login', 'POST', state.value === 'setup' ? auth : { token: auth.token })
-    setCSRF(session.csrf); Object.assign(auth, { setupCode: '', token: '', tokenConfirm: '' }); await refresh(); state.value = 'ready'
+    setCSRF(session.csrf); Object.assign(auth, { token: '', tokenConfirm: '' }); await refresh(); state.value = 'ready'
   } catch (e) { authError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
 async function logout() { try { await api('auth/logout', 'POST'); unauthorized() } catch (e) { reportError(e) } }
@@ -135,7 +135,6 @@ onUnmounted(() => { events?.close(); window.removeEventListener('popstate', rest
         <div class="eyebrow"><KeyRound :size="16"/>{{ state === 'setup' ? '首次配置' : '管理认证' }}</div>
         <h1>{{ state === 'setup' ? '设置管理 Token' : '登录 CFPanel' }}</h1>
         <form class="form-stack" @submit.prevent="submitAuth">
-          <label v-if="state === 'setup'">初始化码<input v-model="auth.setupCode" required autocomplete="off" spellcheck="false" aria-label="初始化码"/></label>
           <label>Token<span class="input-action"><input v-model="auth.token" :type="showToken ? 'text' : 'password'" required :autocomplete="state === 'setup' ? 'new-password' : 'current-password'" aria-label="Token"/><button class="icon-button quiet" type="button" :title="showToken ? '隐藏 Token' : '显示 Token'" @click="showToken = !showToken"><EyeOff v-if="showToken" :size="18"/><Eye v-else :size="18"/></button></span></label>
           <label v-if="state === 'setup'">确认 Token<input v-model="auth.tokenConfirm" :type="showToken ? 'text' : 'password'" required autocomplete="new-password" aria-label="确认 Token"/></label>
           <button v-if="state === 'setup'" class="quiet" type="button" @click="generateToken"><RefreshCw :size="16"/>生成随机 Token</button>

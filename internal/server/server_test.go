@@ -23,11 +23,7 @@ func testServer(t *testing.T) (*app.App, *Server, *http.Cookie, string) {
 	}
 	t.Cleanup(func() { a.Close() })
 	s := New(a, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("CFPanel")}})
-	code, err := a.Auth.SetupCode(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(map[string]string{"setupCode": code, "token": "test-token-123", "tokenConfirm": "test-token-123"})
+	b, _ := json.Marshal(map[string]string{"token": "test-token-123", "tokenConfirm": "test-token-123"})
 	w := call(s, "POST", "/api/auth/setup", string(b), nil, "", "http://panel.test")
 	if w.Code != 200 {
 		t.Fatalf("setup: %d %s", w.Code, w.Body)
@@ -60,6 +56,31 @@ func call(s *Server, method, target, body string, cookie *http.Cookie, csrf, ori
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, r)
 	return w
+}
+
+func TestFirstSetupWithoutInitializationCode(t *testing.T) {
+	a, err := app.Open(t.TempDir(), "v0.1.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	s := New(a, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("CFPanel")}})
+	w := call(s, "POST", "/api/auth/setup", `{"token":"1234567","tokenConfirm":"1234567"}`, nil, "", "http://panel.test")
+	if w.Code != 400 || !a.Auth.NeedsSetup() {
+		t.Fatalf("short token changed setup: %d %s", w.Code, w.Body)
+	}
+	w = call(s, "POST", "/api/auth/setup", `{"token":"12345678","tokenConfirm":"12345678"}`, nil, "", "http://panel.test")
+	if w.Code != 200 || a.Auth.NeedsSetup() {
+		t.Fatalf("8-character token must configure without a code: %d %s", w.Code, w.Body)
+	}
+	w = call(s, "POST", "/api/auth/setup", `{"token":"replacement-token","tokenConfirm":"replacement-token"}`, nil, "", "http://panel.test")
+	if w.Code != 409 {
+		t.Fatalf("configured token could be replaced through setup: %d %s", w.Code, w.Body)
+	}
+	w = call(s, "POST", "/api/auth/login", `{"token":"12345678"}`, nil, "", "http://panel.test")
+	if w.Code != 200 {
+		t.Fatalf("original token no longer logs in: %d %s", w.Code, w.Body)
+	}
 }
 
 func TestAuthenticationAndCSRF(t *testing.T) {

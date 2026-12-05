@@ -8,19 +8,14 @@
 ./build/cfpanel serve
 ```
 
-在另一个终端中，从同一目录获取一次性初始化码：
+访问 `http://127.0.0.1:19119`，直接设置并确认管理 Token，至少 8 个字符、最多 128 字节。以后使用该 Token 登录面板。管理 Token 仅用于 CFPanel 登录，不是 Cloudflare API Token。
 
-```sh
-./build/cfpanel auth setup-code
-```
-
-访问 `http://127.0.0.1:19119`，输入初始化码并设置管理 Token。以后使用该 Token 登录面板，不再使用初始化码。管理 Token 仅用于 CFPanel 登录，不是 Cloudflare API Token。
+以上为当前源码的首次配置流程。已发布的 `v0.1.0` 安装包仍使用旧初始化流程，见其 [版本说明](releases/v0.1.0.md#安装)。
 
 在“管理认证”中可以更换 Token；更换后旧 Token 和旧会话失效。忘记 Token 时，可在服务所在机器上执行：
 
 ```sh
 ./build/cfpanel auth reset
-./build/cfpanel auth setup-code
 ```
 
 重置会使面板重新进入首次配置状态，不会清除 Cloudflare 证书和隧道配置。
@@ -74,7 +69,7 @@
 
 ```sh
 ./build/cfpanel --data-dir /srv/cfpanel-data serve
-./build/cfpanel --data-dir /srv/cfpanel-data auth setup-code
+./build/cfpanel --data-dir /srv/cfpanel-data status
 ```
 
 后台控制命令同样使用同一工作目录或数据目录：

@@ -64,11 +64,6 @@ func Open(dir, version string) (a *App, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if am.NeedsSetup() {
-		if _, err := am.SetupCode(false); err != nil {
-			return nil, err
-		}
-	}
 	key, err := s.Read("control.key", 1024)
 	if errors.Is(err, os.ErrNotExist) {
 		key = []byte(store.Secret())

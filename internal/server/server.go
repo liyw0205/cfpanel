@@ -71,7 +71,7 @@ func errorResponse(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "60")
 	case errors.Is(err, auth.ErrConfigured):
 		status, code, message = 409, "already_configured", err.Error()
-	case errors.Is(err, auth.ErrInvalidToken), errors.Is(err, auth.ErrSetupCode):
+	case errors.Is(err, auth.ErrInvalidToken):
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, config.ErrRevision):
 		status, code, message = 409, "revision_conflict", err.Error()
@@ -195,12 +195,11 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	var b struct {
 		Token        string `json:"token"`
 		TokenConfirm string `json:"tokenConfirm"`
-		SetupCode    string `json:"setupCode"`
 	}
 	if !decode(w, r, &b) {
 		return
 	}
-	key, session, err := s.App.Auth.SetupWithCode(b.Token, b.TokenConfirm, b.SetupCode, peer(r))
+	key, session, err := s.App.Auth.Setup(b.Token, b.TokenConfirm, peer(r))
 	s.authResponse(w, r, key, session, err)
 }
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
@@ -408,19 +407,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		respond(w, 200, map[string]bool{"ok": true})
-	case r.URL.Path == "/api/control/setup-code" && r.Method == "GET" && s.local(r):
-		code, err := a.Auth.SetupCode(r.URL.Query().Get("renew") == "true")
-		if err != nil {
-			errorResponse(w, err)
-			return
-		}
-		respond(w, 200, map[string]string{"code": code})
 	case r.URL.Path == "/api/control/reset" && r.Method == "POST" && s.local(r):
 		if err := a.Auth.Reset(); err != nil {
-			errorResponse(w, err)
-			return
-		}
-		if _, err := a.Auth.SetupCode(true); err != nil {
 			errorResponse(w, err)
 			return
 		}
