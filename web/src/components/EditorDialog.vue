@@ -34,7 +34,7 @@ onBeforeUnmount(() => {
       <h2 :id="id">{{ title }}</h2>
       <button class="icon-button quiet" type="button" title="关闭" :disabled="busy" @click="close"><X :size="19"/></button>
     </header>
-    <div ref="outlet"></div>
+    <div ref="outlet" class="dialog-feedback"></div>
     <div class="editor-body"><slot/></div>
   </dialog>
 </template>

@@ -31,21 +31,21 @@ async function adopt(item: LegacyTunnel) {
 </script>
 
 <template>
-  <section class="section">
+  <section class="section"><div class="tool-frame">
     <h2>旧配置目录</h2>
     <form class="form-grid" @submit.prevent="inspect">
       <label>绝对路径<input v-model="directory" required autocomplete="off" spellcheck="false" placeholder="/home/user/.cloudflared"/></label>
       <div class="form-actions"><button class="primary" :disabled="busy"><RefreshCw :size="17"/>扫描目录</button></div>
     </form>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
-  </section>
+  </div></section>
   <template v-if="preview">
     <section class="section">
       <div class="section-title"><h2>Cloudflare 证书</h2><span class="badge" :class="preview.certificateValid ? 'succeeded' : 'interrupted'">{{ preview.certificateValid ? '有效' : preview.certificatePresent ? '无效' : '未找到' }}</span></div>
       <dl v-if="preview.certificateValid" class="details"><div><dt>账号 ID</dt><dd class="mono">{{ preview.certificateAccount }}</dd></div></dl>
       <p class="meta mono">{{ preview.directory }}</p>
     </section>
-    <section class="section">
+    <section class="section"><div class="tool-frame">
       <h2>隧道配置</h2>
       <p v-if="preview.items.length === 0" class="empty">未找到 YAML 配置</p>
       <article v-for="item in preview.items" :key="item.configFile" class="task-row">
@@ -57,7 +57,7 @@ async function adopt(item: LegacyTunnel) {
       <label class="check-label"><input v-model="confirmStopped" type="checkbox"/>我已手动停止并禁用旧的 cf-tunnel 服务；导入后隧道保持停止且不开启自启</label>
       <p class="notice">旧服务运行状态不会由面板修改；旧配置、证书和二进制保持不变。导入前请确认旧服务已停止，避免重复连接。</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
-    </section>
-    <section class="section"><h2>迁移任务</h2><TaskList :tasks="props.tasks.filter(task => task.kind === 'tunnel.migrate')"/></section>
+    </div></section>
+    <section class="section"><div class="tool-frame"><h2>迁移任务</h2><TaskList :tasks="props.tasks.filter(task => task.kind === 'tunnel.migrate')"/></div></section>
   </template>
 </template>

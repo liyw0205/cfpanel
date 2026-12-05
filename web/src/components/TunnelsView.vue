@@ -123,7 +123,7 @@ function openDetails(item: TunnelView) { error.value = ''; selectedId.value = it
 </script>
 
 <template>
-  <section class="section">
+  <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>隧道列表</h2><div class="row"><button :disabled="busy || !canRefresh || accountBusy" @click="submit('tunnels/refresh')"><RefreshCw :size="18"/>刷新远端</button><button class="primary" :disabled="busy || maintenance || accountBusy || !authorized || !usable" @click="openCreate"><Plus :size="18"/>创建隧道</button></div></div>
     <div class="table-tools"><label class="search-input"><Search :size="18"/><input v-model="query" aria-label="搜索隧道" placeholder="搜索名称或 UUID"/></label><select v-model="filter" aria-label="远端状态筛选"><option value="all">全部远端状态</option><option value="connected">已连接</option><option value="disconnected">未连接</option></select><select v-model="localFilter" aria-label="本机状态筛选"><option value="all">全部本机状态</option><option value="running">运行中</option><option value="starting">启动中</option><option value="stopped">已停止</option><option value="stopping">停止中</option><option value="failed">异常</option><option value="backoff">等待重试</option><option value="unknown">未知</option><option value="unmanaged">未接管 / 外部管理</option></select></div>
     <p v-if="snapshot?.stale" class="notice">{{ snapshot.checkedAt.startsWith('0001') ? '尚未读取远端状态' : '远端状态已过期' }}</p><p v-if="snapshot?.error" class="error">{{ snapshot.error }}</p><p v-if="error && !selected && !createOpen" class="error" role="alert">{{ error }}</p>
@@ -135,8 +135,8 @@ function openDetails(item: TunnelView) { error.value = ''; selectedId.value = it
       <td class="desktop-cell"><label class="check-label"><input type="checkbox" :checked="autoChecked(item)" :disabled="blocked(item) || item.ownership !== 'managed'" :aria-label="`${item.name} 自动启动`" @change="autoStart(item, $event)"/></label></td>
       <td><div class="tunnel-actions"><button class="icon-button quiet" :disabled="blocked(item) || !canStart(item)" title="启动隧道" aria-label="启动隧道" @click="action(item, 'start')"><Play :size="18"/></button><button class="icon-button quiet" :disabled="blocked(item) || item.ownership !== 'managed' || !['running', 'starting', 'backoff'].includes(item.localRuntimeState)" title="停止隧道" aria-label="停止隧道" @click="action(item, 'stop')"><Square :size="18"/></button><button class="icon-button quiet" title="查看隧道" aria-label="查看隧道" @click="openDetails(item)"><Search :size="18"/></button></div></td>
     </tr></tbody></table></div>
-  </section>
-  <section class="section"><h2>隧道任务</h2><TaskList :tasks="tunnelTasks"/></section>
+  </div></section>
+  <section class="section"><div class="tool-frame"><h2>隧道任务</h2><TaskList :tasks="tunnelTasks"/></div></section>
   <EditorDialog v-if="createOpen" title="创建隧道" :busy="busy" @close="createOpen = false">
     <form class="form-stack" @submit.prevent="create"><label>远端名称<input v-model="form.name" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,62}" maxlength="63"/></label><label>源站地址<input v-model="form.originUrl" type="url" required/></label><label>连接协议<select v-model="form.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label>DNS 域名<input v-model="form.domain" spellcheck="false" placeholder="可选"/></label><label class="check-label"><input v-model="form.startAfterCreate" type="checkbox"/>创建后启动</label><label class="check-label"><input v-model="form.autoStart" type="checkbox"/>{{ autoStartLabel() }}</label><p v-if="error" class="error" role="alert">{{ error }}</p><div class="form-actions"><button class="primary" :disabled="busy || maintenance || accountBusy"><Plus :size="18"/>创建</button></div></form>
   </EditorDialog>

@@ -87,7 +87,7 @@ onUnmounted(() => { sourceRequest++; checkRequest++; if (timer) clearInterval(ti
     <dl class="details"><div><dt>版本</dt><dd>{{ observedVersion || '未知' }}</dd></div><div><dt>平台</dt><dd>{{ platform || info?.target || '未知' }}</dd></div><div><dt>渠道</dt><dd>{{ channelLabels[channel] || channel }}</dd></div><div v-if="state.version"><dt>更新目标</dt><dd>{{ state.version }}</dd></div></dl>
     <p v-if="state.error" class="error" role="alert">{{ state.error }}</p>
   </section>
-  <section class="section">
+  <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>CFPanel 发布</h2><div class="row"><button class="quiet" :disabled="busy || active" @click="loadReleases"><RefreshCw :size="17"/>版本列表</button><button class="quiet" :disabled="busy || active" @click="check"><RefreshCw :size="17"/>检查更新</button></div></div>
     <div class="form-grid"><label>版本<div class="inline-control"><select v-model="selectedVersion" :disabled="active"><option value="">{{ latestLabel }}</option><option v-for="release in releases" :key="release.tag_name" :value="release.tag_name">{{ release.tag_name }}</option></select><button class="icon-button quiet" title="获取版本列表" :disabled="busy || active" @click="loadReleases"><RefreshCw :size="18"/></button></div></label><label>下载源<div class="inline-control"><select v-model="selectedSource" :disabled="active"><option v-for="source in sources" :key="source.id" :value="source.id">{{ source.name }}</option></select><button class="icon-button quiet" title="检测下载源" :disabled="busy || active" @click="testSource"><RefreshCw :size="18"/></button></div></label></div>
     <section v-if="selectedRelease" class="release-notes" aria-live="polite"><div class="section-title"><h3>{{ selectedRelease.tag_name }} 更新说明</h3><a v-if="selectedRelease.html_url" :href="selectedRelease.html_url" target="_blank" rel="noreferrer">GitHub Release</a></div><p v-if="selectedRelease.published_at" class="meta">{{ new Date(selectedRelease.published_at).toLocaleString() }}</p><pre v-if="selectedRelease.body">{{ selectedRelease.body }}</pre><p v-else class="empty">此版本没有发布说明。</p></section>
@@ -98,7 +98,7 @@ onUnmounted(() => { sourceRequest++; checkRequest++; if (timer) clearInterval(ti
     <p v-if="info && !info.available && !info.reason && !info.error" class="notice">当前版本已是最新</p>
     <p v-if="state.phase === 'rolled_back'" class="notice">旧版本已恢复，更新前运行的 process 隧道已按快照恢复。</p>
     <div class="form-actions"><button class="primary" :disabled="busy || active || !info?.installable" @click="acknowledged = false; dialogOpen = true"><CloudDownload :size="18"/>更新 CFPanel</button></div>
-  </section>
+  </div></section>
   <EditorDialog v-if="dialogOpen" title="更新 CFPanel" :busy="busy" @close="dialogOpen = false">
     <form class="form-stack" @submit.prevent="install">
       <dl class="details"><div><dt>目标版本</dt><dd>{{ info?.latest || selectedVersion }}</dd></div><div><dt>下载源</dt><dd>{{ sources.find(source => source.id === selectedSource)?.name }}</dd></div></dl>
