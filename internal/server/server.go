@@ -264,8 +264,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		}
 		respond(w, 200, map[string]bool{"ok": true})
 	case r.URL.Path == "/api/status" && r.Method == "GET":
-		c := a.Config()
-		respond(w, 200, map[string]any{"version": a.Version, "instanceId": a.InstanceID, "startedAt": a.StartedAt, "port": a.ListeningServer.Port, "configuredPort": c.Server.Port, "restartRequired": c.Server != a.ListeningServer, "dataDir": a.Store.Dir})
+		respond(w, 200, s.instanceStatus())
+	case r.URL.Path == "/api/overview" && r.Method == "GET":
+		s.overview(w, r)
 	case r.URL.Path == "/api/config" && r.Method == "GET":
 		if s.local(r) {
 			respond(w, 200, a.Config())

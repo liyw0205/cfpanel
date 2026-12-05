@@ -10,6 +10,8 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认端口为 `19
 - [隧道管理](usage.md#隧道管理)：创建、配置、启动、停止、日志和删除。
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
+- [概览 API](api.md)：经过登录验证的只读实例、隧道与任务摘要。
+- [v0.3.0 更新日志](releases/v0.3.0.md)：导入与目录选择、创建恢复、更新同步与概览 API。
 - [v0.2.0 更新日志](releases/v0.2.0.md)：Windows、Termux、一键安装及界面改进。
 - [v0.1.0 更新日志](releases/v0.1.0.md)：初版功能、安装与适用范围。
 

@@ -39,7 +39,7 @@ cd cfpanel
 
 ## 支持的系统
 
-以下为 `v0.2.0` 的 `cloudflared` 管理与隧道 process 模式支持，不代表所有平台均支持面板自更新：
+以下为 `v0.3.0` 的 `cloudflared` 管理与隧道 process 模式支持，不代表所有平台均支持面板自更新：
 
 | 系统 | CFPanel 安装包架构 | cloudflared 安装与更新 |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 使用 `scripts/build-packages.sh` 生成 Linux 安装包，产物放在被 Git 忽略的 `build/release/` 目录中。安装包仅包含 CFPanel 程序、版本信息、公开说明和许可证声明，不包含本地开发方案、运行数据或凭据。
 
-推送版本 tag 后，工作流将构建 Linux（amd64、arm64、armv7、386）、Android/Termux（arm64）、Windows（amd64、arm64）和 macOS（amd64、arm64）安装包，并发布 SHA-256 校验文件及 GitHub 自动生成的更新日志。面板自更新目前仅支持 Linux amd64/arm64，其他平台使用手动下载的安装包。GitHub Actions 只负责构建和发布，测试在本地执行。
+推送版本 tag 后，工作流将构建 Linux（amd64、arm64、armv7、386）、Android/Termux（arm64）、Windows（amd64、arm64）和 macOS（amd64、arm64）安装包，并发布 SHA-256 校验文件及中文更新日志；没有对应版本说明时才使用 GitHub 自动生成日志。面板自更新目前仅支持 Linux amd64/arm64，其他平台使用手动下载的安装包。GitHub Actions 只负责构建和发布，测试在本地执行。
 
 ## 运行
 
@@ -79,7 +79,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.2.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.2.0.md)。首个版本 `v0.1.0` 保留原安装包和 [版本说明](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.1.0.md)。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
+当前版本为 `v0.3.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.3.0.md)。本版补齐导入自动刷新、后端目录与文件夹上传、安全恢复创建、更新状态同步及只读概览 API。历史版本保留原安装包和说明。本地 Go 测试与浏览器测试覆盖认证、隧道操作、迁移恢复、下载校验和更新回滚。面板更新会核验新程序内嵌的 HTML 和静态资源，再确认替换成功。
 
 这是早期版本，真实 Cloudflare 账户的完整流程和 systemd 实机行为尚未验收。默认使用 process 模式，先用测试隧道确认部署环境中的运行效果。
 

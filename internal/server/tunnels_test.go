@@ -108,12 +108,24 @@ func TestTunnelAPILifecycle(t *testing.T) {
 		}
 		return item
 	}
+	checkOverview := func(managed, running int) {
+		t.Helper()
+		w := call(s, "GET", "/api/overview", "", cookie, "", "")
+		var got overviewFixture
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+			t.Fatalf("overview: %d %s", w.Code, w.Body)
+		}
+		if got.Tunnels.Managed != managed || got.Tunnels.LocalRunning != running || got.Tunnels.RemoteConnections == nil || *got.Tunnels.RemoteConnections != 0 {
+			t.Fatalf("overview mixed local process with remote connections: %+v", got.Tunnels)
+		}
+	}
 	path := "/api/tunnels/" + tunnelID
 	mutate("POST", "/api/tunnels", `{"name":"fixture","originUrl":"http://localhost:8080","protocol":"auto"}`)
 	item := get()
 	if item.Ownership != "managed" || item.RuntimeState != "stopped" || item.AutoStart || !item.CredentialsPresent || item.Revision != 1 {
 		t.Fatalf("created tunnel: %+v", item)
 	}
+	checkOverview(1, 0)
 	mutate("PATCH", path, `{"revision":1,"originUrl":"http://localhost:9090","protocol":"http2","displayName":"local fixture"}`)
 	item = get()
 	if item.OriginURL != "http://localhost:9090" || item.Protocol != "http2" || item.DisplayName != "local fixture" || item.Revision != 2 || item.RestartRequired {
@@ -123,11 +135,13 @@ func TestTunnelAPILifecycle(t *testing.T) {
 	if item = get(); item.RuntimeState != "running" || item.AutoStart {
 		t.Fatalf("started tunnel: %+v", item)
 	}
+	checkOverview(1, 1)
 	mutate("PUT", path+"/autostart", `{"revision":2,"enabled":true}`)
 	mutate("POST", path+"/stop", `{"revision":3}`)
 	if item = get(); item.RuntimeState != "stopped" || !item.AutoStart || item.Revision != 3 {
 		t.Fatalf("stop must preserve startup policy: %+v", item)
 	}
+	checkOverview(1, 0)
 	mutate("POST", path+"/restart", `{"revision":3}`)
 	if item = get(); item.RuntimeState != "running" || !item.AutoStart {
 		t.Fatalf("restarted tunnel: %+v", item)
@@ -148,6 +162,7 @@ func TestTunnelAPILifecycle(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil || len(list.Items) != 0 {
 		t.Fatalf("deleted tunnel remains in list: %d %s", w.Code, w.Body)
 	}
+	checkOverview(0, 0)
 	if _, err := os.Stat(a.Store.Path("tunnels/" + tunnelID)); !os.IsNotExist(err) {
 		t.Fatalf("local tunnel directory remains: %v", err)
 	}
