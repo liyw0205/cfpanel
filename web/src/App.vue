@@ -26,13 +26,14 @@ const tunnelFilters = reactive<TunnelFilters>({ query: '', remote: 'all', local:
 const tunnelsView = ref<InstanceType<typeof TunnelsView>>()
 const selectedVersion = ref(''), selectedSource = ref('direct'), sourceResult = ref<SourceTest>(), sourceError = ref('')
 const installOpen = ref(false), restartRunning = ref(true), confirmStopped = ref(false)
+const binarySyncPending = ref(false), binarySyncError = ref(''), checkFailed = ref(false)
 const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 'tunnels', name: '隧道管理', icon: Network }, { id: 'migration', name: '旧脚本迁移', icon: FolderInput }, { id: 'cloudflare', name: 'Cloudflare 授权', icon: Cloud }, { id: 'cloudflared', name: 'cloudflared', icon: CloudDownload }, { id: 'panel-update', name: '面板更新', icon: RefreshCw }, { id: 'settings', name: '设置', icon: Settings }, { id: 'account', name: '管理认证', icon: ShieldCheck }]
 const title = computed(() => nav.find(item => item.id === page.value)?.name || '概览')
 const running = computed(() => tasks.value.filter(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
 const binaryBusy = computed(() => running.value.some(task => task.targetId === 'cloudflared'))
 const packageManaged = computed(() => binary.value?.installMethod === 'pkg')
 const binaryModeLabel = computed(() => binary.value?.binaryMode === 'external' ? '外部只读' : packageManaged.value ? 'Termux pkg' : '面板托管')
-const canInstall = computed(() => Boolean(update.value?.installable && !update.value.stale && !update.value.error && binary.value?.binaryMode === 'managed' && update.value.current === binary.value.currentVersion))
+const canInstall = computed(() => Boolean(!checkFailed.value && !binarySyncPending.value && !binarySyncError.value && !updateError.value && update.value?.available && update.value.installable && !update.value.stale && !update.value.error && binary.value?.binaryMode === 'managed' && update.value.current === binary.value.currentVersion))
 const binaryMaintenance = computed(() => running.value.some(task => task.kind === 'cloudflared.install' && !task.canCancel))
 const runningTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => ['running', 'starting', 'backoff', 'stopping'].includes(item.localRuntimeState)).length || 0)
 const locallyRunning = computed(() => tunnelSnapshot.value?.items.filter(item => item.ownership === 'managed' && item.localRuntimeState === 'running').length || 0)
@@ -44,14 +45,20 @@ const createBlocked = computed(() => busy.value || binaryBusy.value || accountBu
 const authorizationLabels: Record<string, string> = { missing: '未授权', invalid: '证书无效', unverified: '待验证', authorized: '已授权', unknown: '状态未知' }
 let events: EventSource | undefined
 let retryKey = '', retryParams = ''
-let lastTaskState = ''
 let sourceRequest = 0
 let versionRequest = 0
+let binaryEpoch = 0, binaryRequestEpoch = 0
+let binaryRequest: Promise<BinaryStatus> | undefined, binaryAbort: AbortController | undefined, binarySyncRequest: Promise<void> | undefined
 let liveEpoch = 0, sessionEpoch = 0, lastSnapshotAt = 0, syncTimer: ReturnType<typeof setInterval> | undefined
 let liveRequest: Promise<void> | undefined
 let liveAbort: AbortController | undefined
 const importNames: Record<string, string> = { 'cloudflare.import': '授权证书导入', 'tunnel.credentials': '隧道凭据导入', 'tunnel.migrate': '目录导入' }
 watch(tasks, (next, previous) => {
+  if (binary.value && next.some(task => task.kind === 'cloudflared.install' && previous.find(item => item.taskId === task.taskId)?.state !== task.state)) {
+    binaryEpoch++; checkFailed.value = true; invalidateBinaryCandidate()
+    binarySyncPending.value = !binaryBusy.value; binarySyncError.value = ''
+    syncBinary()
+  }
   for (const task of next) {
     if (!importNames[task.kind] || !previous.some(item => item.taskId === task.taskId && ['queued', 'running', 'waiting_user', 'cancelling'].includes(item.state))) continue
     if (task.state === 'succeeded') notify(`${importNames[task.kind]}成功`)
@@ -60,14 +67,15 @@ watch(tasks, (next, previous) => {
 })
 watch([selectedVersion, selectedSource], () => { sourceRequest++; sourceResult.value = undefined; sourceError.value = '' }, { flush: 'sync' })
 watch(selectedVersion, () => { versionRequest++; update.value = undefined; updateError.value = ''; installOpen.value = false }, { flush: 'sync' })
-watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () => binary.value?.usable, () => binary.value?.installMethod], () => {
+function invalidateBinaryCandidate() {
   versionRequest++; update.value = undefined; updateError.value = ''; installOpen.value = false
   sourceRequest++; sourceResult.value = undefined; sourceError.value = ''
-}, { flush: 'sync' })
+}
+watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () => binary.value?.usable, () => binary.value?.installMethod], invalidateBinaryCandidate, { flush: 'sync' })
 
 function restorePage() { const p = location.pathname.slice(1); if (nav.some(item => item.id === p)) page.value = p }
 watch(page, value => { mobileNav.value = false; if (state.value === 'ready' && location.pathname !== `/${value}`) history.pushState(null, '', `/${value}`) })
-function stopSync() { liveEpoch++; sessionEpoch++; events?.close(); events = undefined; connected.value = false; polling.value = false; clearInterval(syncTimer); syncTimer = undefined; liveAbort?.abort(); liveAbort = undefined; liveRequest = undefined }
+function stopSync() { liveEpoch++; sessionEpoch++; invalidateBinaryCandidate(); events?.close(); events = undefined; connected.value = false; polling.value = false; clearInterval(syncTimer); syncTimer = undefined; liveAbort?.abort(); liveAbort = undefined; liveRequest = undefined; binaryAbort?.abort(); binaryAbort = undefined; binaryRequest = undefined; binarySyncRequest = undefined }
 function unauthorized() { stopSync(); state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; Object.assign(tunnelFilters, { query: '', remote: 'all', local: 'all' }) }
 async function createTunnel() {
   if (createBlocked.value) return
@@ -76,14 +84,45 @@ async function createTunnel() {
   tunnelsView.value?.openCreate()
 }
 async function refresh() {
-  const epoch = sessionEpoch
+  const epoch = sessionEpoch, generation = binaryEpoch
   await Promise.all([
     refreshLive(),
-    Promise.all([api<Status>('status'), api<Config>('config'), api<BinaryStatus>('cloudflared/status'), api<{ items: { id: string; name: string }[] }>('update/sources')]).then(([s, c, b, src]) => {
+    Promise.all([api<Status>('status'), api<Config>('config'), readBinary(), api<{ items: { id: string; name: string }[] }>('update/sources')]).then(([s, c, b, src]) => {
       if (epoch !== sessionEpoch) return
-      status.value = s; config.value = c; binary.value = b; sources.value = src.items
+      status.value = s; config.value = c; sources.value = src.items
+      if (generation === binaryEpoch) { binary.value = b; binarySyncPending.value = false; binarySyncError.value = '' }
     })
   ])
+}
+function readBinary(): Promise<BinaryStatus> {
+  const epoch = sessionEpoch, generation = binaryEpoch
+  if (binaryRequest) {
+    if (binaryRequestEpoch === generation) return binaryRequest
+    // Finish the older read before requesting a post-install version.
+    return binaryRequest.catch(() => undefined).then(() => {
+      if (epoch !== sessionEpoch) throw new DOMException('Session changed', 'AbortError')
+      return readBinary()
+    })
+  }
+  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000)
+  binaryAbort = controller; binaryRequestEpoch = generation
+  const request = api<BinaryStatus>('cloudflared/status', 'GET', undefined, undefined, controller.signal).finally(() => {
+    clearTimeout(timeout)
+    if (binaryRequest === request) { binaryRequest = undefined; binaryAbort = undefined }
+  })
+  binaryRequest = request
+  return request
+}
+function syncBinary() {
+  if (!binarySyncPending.value || binaryBusy.value || state.value !== 'ready' || binarySyncRequest) return
+  const epoch = sessionEpoch, generation = binaryEpoch
+  const request = readBinary().then(result => {
+    if (epoch !== sessionEpoch || generation !== binaryEpoch) return
+    binary.value = result; binarySyncPending.value = false; binarySyncError.value = ''
+  }).catch(() => {
+    if (epoch === sessionEpoch && generation === binaryEpoch) binarySyncError.value = '本地版本暂不可用，正在重新检测'
+  }).finally(() => { if (binarySyncRequest === request) binarySyncRequest = undefined })
+  binarySyncRequest = request
 }
 function refreshLive(): Promise<void> {
   if (liveRequest) return liveRequest
@@ -95,6 +134,7 @@ function refreshLive(): Promise<void> {
     if (epoch !== liveEpoch) return
     tasks.value = t.items; cloudflare.value = cf; tunnelSnapshot.value = tunnels
     polling.value = !connected.value
+    syncBinary()
   }).finally(() => { clearTimeout(timeout); if (liveRequest === request) { liveRequest = undefined; liveAbort = undefined } })
   liveRequest = request
   return request
@@ -138,19 +178,28 @@ function settingsChanged(next: Config) {
   api<Status>('status').then(value => { status.value = value }).catch(reportError)
 }
 async function checkUpdate() {
-  const request = ++versionRequest
-  busy.value = true; updateError.value = ''
-  try { const result = await api<UpdateInfo>(`cloudflared/update${selectedVersion.value ? `?version=${encodeURIComponent(selectedVersion.value)}` : ''}`); if (request === versionRequest) update.value = result } catch (e) { if (request === versionRequest) updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+  if (busy.value || binaryBusy.value || binarySyncPending.value) return
+  const request = ++versionRequest, epoch = sessionEpoch
+  busy.value = true; updateError.value = ''; update.value = undefined; checkFailed.value = true
+  try {
+    const result = await api<UpdateInfo>(`cloudflared/update${selectedVersion.value ? `?version=${encodeURIComponent(selectedVersion.value)}` : ''}`)
+    if (request !== versionRequest || epoch !== sessionEpoch) return
+    binaryEpoch++
+    const current = await readBinary()
+    if (request !== versionRequest || epoch !== sessionEpoch) return
+    binary.value = current; update.value = result; checkFailed.value = false
+  } catch (e) { if (request === versionRequest && epoch === sessionEpoch) updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
 async function loadReleases() {
   busy.value = true; updateError.value = ''
   try { releases.value = (await api<{ items: { tag_name: string }[] }>('cloudflared/releases')).items } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
 async function install() {
+  if (busy.value || binaryBusy.value || !canInstall.value || (!restartRunning.value && !confirmStopped.value)) return
   busy.value = true; updateError.value = ''
   const body = { version: packageManaged.value ? '' : update.value?.latest || selectedVersion.value, ...(packageManaged.value ? { packageVersion: update.value?.packageVersion } : {}), source: packageManaged.value ? 'direct' : selectedSource.value, restartRunning: restartRunning.value, confirmStopped: confirmStopped.value }, fingerprint = JSON.stringify(body)
   if (!retryKey || retryParams !== fingerprint) { retryKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); retryParams = fingerprint }
-  try { await api('cloudflared/install', 'POST', body, retryKey); retryKey = ''; installOpen.value = false; notify('安装任务已创建'); await refresh() } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+  try { const task = await api<Task>('cloudflared/install', 'POST', body, retryKey); retryKey = ''; installOpen.value = false; notify('安装任务已创建'); taskChanged(task) } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
 async function testSource() {
   const request = ++sourceRequest
@@ -165,14 +214,12 @@ async function testSource() {
   finally { busy.value = false }
 }
 function connectEvents() {
-  stopSync(); lastSnapshotAt = Date.now(); lastTaskState = ''; const source = new EventSource('/api/events'); events = source
+  stopSync(); lastSnapshotAt = Date.now(); const source = new EventSource('/api/events'); events = source
   source.addEventListener('snapshot', e => {
     if (events !== source) return
     const data = JSON.parse((e as MessageEvent).data); liveEpoch++; lastSnapshotAt = Date.now(); tasks.value = data.tasks; cloudflare.value = data.cloudflare; tunnelSnapshot.value = data.tunnels; connected.value = true; polling.value = false
     if (!selectedVersion.value && data.update?.latest) update.value = data.update
-    const signature = tasks.value.map(task => `${task.taskId}:${task.state}`).join(',')
-    if (lastTaskState && signature !== lastTaskState && !binaryBusy.value) api<BinaryStatus>('cloudflared/status').then(b => { binary.value = b }).catch(reportError)
-    lastTaskState = signature
+    syncBinary()
   })
   source.onerror = () => { if (events !== source) return; connected.value = false; refreshLive().catch(() => {}); api('auth/session').catch(e => { if (e instanceof ApiError && e.status === 401) unauthorized() }) }
   syncTimer = setInterval(() => {
@@ -180,6 +227,7 @@ function connectEvents() {
     connected.value = false
     refreshLive().catch(() => {})
   }, 2000)
+  syncBinary()
 }
 watch(state, value => { if (value === 'ready') connectEvents(); else stopSync() })
 onMounted(() => { restorePage(); window.addEventListener('popstate', restorePage); window.addEventListener('cfpanel-unauthorized', unauthorized); document.addEventListener('visibilitychange', syncVisible); initialize() })
@@ -230,9 +278,9 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
         <LegacyMigration v-if="page === 'migration'" :tasks="tasks" :managed-ids="tunnelSnapshot?.items.filter(item => item.ownership === 'managed').map(item => item.id)" @changed="taskChanged"/>
         <PanelUpdateView v-if="page === 'panel-update'" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
         <template v-if="page === 'cloudflared'">
-          <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="binary?.usable ? 'succeeded' : 'interrupted'">{{ binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
+          <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="!binarySyncPending && binary?.usable ? 'succeeded' : 'interrupted'">{{ binarySyncPending ? '状态待同步' : binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p><p v-if="binarySyncPending" class="notice" role="status">{{ binarySyncError || '正在重新检测本地版本' }}</p></section>
           <section class="section"><div class="tool-frame">
-            <div class="section-title"><h2>{{ packageManaged ? 'Termux 软件包' : '官方版本' }}</h2><button class="quiet" :disabled="busy || binaryBusy" @click="checkUpdate"><RefreshCw :size="17"/>检查更新</button></div>
+            <div class="section-title"><h2>{{ packageManaged ? 'Termux 软件包' : '官方版本' }}</h2><button class="quiet" :disabled="busy || binaryBusy || binarySyncPending" @click="checkUpdate"><RefreshCw :size="17"/>检查更新</button></div>
             <dl v-if="packageManaged" class="details"><div><dt>安装方式</dt><dd class="mono">pkg install cloudflared</dd></div><div><dt>更新来源</dt><dd>Termux 软件源</dd></div></dl>
             <div v-else class="form-grid"><label>版本<div class="inline-control"><select v-model="selectedVersion"><option value="">最新稳定版</option><option v-for="release in releases" :key="release.tag_name" :value="release.tag_name">{{ release.tag_name }}</option></select><button class="icon-button quiet" title="获取版本列表" :disabled="busy" @click="loadReleases"><RefreshCw :size="18"/></button></div></label><label>下载源<div class="inline-control"><select v-model="selectedSource"><option v-for="source in sources" :key="source.id" :value="source.id">{{ source.name }}</option></select><button class="icon-button quiet" title="检测下载源" :disabled="busy" @click="testSource"><RefreshCw :size="18"/></button></div></label></div>
             <dl v-if="sourceResult" class="details" aria-live="polite"><div><dt>探测版本</dt><dd>{{ sourceResult.version }}</dd></div><div><dt>资产</dt><dd class="mono">{{ sourceResult.asset }}</dd></div><div><dt>响应样本</dt><dd>{{ sourceResult.bytes }} B</dd></div><div><dt>耗时</dt><dd>{{ sourceResult.latencyMs }} ms</dd></div></dl>

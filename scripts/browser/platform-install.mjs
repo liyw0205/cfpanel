@@ -13,7 +13,7 @@ export default async function platformInstall(page, { baseURL = 'http://127.0.0.
     if (request.method() !== 'GET') {
       check(path === 'cloudflared/install', `Unexpected write: ${path}`);
       writes.push({ platform, body: request.postDataJSON() });
-      return send({ taskId: '0123456789abcdef01234567', kind: 'cloudflared.install', state: 'queued' }, 202);
+      return send({ taskId: '0123456789abcdef01234567', kind: 'cloudflared.install', targetId: 'cloudflared', state: 'queued', phase: 'queued', canCancel: true, startedAt: checkedAt }, 202);
     }
     if (path === 'auth/state') return send({ setupRequired: false });
     if (path === 'auth/session') return send({ csrf: 'fixture' });
