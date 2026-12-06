@@ -17,6 +17,7 @@ import (
 
 	"github.com/liyw0205/cfpanel/internal/app"
 	"github.com/liyw0205/cfpanel/internal/auth"
+	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/panelupdate"
@@ -64,6 +65,16 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 func errorResponse(w http.ResponseWriter, err error) {
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, backup.ErrRecoveryRequired):
+		status, code, message = 409, "recovery_required", err.Error()
+	case errors.Is(err, backup.ErrInvalid):
+		status, code, message = 400, "invalid_backup", "无效的 CFPanel ZIP 备份，文件、配置或校验不匹配"
+	case errors.Is(err, backup.ErrFull):
+		status, code, message = 409, "backup_full", "最多保留 5 份备份，请先删除一份再创建或上传"
+	case errors.Is(err, backup.ErrNotFound):
+		status, code, message = 404, "not_found", "备份不存在"
+	case errors.Is(err, tunnel.ErrRestoreBusy):
+		status, code, message = 409, "restore_busy", "恢复前请停止全部本机隧道并关闭其自动启动"
 	case errors.Is(err, auth.ErrUnauthorized):
 		status, code, message = 401, "unauthorized", err.Error()
 	case errors.Is(err, auth.ErrRateLimited):
@@ -218,6 +229,16 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	a := s.App
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/control/shutdown" && r.URL.Path != "/api/control/panel-update/finish" {
+		if err := backup.CheckPending(a.Store); err != nil {
+			errorResponse(w, err)
+			return
+		}
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && !strings.HasPrefix(r.URL.Path, "/api/backups") && a.Tasks.Busy("backups") {
+		errorResponse(w, tasks.ErrBusy)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && r.URL.Path != "/api/control/shutdown" && r.URL.Path != "/api/control/panel-update/finish" && a.Updater.Busy() {
 		fail(w, http.StatusConflict, "updating", "CFPanel is updating; wait for the service to reconnect")
 		return
@@ -233,6 +254,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == "/api/backups" || strings.HasPrefix(r.URL.Path, "/api/backups/"):
+		s.backupsAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/cloudflare/"):
 		s.cloudflareAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/migration/"):
@@ -573,7 +596,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		snapshot := s.App.Cloudflare.Snapshot()
-		tunnels := map[string]any{"items": s.App.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error}
+		_, dnsError := s.App.Cloudflare.DNSRoutes()
+		tunnels := map[string]any{"items": s.App.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error, "dnsError": dnsError}
 		b, err := json.Marshal(map[string]any{"tasks": s.publicTasks(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "tunnels": tunnels})
 		if err != nil {
 			return

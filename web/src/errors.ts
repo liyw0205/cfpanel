@@ -10,6 +10,9 @@ const messages: Record<string, string> = {
   invalid_credentials: '证书或隧道凭据格式无效，请检查所选文件。',
   upload_too_large: '上传文件超过大小限制。',
   invalid_upload: '上传目录或文件无效，请检查所选文件。',
+  invalid_backup: '无效的 CFPanel ZIP 备份，文件、配置或校验不匹配。',
+  backup_full: '最多保留 5 份备份，请先删除一份再创建或上传。',
+  restore_busy: '恢复前请停止全部本机隧道并关闭其自动启动。',
   content_type: '请求格式不正确。',
   invalid_json: '请求内容不是有效的 JSON。',
   revision_conflict: '配置已变化，请刷新后重新操作。',
@@ -39,6 +42,14 @@ const messages: Record<string, string> = {
 
 // Only translate fixed, safe application errors, never infer authorization from CLI logs.
 const diagnostics: Record<string, string> = {
+  'cannot reach release source': '无法连接下载源，请选择其他来源或重新测速。',
+  'invalid CFPanel backup archive': messages.invalid_backup,
+  'previous backup restore needs local recovery; restart CFPanel before changing configuration': '上次备份恢复尚未完成，请重启 CFPanel 完成本机回滚后再操作。',
+  'backup limit reached; delete a backup before creating or uploading another': messages.backup_full,
+  'stop all managed tunnels and disable their automatic startup before restoring a backup': messages.restore_busy,
+  "certificate cannot read DNS records; authorize the domain's zone in Cloudflare": '证书没有该域名区域的 DNS 读取权限，请在 Cloudflare 重新选择区域授权。',
+  'DNS query timed out or could not reach Cloudflare': '读取已有 DNS 超时或连接失败，已保留上次的域名记录。',
+  'Cloudflare returned an invalid DNS response': 'Cloudflare DNS 响应无效，已保留上次的域名记录。',
   'invalid Cloudflare certificate or tunnel credentials': messages.invalid_credentials,
   'Cloudflare authorization is missing or invalid': 'Cloudflare 授权缺失或未通过核验，请检查证书。',
   'a usable cloudflared binary is required': '需要可运行的 cloudflared，请先检查或安装。',

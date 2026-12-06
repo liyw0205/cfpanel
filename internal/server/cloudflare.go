@@ -119,7 +119,8 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	a := s.App
 	if r.URL.Path == "/api/tunnels" && r.Method == "GET" {
 		snapshot := a.Cloudflare.Snapshot()
-		respond(w, 200, map[string]any{"items": a.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error})
+		_, dnsError := a.Cloudflare.DNSRoutes()
+		respond(w, 200, map[string]any{"items": a.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error, "dnsError": dnsError})
 		return
 	}
 	if r.URL.Path == "/api/tunnels" && r.Method == "POST" {
@@ -142,7 +143,27 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 				return nil, err
 			}
 			snapshot, err := a.Cloudflare.Refresh(ctx)
-			return map[string]any{"count": len(snapshot.Items), "stale": snapshot.Stale}, err
+			if err != nil {
+				return nil, err
+			}
+			if err := run.Phase("reading_dns_routes", true); err != nil {
+				return nil, err
+			}
+			dnsErr := a.Cloudflare.RefreshDNS(ctx)
+			result := map[string]any{"count": len(snapshot.Items), "stale": snapshot.Stale}
+			if dnsErr != nil {
+				result["dnsError"] = dnsErr.Error()
+			}
+			return result, nil
+		})
+		return
+	}
+	if r.URL.Path == "/api/tunnels/dns/refresh" && r.Method == "POST" {
+		s.startTask(w, r, "cloudflare.dns", "cloudflare", nil, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			if err := run.Phase("reading_dns_routes", true); err != nil {
+				return nil, err
+			}
+			return map[string]any{"readOnly": true}, a.Cloudflare.RefreshDNS(ctx)
 		})
 		return
 	}

@@ -41,7 +41,7 @@ export default async function platformInstall(page, { baseURL = 'http://127.0.0.
           check(await view.getByRole('combobox').count() === 0, 'Termux exposes GitHub version/source controls');
         } else {
           await view.getByRole('heading', { name: '官方版本', exact: true }).waitFor();
-          check(await view.getByRole('combobox').count() === 2, 'Windows version/source controls are missing');
+          check(await view.locator('.download-choices button').count() === 2, 'Windows version/source controls are missing');
         }
         await view.getByRole('button', { name: '检查更新', exact: true }).click();
         await view.getByRole('button', { name: installed ? '更新 cloudflared' : platform.startsWith('android') ? '安装 cloudflared' : '下载 cloudflared', exact: true }).click();

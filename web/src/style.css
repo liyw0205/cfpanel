@@ -73,6 +73,21 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .inline-control { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .inline-control select { flex: 1; }
 .inline-control input { flex: 1; min-width: 0; }
+.download-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+.download-choices > div { min-width: 0; }
+.choice-trigger { width: 100%; justify-content: space-between; margin-top: 8px; min-height: 44px; }
+.choice-trigger span { overflow-wrap: anywhere; text-align: left; }
+.choice-list { max-height: 360px; overflow: auto; }
+.choice-row { display: flex; width: 100%; min-height: 44px; justify-content: flex-start; text-align: left; border-bottom: 1px solid var(--line); border-radius: 0; }
+.choice-row time { margin-left: auto; }
+.source-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 36px; gap: 8px; align-items: center; min-height: 56px; border-bottom: 1px solid var(--line); padding: 8px 0; }
+.source-select { min-width: 0; justify-content: flex-start; text-align: left; }
+.source-select span { overflow-wrap: anywhere; }
+.source-latency { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.source-error { grid-column: 1 / -1; margin: 0; overflow-wrap: anywhere; }
+.backup-row { display: flex; gap: 16px; justify-content: space-between; align-items: center; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.backup-info { display: grid; gap: 8px; min-width: 0; }
+.backup-info strong, .backup-filename, .tunnel-domain { overflow-wrap: anywhere; }
 .directory-path, .directory-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; min-width: 0; }
 .directory-path input, .directory-tools .search-input { flex: 1; min-width: 0; }
 .directory-tools select { width: 140px; }
@@ -171,6 +186,8 @@ td .badge { margin-left: 0; }
   .tool-frame { padding: 16px; }
   .table-tools { grid-template-columns: minmax(0, 1fr); }
   .form-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .download-choices { grid-template-columns: minmax(0, 1fr); }
+  .backup-row { flex-wrap: wrap; }
   .details > div { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
   .task-heading { gap: 8px; }
   .badge { margin-left: 8px; }

@@ -324,12 +324,15 @@ func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, 
 }
 
 func resourceConflict(a, b string) bool {
+	if strings.HasPrefix(a, "backup.") || strings.HasPrefix(b, "backup.") {
+		return true
+	}
 	if a == "tunnel.create.recover" && strings.HasPrefix(b, "tunnel.") || b == "tunnel.create.recover" && strings.HasPrefix(a, "tunnel.") {
 		return true
 	}
 	usesTunnelCLI := func(kind string) bool {
 		switch kind {
-		case "tunnel.create", "tunnel.create.recover", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh":
+		case "tunnel.create", "tunnel.create.recover", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh", "cloudflare.dns":
 			return true
 		}
 		return false
@@ -451,7 +454,7 @@ func (m *Manager) UsingCLI() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, t := range m.items {
-		if active(t.State) && (strings.HasPrefix(t.Kind, "cloudflare.") || strings.HasPrefix(t.Kind, "tunnel.")) {
+		if active(t.State) && (strings.HasPrefix(t.Kind, "cloudflare.") || strings.HasPrefix(t.Kind, "tunnel.") || strings.HasPrefix(t.Kind, "backup.")) {
 			return true
 		}
 	}

@@ -4,7 +4,7 @@ import { ArrowUpCircle, Check, CloudDownload, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
 import { notify, reportError } from '../feedback'
 import EditorDialog from './EditorDialog.vue'
-import type { SourceTest } from '../types'
+import DownloadPicker from './DownloadPicker.vue'
 
 type UpdateInfo = { current: string; latest?: string; target: string; available: boolean; installable: boolean; reason?: string; error?: string; stale: boolean; checkedAt: string; url?: string }
 type UpdateState = { taskId?: string; id?: string; phase: string; version?: string; error?: string; startedAt?: string; changedAt?: string }
@@ -13,16 +13,14 @@ const props = defineProps<{ currentVersion: string; platform: string; channel: s
 const observedVersion = ref(props.currentVersion)
 watch(() => props.currentVersion, version => { if (version !== observedVersion.value) { observedVersion.value = version; invalidateCandidate() } })
 const info = ref<UpdateInfo>(), state = ref<UpdateState>({ phase: 'idle' }), sources = ref<Source[]>([]), releases = ref<{ tag_name: string; html_url?: string; body?: string; published_at?: string }[]>([])
-const selectedVersion = ref(''), selectedSource = ref('direct'), sourceResult = ref<SourceTest>(), sourceError = ref(''), error = ref(''), busy = ref(false), dialogOpen = ref(false), acknowledged = ref(false)
+const selectedVersion = ref(''), selectedSource = ref('direct'), error = ref(''), busy = ref(false), dialogOpen = ref(false), acknowledged = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
-let sourceRequest = 0
 let checkRequest = 0
 let disposed = false, stateEpoch = 0, lastStateAt = 0, versionSyncNeeded = true
 let stateRequest: Promise<void> | undefined, stateAbort: AbortController | undefined
 let completion: UpdateState | undefined
 const requests = new Set<AbortController>()
 const stateReady = ref(false), syncError = ref('')
-watch([selectedVersion, selectedSource, () => props.channel], () => { sourceRequest++; sourceResult.value = undefined; sourceError.value = '' }, { flush: 'sync' })
 watch([selectedVersion, () => props.channel], () => { checkRequest++; info.value = undefined; error.value = ''; dialogOpen.value = false; acknowledged.value = false }, { flush: 'sync' })
 const channelLabels: Record<string, string> = { auto: '自动', stable: '稳定版', prerelease: '预发布版' }
 const latestLabel = computed(() => props.channel === 'stable' ? '最新稳定版' : props.channel === 'prerelease' ? '最新预发布版' : '当前渠道最新版本')
@@ -32,8 +30,8 @@ const canInstall = computed(() => stateReady.value && !syncError.value && !activ
 const phaseLabels: Record<string, string> = { idle: '空闲', downloading: '下载更新包', verifying: '校验更新包', restarting: '正在重启并恢复隧道', rollback: '正在回滚', succeeded: '更新完成', failed: '更新失败', interrupted: '更新中断', rolled_back: '已回滚' }
 
 function invalidateCandidate() {
-  checkRequest++; sourceRequest++
-  info.value = undefined; sourceResult.value = undefined; sourceError.value = ''
+  checkRequest++
+  info.value = undefined
   dialogOpen.value = false; acknowledged.value = false
 }
 async function request<T>(path: string, method = 'GET', body?: unknown, controller = new AbortController()): Promise<T> {
@@ -58,25 +56,6 @@ async function check() {
     if (generation === checkRequest && !disposed) { info.value = result; observedVersion.value = current.version }
   }
   catch (e) { if (generation === checkRequest && !disposed) error.value = e instanceof Error ? e.message : String(e) }
-  finally { busy.value = false }
-}
-async function loadReleases() {
-  busy.value = true; error.value = ''
-  try { const result = await request<{ items: { tag_name: string; html_url?: string; body?: string; published_at?: string }[] }>('panel-update/releases'); if (!disposed) releases.value = result.items }
-  catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : String(e) }
-  finally { busy.value = false }
-}
-async function testSource() {
-  const generation = ++sourceRequest
-  const selection = { source: selectedSource.value, version: selectedVersion.value }
-  busy.value = true; sourceResult.value = undefined; sourceError.value = ''
-  try {
-    const result = await request<SourceTest>('panel-update/sources/test', 'POST', selection)
-    if (generation !== sourceRequest || disposed) return
-    if (result.ok) sourceResult.value = result
-    else sourceError.value = result.error || '下载源不可达'
-  }
-  catch (e) { if (generation === sourceRequest && !disposed) sourceError.value = e instanceof Error ? e.message : String(e) }
   finally { busy.value = false }
 }
 async function install() {
@@ -143,7 +122,7 @@ function beginPolling() {
   }, 1000)
 }
 onMounted(() => { load(); refreshState(); beginPolling(); document.addEventListener('visibilitychange', syncVisible) })
-onUnmounted(() => { disposed = true; stateEpoch++; sourceRequest++; checkRequest++; if (timer) clearInterval(timer); requests.forEach(controller => controller.abort()); document.removeEventListener('visibilitychange', syncVisible) })
+onUnmounted(() => { disposed = true; stateEpoch++; checkRequest++; if (timer) clearInterval(timer); requests.forEach(controller => controller.abort()); document.removeEventListener('visibilitychange', syncVisible) })
 </script>
 
 <template>
@@ -154,11 +133,9 @@ onUnmounted(() => { disposed = true; stateEpoch++; sourceRequest++; checkRequest
     <p v-if="syncError" class="notice" role="status">{{ syncError }}</p>
   </section>
   <section class="section"><div class="tool-frame">
-    <div class="section-title"><h2>CFPanel 发布</h2><div class="row"><button class="quiet" :disabled="busy || active" @click="loadReleases"><RefreshCw :size="17"/>版本列表</button><button class="quiet" :disabled="busy || active" @click="check"><RefreshCw :size="17"/>检查更新</button></div></div>
-    <div class="form-grid"><label>版本<div class="inline-control"><select v-model="selectedVersion" :disabled="active"><option value="">{{ latestLabel }}</option><option v-for="release in releases" :key="release.tag_name" :value="release.tag_name">{{ release.tag_name }}</option></select><button class="icon-button quiet" title="获取版本列表" :disabled="busy || active" @click="loadReleases"><RefreshCw :size="18"/></button></div></label><label>下载源<div class="inline-control"><select v-model="selectedSource" :disabled="active"><option v-for="source in sources" :key="source.id" :value="source.id">{{ source.name }}</option></select><button class="icon-button quiet" title="检测下载源" :disabled="busy || active" @click="testSource"><RefreshCw :size="18"/></button></div></label></div>
+    <div class="section-title"><h2>CFPanel 发布</h2><button class="quiet" :disabled="busy || active" @click="check"><RefreshCw :size="17"/>检查更新</button></div>
+    <DownloadPicker target="panel" v-model:version="selectedVersion" v-model:source="selectedSource" :sources="sources" :latest-label="latestLabel" :disabled="busy || active" :key="channel" @releases="releases = $event"/>
     <section v-if="selectedRelease" class="release-notes" aria-live="polite"><div class="section-title"><h3>{{ selectedRelease.tag_name }} 更新说明</h3><a v-if="selectedRelease.html_url" :href="selectedRelease.html_url" target="_blank" rel="noreferrer">GitHub Release</a></div><p v-if="selectedRelease.published_at" class="meta">{{ new Date(selectedRelease.published_at).toLocaleString() }}</p><pre v-if="selectedRelease.body">{{ selectedRelease.body }}</pre><p v-else class="empty">此版本没有发布说明。</p></section>
-    <dl v-if="sourceResult" class="details" aria-live="polite"><div><dt>探测版本</dt><dd>{{ sourceResult.version }}</dd></div><div><dt>资产</dt><dd class="mono">{{ sourceResult.asset }}</dd></div><div><dt>响应样本</dt><dd>{{ sourceResult.bytes }} B</dd></div><div><dt>耗时</dt><dd>{{ sourceResult.latencyMs }} ms</dd></div></dl>
-    <p v-if="sourceError" class="error" role="alert">{{ sourceError }}</p>
     <dl v-if="info" class="details"><div><dt>当前版本</dt><dd>{{ info.current }}</dd></div><div><dt>最新版本</dt><dd>{{ info.latest || '无可访问发布' }}</dd></div><div><dt>检查时间</dt><dd>{{ info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '未检查' }}<span v-if="info.stale" class="badge interrupted">已过期</span></dd></div><div v-if="info.url"><dt>发布页</dt><dd><a :href="info.url" target="_blank" rel="noreferrer">查看发布说明</a></dd></div></dl>
     <p v-if="info?.reason" class="notice">{{ info.reason }}</p><p v-if="info?.error || error" class="error" role="alert">{{ info?.error || error }}</p>
     <p v-if="info && !info.available && !info.reason && !info.error && !info.stale" class="notice">当前版本已是最新</p>

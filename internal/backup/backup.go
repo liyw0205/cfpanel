@@ -1,0 +1,374 @@
+package backup
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/store"
+)
+
+const Limit = 5
+const MaxSize int64 = 32 << 20
+const MaxFileSize int64 = 64 << 10
+const maxFiles = 1024
+const Journal = "backups/restore.json"
+
+var ErrInvalid = errors.New("invalid CFPanel backup archive")
+var ErrFull = errors.New("backup limit reached; delete a backup before creating or uploading another")
+var ErrNotFound = errors.New("backup not found")
+var ErrRecoveryRequired = errors.New("previous backup restore needs local recovery; restart CFPanel before changing configuration")
+var idPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$`)
+var tunnelPath = regexp.MustCompile(`^tunnels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(state.json|credentials.json)$`)
+
+type Item struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Size      int64     `json:"size"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+type Manifest struct {
+	Schema    int               `json:"schema"`
+	Version   string            `json:"version"`
+	CreatedAt time.Time         `json:"createdAt"`
+	Files     map[string]string `json:"files"`
+}
+type Manager struct {
+	Store *store.Store
+	mu    sync.Mutex
+}
+
+func New(s *store.Store) *Manager { return &Manager{Store: s} }
+
+func allowed(name string) bool {
+	return name == "config.json" || name == "cloudflare/cert.pem" || tunnelPath.MatchString(name)
+}
+func transactionPath(name string) bool {
+	if allowed(name) || name == "cloudflare/remote.json" || name == "cloudflare/dns.json" {
+		return true
+	}
+	return strings.HasSuffix(name, "/config.yml") && allowed(strings.TrimSuffix(name, "config.yml")+"state.json") || strings.HasSuffix(name, "/runtime.yml") && allowed(strings.TrimSuffix(name, "runtime.yml")+"state.json")
+}
+
+func transactionLimit(name string) int64 {
+	if name == "cloudflare/remote.json" || name == "cloudflare/dns.json" {
+		return 4 << 20
+	}
+	return MaxFileSize
+}
+
+func CheckPending(s *store.Store) error {
+	_, err := s.Stat(Journal)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return ErrRecoveryRequired
+}
+
+func Collect(s *store.Store) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	names := []string{"config.json", "cloudflare/cert.pem"}
+	if info, err := s.Stat("tunnels"); err == nil {
+		if !info.IsDir() {
+			return nil, ErrInvalid
+		}
+		f, err := os.Open(s.Path("tunnels"))
+		if err != nil {
+			return nil, err
+		}
+		entries, err := f.ReadDir(maxFiles + 1)
+		f.Close()
+		if err != nil && !errors.Is(err, io.EOF) || len(entries) > maxFiles {
+			return nil, ErrInvalid
+		}
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				return nil, ErrInvalid
+			}
+			root := "tunnels/" + entry.Name() + "/"
+			if entry.IsDir() && allowed(root+"state.json") {
+				if _, err := s.Stat(root + "state.json"); errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				names = append(names, root+"state.json", root+"credentials.json")
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var total int64
+	for _, name := range names {
+		data, err := s.Read(filepath.FromSlash(name), MaxFileSize)
+		if errors.Is(err, os.ErrNotExist) && name != "config.json" {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		total += int64(len(data))
+		if total > MaxSize || len(files) >= maxFiles {
+			return nil, ErrInvalid
+		}
+		files[name] = data
+	}
+	return files, nil
+}
+
+func Pack(files map[string][]byte, version string) ([]byte, error) {
+	if files["config.json"] == nil || len(files) > maxFiles {
+		return nil, ErrInvalid
+	}
+	manifest := Manifest{Schema: 1, Version: version, CreatedAt: time.Now().UTC(), Files: map[string]string{}}
+	names := make([]string, 0, len(files))
+	var total int64
+	for name, data := range files {
+		total += int64(len(data))
+		if !allowed(name) || int64(len(data)) > MaxFileSize || total > MaxSize {
+			return nil, ErrInvalid
+		}
+		hash := sha256.Sum256(data)
+		manifest.Files[name] = hex.EncodeToString(hash[:])
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var buffer bytes.Buffer
+	writer := zip.NewWriter(&buffer)
+	for _, name := range append([]string{"backup.json"}, names...) {
+		header := &zip.FileHeader{Name: name, Method: zip.Deflate}
+		header.SetMode(0600)
+		header.SetModTime(manifest.CreatedAt)
+		dst, err := writer.CreateHeader(header)
+		if err != nil {
+			return nil, err
+		}
+		data := files[name]
+		if name == "backup.json" {
+			data, _ = json.Marshal(manifest)
+		}
+		if _, err := dst.Write(data); err != nil {
+			return nil, err
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	if int64(buffer.Len()) > MaxSize {
+		return nil, ErrInvalid
+	}
+	return buffer.Bytes(), nil
+}
+
+func Parse(data []byte) (map[string][]byte, Manifest, error) {
+	var manifest Manifest
+	if len(data) == 0 || int64(len(data)) > MaxSize {
+		return nil, manifest, ErrInvalid
+	}
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil || len(reader.File) < 2 || len(reader.File) > maxFiles+1 {
+		return nil, manifest, ErrInvalid
+	}
+	files := map[string][]byte{}
+	var total int64
+	for _, file := range reader.File {
+		if file.Mode()&os.ModeSymlink != 0 || !file.Mode().IsRegular() || file.Flags&1 != 0 || (file.Name != "backup.json" && !allowed(file.Name)) || files[file.Name] != nil {
+			return nil, manifest, ErrInvalid
+		}
+		limit := MaxFileSize
+		if file.Name == "backup.json" {
+			limit = 256 << 10
+		}
+		if file.UncompressedSize64 > uint64(limit) {
+			return nil, manifest, ErrInvalid
+		}
+		src, err := file.Open()
+		if err != nil {
+			return nil, manifest, ErrInvalid
+		}
+		b, err := io.ReadAll(io.LimitReader(src, limit+1))
+		src.Close()
+		total += int64(len(b))
+		if err != nil || int64(len(b)) > limit || total > MaxSize {
+			return nil, manifest, ErrInvalid
+		}
+		files[file.Name] = b
+	}
+	if json.Unmarshal(files["backup.json"], &manifest) != nil || manifest.Schema != 1 || manifest.CreatedAt.IsZero() || files["config.json"] == nil || len(manifest.Files) != len(files)-1 {
+		return nil, manifest, ErrInvalid
+	}
+	delete(files, "backup.json")
+	for name, b := range files {
+		hash := sha256.Sum256(b)
+		if manifest.Files[name] != hex.EncodeToString(hash[:]) {
+			return nil, manifest, ErrInvalid
+		}
+	}
+	return files, manifest, nil
+}
+
+func (m *Manager) list() ([]Item, error) {
+	dir, err := m.Store.Mkdir("backups/files")
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(Limit + 1)
+	if err != nil && !errors.Is(err, io.EOF) || len(entries) > Limit {
+		return nil, ErrInvalid
+	}
+	items := make([]Item, 0, len(entries))
+	for _, entry := range entries {
+		id := strings.TrimSuffix(entry.Name(), ".zip")
+		if !idPattern.MatchString(id) || entry.Name() != id+".zip" {
+			return nil, ErrInvalid
+		}
+		info, err := m.Store.Stat("backups/files/" + entry.Name())
+		if err != nil || !info.Mode().IsRegular() || info.Size() > MaxSize {
+			return nil, ErrInvalid
+		}
+		items = append(items, Item{ID: id, Name: "cfpanel-" + id + ".zip", Size: info.Size(), CreatedAt: info.ModTime().UTC()})
+	}
+	slices.SortFunc(items, func(a, b Item) int { return strings.Compare(b.ID, a.ID) })
+	return items, nil
+}
+func (m *Manager) List() ([]Item, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.list() }
+func (m *Manager) Save(data []byte) (Item, error) {
+	if _, _, err := Parse(data); err != nil {
+		return Item{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items, err := m.list()
+	if err != nil {
+		return Item{}, err
+	}
+	if len(items) >= Limit {
+		return Item{}, ErrFull
+	}
+	id := time.Now().UTC().Format("20060102T150405Z") + "-" + store.Secret()[:12]
+	if err := m.Store.Write("backups/files/"+id+".zip", data); err != nil {
+		return Item{}, err
+	}
+	return Item{ID: id, Name: "cfpanel-" + id + ".zip", Size: int64(len(data)), CreatedAt: time.Now().UTC()}, nil
+}
+func (m *Manager) Read(id string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !idPattern.MatchString(id) {
+		return nil, ErrNotFound
+	}
+	data, err := m.Store.Read("backups/files/"+id+".zip", MaxSize)
+	if errors.Is(err, os.ErrNotExist) {
+		err = ErrNotFound
+	}
+	return data, err
+}
+func (m *Manager) Delete(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !idPattern.MatchString(id) {
+		return ErrNotFound
+	}
+	if _, err := m.Store.Stat("backups/files/" + id + ".zip"); errors.Is(err, os.ErrNotExist) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return m.Store.Remove("backups/files/" + id + ".zip")
+}
+
+// The rollback journal is durable before the first replacement and replayed before app startup.
+func Replace(s *store.Store, files map[string][]byte, remove []string) error {
+	if err := CheckPending(s); err != nil {
+		return err
+	}
+	original := map[string]*[]byte{}
+	var total int64
+	for _, name := range append(slices.Collect(maps.Keys(files)), remove...) {
+		if !transactionPath(name) {
+			return ErrInvalid
+		}
+		if _, exists := original[name]; exists {
+			continue
+		}
+		b, err := s.Read(filepath.FromSlash(name), transactionLimit(name))
+		if errors.Is(err, os.ErrNotExist) {
+			original[name] = nil
+		} else if err != nil {
+			return err
+		} else {
+			original[name] = &b
+			total += int64(len(b))
+		}
+		if len(original) > maxFiles*4 || total > MaxSize {
+			return ErrInvalid
+		}
+	}
+	if err := s.WriteJSON(Journal, original); err != nil {
+		return err
+	}
+	for name, b := range files {
+		if err := s.Write(filepath.FromSlash(name), b); err != nil {
+			return errors.Join(err, Recover(s))
+		}
+	}
+	for _, name := range remove {
+		if _, ok := files[name]; !ok {
+			if err := s.Remove(filepath.FromSlash(name)); err != nil {
+				return errors.Join(err, Recover(s))
+			}
+		}
+	}
+	if err := s.Remove(Journal); err != nil {
+		return errors.Join(err, Recover(s))
+	}
+	return nil
+}
+func Recover(s *store.Store) error {
+	var original map[string]*[]byte
+	if err := s.ReadJSON(Journal, &original); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if len(original) == 0 || len(original) > maxFiles*4 {
+		return ErrInvalid
+	}
+	var total int64
+	for name, b := range original {
+		if b != nil {
+			total += int64(len(*b))
+			if int64(len(*b)) > transactionLimit(name) {
+				return ErrInvalid
+			}
+		}
+		if !transactionPath(name) || total > MaxSize {
+			return ErrInvalid
+		}
+	}
+	for name, b := range original {
+		if b == nil {
+			if err := s.Remove(filepath.FromSlash(name)); err != nil {
+				return err
+			}
+		} else if err := s.Write(filepath.FromSlash(name), *b); err != nil {
+			return err
+		}
+	}
+	return s.Remove(Journal)
+}

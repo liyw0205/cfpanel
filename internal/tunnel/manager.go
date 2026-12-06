@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -197,6 +198,7 @@ func (m *Manager) HasManagedTunnels() bool {
 }
 
 func (m *Manager) List() []View {
+	dns, _ := m.account.DNSRoutes()
 	byID := map[string]cloudflared.RemoteTunnel{}
 	for _, item := range m.account.Snapshot().Items {
 		byID[item.ID] = item
@@ -217,7 +219,14 @@ func (m *Manager) List() []View {
 	items := make([]View, 0, len(byID))
 	for _, remote := range byID {
 		state, _ := readState(m.store, remote.ID)
-		items = append(items, m.stateFor(remote, state))
+		view := m.stateFor(remote, state)
+		view.DNSRoutes = slices.Clone(view.DNSRoutes)
+		for _, domain := range dns[remote.ID] {
+			if !slices.Contains(view.DNSRoutes, domain) {
+				view.DNSRoutes = append(view.DNSRoutes, domain)
+			}
+		}
+		items = append(items, view)
 	}
 	sortViews(items)
 	return items

@@ -53,7 +53,7 @@ cfpanel stop
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh -o "$HOME/cfpanel-install.sh"
-CFPANEL_VERSION=v0.4.3 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" sh "$HOME/cfpanel-install.sh"
+CFPANEL_VERSION=v0.5.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" sh "$HOME/cfpanel-install.sh"
 ```
 
 `CFPANEL_INSTALL_DIR` 指定程序/公开文件目录，`CFPANEL_BIN_DIR` 指定命令目录，均须为绝对路径。已存在的命令若不是指向本次安装的链接，脚本会停止并保留原文件；不要直接覆盖未知命令。
@@ -78,7 +78,7 @@ cfpanel stop
 指定版本与目录：
 
 ```powershell
-& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.4.3 -InstallDir 'C:\Apps\CFPanel'
+& ([scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.ps1).Content)) -Version v0.5.0 -InstallDir 'C:\Apps\CFPanel'
 ```
 
 脚本检查 ZIP 文件列表和 SHA-256，不要求管理员权限，不注册 Windows 系统服务；失败时不会用未校验文件覆盖已安装程序。安装器在程序目录记录数据路径，更新和卸载沿用该路径。
@@ -104,7 +104,7 @@ curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/insta
 自定义安装、命令或数据目录时，传入原目录。指定版本更新示例：
 
 ```sh
-CFPANEL_VERSION=v0.4.3 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" CFPANEL_DATA_DIR="$HOME/apps/cfpanel/data" sh "$HOME/cfpanel-install.sh" update
+CFPANEL_VERSION=v0.5.0 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" CFPANEL_DATA_DIR="$HOME/apps/cfpanel/data" sh "$HOME/cfpanel-install.sh" update
 CFPANEL_INSTALL_DIR="$HOME/apps/cfpanel" CFPANEL_BIN_DIR="$HOME/.local/bin" CFPANEL_DATA_DIR="$HOME/apps/cfpanel/data" sh "$HOME/cfpanel-install.sh" uninstall
 ```
 
@@ -118,7 +118,7 @@ $installer = [scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://r
 
 自定义目录用 `-InstallDir 'C:\Apps\CFPanel' -DataDir 'C:\Apps\CFPanel\data'`；指定版本更新同时使用 `-Version v0.4.1`。Windows 卸载仅移除匹配 bin 的当前会话/用户 PATH 项，保留其他 PATH 内容。
 
-更新和卸载按安装目录的 `DATA_DIR` 记录定位数据，不扫描其他实例；首次升级旧版时识别旧 `data/` 并保留该目录。需要迁移到新位置时，停止服务并自行备份/复制验证后，通过 `CFPANEL_DATA_DIR` / `-DataDir` 显式指定，程序不会自动搬动含有绝对路径的隧道配置。脚本通过该目录的本机 CLI 停止已登记的面板；停止或实例身份无法确认时拒绝替换/删除。Linux 卸载会停用并移除与本数据目录身份匹配的 CFPanel unit；其他服务配置和独立隧道 unit 不会修改。
+更新和卸载按安装目录的 `DATA_DIR` 记录定位数据，不扫描其他实例；首次升级旧版时识别旧 `data/` 并保留该目录。需要迁移到新位置时，停止服务并自行备份/复制验证后，通过 `CFPANEL_DATA_DIR` / `-DataDir` 显式指定，程序不会自动搬动含有绝对路径的隧道配置。`v0.5.0` 的[备份管理](usage.md#备份管理)可转移设置与隧道凭据并重建路径，但不搬迁数据目录、认证或服务注册。脚本通过该目录的本机 CLI 停止已登记的面板；停止或实例身份无法确认时拒绝替换/删除。Linux 卸载会停用并移除与本数据目录身份匹配的 CFPanel unit；其他服务配置和独立隧道 unit 不会修改。
 
 更新先下载、校验和解包，再停止面板，下载失败不会停止旧服务。已注册且更新前正在运行的 Linux 面板会在替换后通过 systemd 恢复；其他情形输出启动命令，不主动启动。process 隧道随面板关闭，重新启动后仅按原自启策略恢复，非自启隧道需自行启动。
 

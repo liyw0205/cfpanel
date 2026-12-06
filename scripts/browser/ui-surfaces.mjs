@@ -55,6 +55,7 @@ export default async function uiSurfaces(page, { baseURL = 'http://127.0.0.1:191
     if (path === 'cloudflare/status') return send(cloudflare);
     if (path === 'tunnels') return send({ items: [item], checkedAt, stale: false });
     if (path === 'tasks') return send({ items: [] });
+    if (path === 'backups') return send({ items: [], limit: 5 });
     if (path === 'update/sources' || path === 'panel-update/sources') return send({ items: [{ id: 'direct', name: '官方直连' }] });
     if (path === 'panel-update/state') return send({ phase: 'idle' });
     if (path === 'cloudflared/update') return send({ current: '2026.12.0', latest: '2026.12.1', available: true, installable: true, stale: false, checkedAt });
@@ -67,7 +68,7 @@ export default async function uiSurfaces(page, { baseURL = 'http://127.0.0.1:191
     await view.evaluate(data => window.__surfaceStreams.at(-1).dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(data) })), { tasks: [], cloudflare, tunnels: { items: [item], checkedAt, stale: false }, update: {} });
   };
   try {
-    const pages = { overview: '概览', tunnels: '隧道管理', cloudflare: 'Cloudflare 授权', cloudflared: 'cloudflared', 'panel-update': '面板更新', migration: '旧脚本迁移', settings: '设置', account: '管理认证' };
+    const pages = { overview: '概览', tunnels: '隧道管理', cloudflare: 'Cloudflare 授权', cloudflared: 'cloudflared', 'panel-update': '面板更新', backups: '备份管理', settings: '设置', account: '管理认证' };
     for (const [path, title] of Object.entries(pages)) {
       for (const width of [320, 390, 768, 1440]) {
         await view.setViewportSize({ width, height: 900 });

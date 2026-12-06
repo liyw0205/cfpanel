@@ -21,5 +21,5 @@ export type TunnelView = RemoteTunnel & {
   credentialsPresent: boolean; restartRequired: boolean; updatedAt: string
   lastError?: string; dnsRoutes?: string[]
 }
-export type RemoteSnapshot = { items: TunnelView[]; checkedAt: string; stale: boolean; error?: string }
+export type RemoteSnapshot = { items: TunnelView[]; checkedAt: string; stale: boolean; error?: string; dnsError?: string }
 export type TunnelFilters = { query: string; remote: string; local: string }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -112,12 +113,15 @@ type TunnelCredentials struct {
 	Endpoint     string `json:"Endpoint,omitempty"`
 }
 type Account struct {
-	Store     *store.Store
-	Binary    *Manager
-	Execute   ExecuteFunc
-	mu        sync.RWMutex
-	operation sync.Mutex
-	snapshot  RemoteSnapshot
+	Store      *store.Store
+	Binary     *Manager
+	Execute    ExecuteFunc
+	DNSClient  *http.Client
+	DNSAPIBase string
+	dns        dnsSnapshot
+	mu         sync.RWMutex
+	operation  sync.Mutex
+	snapshot   RemoteSnapshot
 }
 
 func NewAccount(s *store.Store, binary *Manager) (*Account, error) {
@@ -141,6 +145,7 @@ func (a *Account) ReloadSnapshot() error {
 	}
 	a.mu.Lock()
 	a.snapshot = snapshot
+	a.dns = dnsSnapshot{}
 	a.mu.Unlock()
 	return nil
 }

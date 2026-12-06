@@ -1,0 +1,83 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/liyw0205/cfpanel/internal/backup"
+	"github.com/liyw0205/cfpanel/internal/config"
+)
+
+func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
+	files, _, err := backup.Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	var cfg config.Config
+	if json.Unmarshal(files["config.json"], &cfg) != nil {
+		return nil, backup.ErrInvalid
+	}
+	// Host paths are deliberately not imported, including an external binary path.
+	cfg.Cloudflared.ExternalPath = a.Config().Cloudflared.ExternalPath
+	cfg.Cloudflared.BinaryMode = a.Config().Cloudflared.BinaryMode
+	if cfg.Validate() != nil {
+		return nil, backup.ErrInvalid
+	}
+	normalized, err := a.Tunnels.NormalizeBackup(files, a.Config().Runtime.Mode)
+	if err != nil {
+		return nil, backup.ErrInvalid
+	}
+	return normalized, nil
+}
+
+func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
+	if err := backup.CheckPending(a.Store); err != nil {
+		return err
+	}
+	files, err := a.ValidateBackup(data)
+	if err != nil {
+		return err
+	}
+	return a.Tunnels.WithConfigurationRestore(ctx, func() error {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		old, err := backup.Collect(a.Store)
+		if err != nil {
+			return err
+		}
+		var cfg config.Config
+		if json.Unmarshal(files["config.json"], &cfg) != nil {
+			return backup.ErrInvalid
+		}
+		cfg.Server = a.config.Server
+		cfg.Cloudflared.BinaryMode, cfg.Cloudflared.ExternalPath = a.config.Cloudflared.BinaryMode, a.config.Cloudflared.ExternalPath
+		cfg.Runtime.Mode, cfg.Runtime.SystemdScope = a.config.Runtime.Mode, a.config.Runtime.SystemdScope
+		cfg.Revision = a.config.Revision + 1
+		files["config.json"], err = json.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		remove := []string{}
+		if cert := files["cloudflare/cert.pem"]; cert != nil && !bytes.Equal(cert, old["cloudflare/cert.pem"]) {
+			remove = append(remove, "cloudflare/remote.json", "cloudflare/dns.json")
+		}
+		for name := range old {
+			if strings.HasPrefix(name, "tunnels/") {
+				remove = append(remove, name)
+			}
+			if strings.HasSuffix(name, "/state.json") {
+				root := strings.TrimSuffix(name, "state.json")
+				remove = append(remove, root+"config.yml", root+"runtime.yml")
+			}
+		}
+		if err := backup.Replace(a.Store, files, remove); err != nil {
+			return err
+		}
+		a.config = cfg
+		a.Updater.SetChannel(cfg.Update.Channel)
+		a.Cloudflared.Invalidate()
+		return a.Cloudflare.ReloadSnapshot()
+	})
+}

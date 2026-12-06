@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/liyw0205/cfpanel/internal/auth"
+	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/panelupdate"
@@ -21,6 +22,7 @@ import (
 type App struct {
 	Store                *store.Store
 	Auth                 *auth.Manager
+	Backups              *backup.Manager
 	Tasks                *tasks.Manager
 	Cloudflared          *cloudflared.Manager
 	Cloudflare           *cloudflared.Account
@@ -58,6 +60,9 @@ func Open(dir, version string) (a *App, err error) {
 	if err := panelupdate.RecoverBeforeOpen(s, version); err != nil {
 		return nil, err
 	}
+	if err := backup.Recover(s); err != nil {
+		return nil, err
+	}
 	cfg, err := config.Load(s)
 	if err != nil {
 		return nil, err
@@ -82,6 +87,7 @@ func Open(dir, version string) (a *App, err error) {
 		return nil, err
 	}
 	a = &App{Store: s, Auth: am, Tasks: tm, Version: version, InstanceID: store.Secret(), StartedAt: time.Now().UTC(), ListeningServer: cfg.Server, Shutdown: make(chan struct{}), config: cfg, control: string(key)}
+	a.Backups = backup.New(s)
 	a.PanelService = service.NewPanelSystemd(s.Dir)
 	cf, err := cloudflared.New(s, a.Config)
 	if err != nil {
@@ -100,7 +106,12 @@ func Open(dir, version string) (a *App, err error) {
 		return nil, err
 	}
 	cf.SwitchRuntime = a.Tunnels.SwitchBinary
-	cf.BeforeInstall = a.Tunnels.CheckUpdateRecovery
+	cf.BeforeInstall = func() error {
+		if err := backup.CheckPending(s); err != nil {
+			return err
+		}
+		return a.Tunnels.CheckUpdateRecovery()
+	}
 	a.Updater, err = panelupdate.Open(s, version)
 	if err != nil {
 		tm.Close()
@@ -110,6 +121,9 @@ func Open(dir, version string) (a *App, err error) {
 	a.Updater.Snapshot = a.Tunnels.PanelUpdateSnapshot
 	a.Updater.SetChannel(a.Config().Update.Channel)
 	a.Updater.CanStart = func() error {
+		if err := backup.CheckPending(s); err != nil {
+			return err
+		}
 		if err := a.Tunnels.CheckMigrationRecovery(); err != nil {
 			return err
 		}
@@ -152,6 +166,10 @@ func (a *App) PublicConfig() config.Config {
 }
 func (a *App) Patch(c config.Config, local bool) (config.Config, bool, error) {
 	a.mu.Lock()
+	if err := backup.CheckPending(a.Store); err != nil {
+		a.mu.Unlock()
+		return config.Config{}, false, err
+	}
 	if err := a.Tunnels.CheckMigrationRecovery(); err != nil {
 		a.mu.Unlock()
 		return config.Config{}, false, err

@@ -72,12 +72,14 @@ export default async function cloudflaredUpdateState(page, { baseURL = 'http://1
     await view.waitForFunction(() => !Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '更新 cloudflared').disabled);
     if (scenario === 'check') {
       checkMode = 'failed'; await query.click();
-      await view.getByText('fixture cloudflared check unavailable', { exact: true }).waitFor();
+      await view.getByText('检查发布版本失败，请检查版本和网络。', { exact: true }).waitFor();
       check(await install.isDisabled(), 'Failed cloudflared check retained old installable candidate');
       await view.evaluate(data => window.__binaryStreams.at(-1).dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(data) })), { tasks, cloudflare, tunnels, update: info() });
       check(await install.isDisabled(), 'Old SSE candidate undid failed manual check');
       if (!pkg) {
-        await view.getByRole('button', { name: '获取版本列表', exact: true }).click();
+        await view.getByRole('button', { name: '最新稳定版', exact: true }).click();
+        await view.getByRole('dialog', { name: '选择版本', exact: true }).waitFor();
+        await view.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).click();
         await view.waitForFunction(() => !Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '检查更新').disabled);
         await view.evaluate(data => window.__binaryStreams.at(-1).dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(data) })), { tasks, cloudflare, tunnels, update: info() });
         check(await install.isDisabled(), 'Release list cleared failed-check installation guard');

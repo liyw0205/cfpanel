@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.4.3` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.5.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -98,8 +98,9 @@ const overview = await response.json();
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
-| `GET /api/tunnels` | `{ "items": [...], "checkedAt": "...", "stale": false, "error": "" }`；远端缓存与本机记录合并 |
-| `POST /api/tunnels/refresh` | 无请求体；只读远端查询，返回 `202 Task` |
+| `GET /api/tunnels` | `{ "items": [...], "checkedAt": "...", "stale": false, "error": "", "dnsError": "" }`；远端缓存、本机记录与已知 DNS 合并 |
+| `POST /api/tunnels/refresh` | 无请求体；只读远端查询后尝试 DNS 同步，返回 `202 Task`；DNS 失败独立报告，不将成功列表改为失败 |
+| `POST /api/tunnels/dns/refresh` | 无请求体；只读查询证书所属区域的隧道 CNAME，返回 `202 Task`，kind 为 `cloudflare.dns` |
 | `GET /api/tunnels/{id}` | 单条隧道 View，`id` 为 UUID |
 | `POST /api/tunnels` | 创建参数见下，返回 `202 Task` |
 | `PATCH /api/tunnels/{id}` | `revision`、`originUrl`、`protocol`、`displayName`；返回 `202 Task` |
@@ -134,7 +135,29 @@ View 包含 `id`、`name`、可选 `displayName`、`originUrl`、`protocol`、`r
 
 删除默认保留 DNS。`partial` 可能表示远端删除成功但本地清理未完成，检查 `result` 后才使用清理接口；不要重复删除远端。
 
-## 目录迁移
+DNS 同步仅发现当前证书授权区域内直接指向 `<UUID>.cfargotunnel.com` 的 CNAME，不枚举其他区域或修改记录。`dnsError` 与列表的 `error` 独立；同步失败保留旧 DNS 缓存与授权，本地保存的 `dnsRoutes` 仍会合并显示。
+
+## 配置备份
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/backups` | `{ "items": [{ "id": "...", "name": "...zip", "size": 1234, "createdAt": "..." }], "limit": 5 }` |
+| `POST /api/backups` | 无请求体；打包并保存当前配置，返回 `202 Task`，kind 为 `backup.create` |
+| `POST /api/backups/upload` | 单文件 multipart，字段 `file`，必须为 `.zip`；校验后保存，返回 `202 Task`，kind 为 `backup.upload` |
+| `POST /api/backups/upload?restore=true&confirm=true` | 同上；直接恢复而不另占名额，返回 `202 Task`，kind 为 `backup.restore` |
+| `GET /api/backups/browse?path=...` | 浏览后端本地目录；返回 `path`、`parent`、`roots`、`items`（目录）、`files`（ZIP）、`truncated`，条目为 `name`、`path` |
+| `POST /api/backups/import` | `{ "path": "/absolute/file.zip", "restore": false }` 保存本地 ZIP；恢复时须 `restore: true, confirm: true`；返回 `202 Task` |
+| `GET /api/backups/{id}/download` | 登录后下载 `application/zip`，含 attachment 文件名 |
+| `POST /api/backups/{id}/restore` | `{ "confirm": true }`；返回 `202 Task`，kind 为 `backup.restore` |
+| `DELETE /api/backups/{id}` | 删除单份备份，返回 `{ "deleted": true }` |
+
+保存列表最多 5 份，满额任务失败且不删除旧备份；上传并恢复及本地 ZIP 直接恢复不占保存名额。仅接受 CFPanel ZIP，校验清单、路径白名单与 SHA-256；ZIP/解压总量均限 32 MiB、配置/凭据单文件限 64 KiB，拒绝符号链接、重复路径与额外文件。浏览与本地导入支持 Linux/Termux 和 Windows 本地目录，不支持 UNC。
+
+恢复要求本机托管隧道停止且关闭自启，保留当前管理认证、控制密钥、监听地址、二进制模式/路径及运行模式/scope。隧道配置重建当前路径，修订号递增，恢复后停止且不自启。不操作远端资源。缺少或相同证书保持现有授权；不同证书使旧远端/DNS 缓存失效。备份任务与其他变更任务互斥，持久回滚记录未完成时其他写入返回 `409 recovery_required`，重启先恢复本机配置。ZIP 未加密且含凭据，下载不允许匿名访问。
+
+## 兼容迁移接口
+
+从 `v0.5.0` 起不再提供目录迁移页面；以下接口仅为既有客户端保留，不属于备份 ZIP 格式。
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
@@ -200,7 +223,7 @@ PanelUpdateInfo 包含 `current`、可选 `latest`、`target`、`channel`、`ava
 
 PanelUpdateState 使用 `id`、`phase`、`startedAt`、`changedAt`、可选 `version`、`error`、`finishedAt`，不是 Task：没有 `taskId`、`state`、`canCancel` 或下载进度字段。未开始时 id/phase 为空；阶段包括 `downloading`、`verifying`、`restarting`、`rollback`，终态包括 `succeeded`、`failed`、`rolled_back`、`interrupted`。重启期间短暂断连是正常现象；重新连接后查询相同 id 的状态并核对 `/api/status` 的真实版本，不能只凭断连或启动成功判定更新完成。
 
-两套 Web 更新的 SourceTest 均包含 `id`、`ok`、`latencyMs`、`bytes`、可选 `version`、`asset`、`error`。`200` 不代表源可达，必须检查 `ok`。支持的 source ID 为 `direct`、`gh-proxy`、`ghfast`、`ghproxy-net`、`ghproxy-icu`、`ghproxy-imciel`。Web 请求仍使用用户选择的源；安装脚本的自动测速/回退是独立功能，不改变这些 API 的行为。
+两套 Web 更新的 SourceTest 均包含 `id`、`ok`、`latencyMs`、`bytes`、可选 `version`、`asset`、`error`。`200` 不代表源可达，必须检查 `ok`。支持的 source ID 为 `direct`、`gh-proxy`、`ghfast`、`ghproxy-net`、`ghproxy-icu`、`ghproxy-imciel`。前端在浮窗批量发送现有单源测试接口，最多 3 个并发并按可用源延迟排序；没有新增批量 API。Web 请求仍使用用户选择的源；安装脚本的自动测速/回退是独立功能，不改变这些 API 的行为。
 
 ## 错误响应
 
@@ -212,10 +235,10 @@ HTTP 错误有 `code`、`message`，前端默认中文呈现；后台任务失�
 
 | HTTP | 常见 code |
 | --- | --- |
-| 400 | `invalid_input`、`invalid_json`、`invalid_credentials`、`invalid_upload`、`directory_unavailable`、`migration_preview_failed`、`legacy_service_confirmation`、`restart_confirmation` |
+| 400 | `invalid_input`、`invalid_json`、`invalid_credentials`、`invalid_upload`、`invalid_backup`、`directory_unavailable`、`migration_preview_failed`、`legacy_service_confirmation`、`restart_confirmation` |
 | 401 / 403 | `unauthorized` / `csrf`、`origin` |
 | 404 | `not_found` |
-| 409 | `already_configured`、`revision_conflict`、`task_conflict`、`resume_unavailable`、`cleanup_unavailable`、`recovery_required`、`updating`、`update_channel_changed`、`update_conflict` |
+| 409 | `already_configured`、`revision_conflict`、`task_conflict`、`backup_full`、`restore_busy`、`resume_unavailable`、`cleanup_unavailable`、`recovery_required`、`updating`、`update_channel_changed`、`update_conflict` |
 | 413 / 415 | `upload_too_large` / `content_type` |
 | 422 | `no_release`、`cloudflare_not_ready`、`tunnel_not_ready`、`unsupported_platform`、`external_binary`、`package_managed` |
 | 429 | `rate_limited`，`Retry-After: 60` |
