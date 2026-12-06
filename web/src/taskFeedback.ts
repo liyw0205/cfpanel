@@ -17,6 +17,7 @@ export const taskNames: Record<string, string> = {
   'cloudflare.import': '导入授权证书', 'cloudflare.clear': '清除本机授权',
   'cloudflare.refresh': '刷新隧道', 'cloudflare.dns': '同步已有域名',
   'tunnel.create': '创建隧道', 'tunnel.create.recover': '恢复隧道创建', 'tunnel.configure': '保存隧道配置',
+  'tunnel.ingress.validate': '验证 ingress', 'tunnel.ingress.import.preview': '预览 ingress 导入',
   'tunnel.start': '启动隧道', 'tunnel.stop': '停止隧道', 'tunnel.restart': '重启隧道',
   'tunnel.autostart': '更新自启策略', 'tunnel.credentials': '导入隧道凭据', 'tunnel.dns': '设置 DNS 路由',
   'tunnel.delete': '删除隧道', 'tunnel.cleanup': '清理隧道本地残留', 'tunnel.migrate': '导入隧道配置',
@@ -26,6 +27,7 @@ const successMessages: Record<string, string> = {
   'cloudflare.refresh': '刷新成功', 'cloudflare.dns': '域名同步成功', 'cloudflare.login': 'Cloudflare 授权成功',
   'cloudflare.import': '授权证书导入成功', 'cloudflare.clear': '本机授权已清除',
   'tunnel.credentials': '隧道凭据导入成功', 'tunnel.migrate': '隧道配置导入成功',
+  'tunnel.ingress.validate': 'ingress 校验成功', 'tunnel.ingress.import.preview': 'ingress 导入预览成功', 'tunnel.configure': '隧道配置保存成功',
   'backup.create': '备份已保存', 'backup.upload': '备份已保存', 'backup.restore': '配置恢复完成',
 }
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }

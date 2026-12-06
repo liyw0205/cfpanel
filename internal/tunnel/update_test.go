@@ -101,8 +101,8 @@ func TestBinaryUpdateRestoresOnlyRunningAndRollsBack(t *testing.T) {
 			if err := f.store.Write(filepath.Join("tunnels", secondID, "config.yml"), f.manager.configYAML(secondID, state.OriginURL, state.Protocol)); err != nil {
 				t.Fatal(err)
 			}
-			requireSuccess(t, workTask(t, f, "tunnel.configure", func(_ context.Context, run *tasks.Run) (map[string]any, error) {
-				return f.manager.Patch(run, testID, Patch{Revision: 1, OriginURL: "http://localhost:9090"})
+			requireSuccess(t, workTask(t, f, "tunnel.configure", func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return f.manager.Patch(ctx, run, testID, Patch{Revision: 1, OriginURL: "http://localhost:9090"})
 			}))
 			old := updateFixture(t, f, mode, nil)
 			if mode == "backup-failure" {

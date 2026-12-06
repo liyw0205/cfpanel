@@ -106,7 +106,10 @@ const overview = await response.json();
 | `POST /api/tunnels/dns/refresh` | 无请求体；只读查询证书所属区域的隧道 CNAME，返回 `202 Task`，kind 为 `cloudflare.dns` |
 | `GET /api/tunnels/{id}` | 单条隧道 View，`id` 为 UUID |
 | `POST /api/tunnels` | 创建参数见下，返回 `202 Task` |
-| `PATCH /api/tunnels/{id}` | `revision`、`originUrl`、`protocol`、`displayName`；返回 `202 Task` |
+| `PATCH /api/tunnels/{id}` | `revision`、`configMode`、模式对应的完整路由配置、`protocol`、`displayName`；切换模式须提供 `confirmModeChange: true`；返回 `202 Task` |
+| `POST /api/tunnels/ingress/validate` | 创建前校验 ingress 草稿；`configMode: ingress`、`ingress`、`protocol`、可选 `sampleUrl`；返回 `202 Task` |
+| `POST /api/tunnels/{id}/ingress/validate` | 已有隧道校验；须有 `revision`、`configMode: ingress`、`ingress`、`protocol`，可选 `sampleUrl`；返回 `202 Task` |
+| `POST /api/tunnels/{id}/ingress/import/preview?revision=N` | 单个 YAML multipart 文件，字段 `file`，最多 64 KiB；只解析和校验，返回 `202 Task`，应用导入内容仍须 PATCH 保存 |
 | `POST /api/tunnels/{id}/start` | `{ "revision": 1 }`；返回 `202 Task` |
 | `POST /api/tunnels/{id}/stop` | 同上 |
 | `POST /api/tunnels/{id}/restart` | 同上 |
@@ -132,9 +135,28 @@ const overview = await response.json();
 
 `protocol` 支持 `auto`、`quic`、`http2`；源站必须为不带用户凭据的 HTTP(S) URL。覆盖 DNS 必须单独确认。修改、启停、删除、DNS 与导入凭据均校验当前 `revision`，冲突时重新读取，不盲目重放。
 
-凭据导入的查询参数：`revision` 必填；接管未托管隧道时还需 `confirmAdopt=true`、`originUrl`、`protocol`。凭据 UUID 须匹配目标隧道，并核验远端账户。替换凭据前须停止本机隧道。
+多规则模式省略 `originUrl` 并提交 `configMode: "ingress"`，路由结构示例：
 
-View 包含 `id`、`name`、可选 `displayName`、`originUrl`、`protocol`、`revision`、`ownership`、`localConfigState`、`runtimeMode`、`localRuntimeState`、`autoStart`、`remoteState`、`connections`、`credentialsPresent`、`restartRequired`、`createdAt`、`updatedAt`，以及可选 `lastError`、`dnsRoutes`、`remoteCreatedAt`。`ownership` 为 `managed`、`external`、`remote_only`；`stale` 属于列表快照，不是单条字段。本机运行与远端连接健康分开表示。
+```json
+{
+  "name": "multi-origin",
+  "configMode": "ingress",
+  "protocol": "auto",
+  "ingress": {
+    "rules": [
+      { "id": "api", "hostname": "app.example.com", "path": "^/api/.*", "service": "http://127.0.0.1:8081" },
+      { "id": "web", "hostname": "app.example.com", "service": "http://127.0.0.1:8080" }
+    ],
+    "fallback": { "service": "http_status:404" }
+  }
+}
+```
+
+普通规则最多 63 条，另有一条固定兜底；普通 service 必须是 HTTP(S)，兜底可用 HTTP(S) 或 `http_status:100` 到 `http_status:599`。面板使用已安装 cloudflared 的 `tunnel ingress validate/rule` 校验，不模拟匹配逻辑。规则模式创建和保存要求二进制提供 ingress 能力；YAML 导入拒绝未支持字段、重复键、别名和多文档，不读取上传内容中的凭据路径。
+
+凭据导入的查询参数：`revision` 必填；接管未托管隧道时还需 `confirmAdopt=true` 和 `protocol`，单源站模式还需有效 `originUrl`。托管的 ingress 隧道省略 `originUrl` 以保留规则配置；传入源站地址会被拒绝。凭据 UUID 须匹配目标隧道，并核验远端账户。替换凭据前须停止本机隧道。
+
+View 包含 `id`、`name`、可选 `displayName`、`configMode`、简单模式的 `originUrl`、规则模式的 `ingress` / `ingressRuleCount` / `ingressHosts`、`protocol`、`revision`、`ownership`、`localConfigState`、`runtimeMode`、`localRuntimeState`、`autoStart`、`remoteState`、`connections`、`credentialsPresent`、`restartRequired`、`createdAt`、`updatedAt`，以及可选 `lastError`、`dnsRoutes`、`remoteCreatedAt`。`ownership` 为 `managed`、`external`、`remote_only`；`stale` 属于列表快照，不是单条字段。本机运行与远端连接健康分开表示。
 
 删除默认保留 DNS。`partial` 可能表示远端删除成功但本地清理未完成，检查 `result` 后才使用清理接口；不要重复删除远端。
 
@@ -202,7 +224,7 @@ Task 字段：`taskId`、`kind`、`targetId`、`state`、`phase`、`canCancel`�
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
-| `GET /api/cloudflared/status` | `installed`、`usable`、`currentVersion`、`platform`、`binaryMode`、`installMethod`、`capabilities`（`json`、`login`、`noAutoUpdate`）、可选 `error` |
+| `GET /api/cloudflared/status` | `installed`、`usable`、`currentVersion`、`platform`、`binaryMode`、`installMethod`、`capabilities`（`json`、`login`、`noAutoUpdate`、`ingress`）、可选 `error` |
 | `GET /api/cloudflared/releases` | `{ "items": [Release] }`；Termux pkg 模式返回 `422 package_managed` |
 | `GET /api/cloudflared/update?version=...` | 检查最新或指定版本，返回 UpdateInfo，不安装 |
 | `POST /api/cloudflared/install` | `version`、可选 `packageVersion`、`source`、`restartRunning`、`confirmStopped`；返回 `202 Task` |

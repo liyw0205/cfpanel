@@ -83,8 +83,8 @@ func (s *Server) cloudflareAPI(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func credentialUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	r.Body = http.MaxBytesReader(w, r.Body, cloudflared.CredentialLimit+(16<<10))
+func singleFileUpload(w http.ResponseWriter, r *http.Request, limit int64, label string) ([]byte, bool) {
+	r.Body = http.MaxBytesReader(w, r.Body, limit+(16<<10))
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 		fail(w, 415, "content_type", "multipart/form-data required")
 		return nil, false
@@ -96,7 +96,7 @@ func credentialUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	}
 	part, err := reader.NextPart()
 	if err != nil {
-		fail(w, 400, "invalid_input", "one credential file required")
+		fail(w, 400, "invalid_input", "one file required")
 		return nil, false
 	}
 	defer part.Close()
@@ -104,9 +104,9 @@ func credentialUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 		fail(w, 400, "invalid_input", "file field required")
 		return nil, false
 	}
-	b, err := io.ReadAll(io.LimitReader(part, cloudflared.CredentialLimit+1))
-	if err != nil || len(b) > cloudflared.CredentialLimit {
-		fail(w, 413, "upload_too_large", "credential limit is 64 KiB")
+	b, err := io.ReadAll(io.LimitReader(part, limit+1))
+	if err != nil || int64(len(b)) > limit {
+		fail(w, 413, "upload_too_large", label+" limit is 64 KiB")
 		return nil, false
 	}
 	if _, err := reader.NextPart(); err != io.EOF {
@@ -116,8 +116,47 @@ func credentialUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	return b, true
 }
 
+func credentialUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	return singleFileUpload(w, r, cloudflared.CredentialLimit, "credential")
+}
+
 func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	a := s.App
+	if r.URL.Path == "/api/tunnels/ingress/validate" && r.Method == "POST" {
+		var body struct {
+			ConfigMode string          `json:"configMode"`
+			OriginURL  string          `json:"originUrl"`
+			Ingress    *tunnel.Ingress `json:"ingress"`
+			Protocol   string          `json:"protocol"`
+			SampleURL  string          `json:"sampleUrl"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		routing := tunnel.Routing{ConfigMode: body.ConfigMode, OriginURL: body.OriginURL, Ingress: body.Ingress}
+		if routing.ConfigMode != tunnel.RoutingIngress {
+			fail(w, 400, "invalid_input", "ingress mode is required")
+			return
+		}
+		if _, err := tunnel.NormalizeRouting(routing); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		if body.Protocol == "" {
+			body.Protocol = "auto"
+		}
+		if !tunnel.ValidProtocol(body.Protocol) {
+			fail(w, 400, "invalid_input", "invalid tunnel protocol")
+			return
+		}
+		s.startTask(w, r, "tunnel.ingress.validate", "tunnel:create:ingress", body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			if err := run.Phase("validating_ingress", true); err != nil {
+				return nil, err
+			}
+			return a.Tunnels.ValidateIngress(ctx, "", 0, body.Protocol, routing, body.SampleURL)
+		})
+		return
+	}
 	if r.URL.Path == "/api/tunnels/refresh/automatic" && r.Method == "POST" {
 		s.automaticRemoteRefresh(w, r)
 		return
@@ -179,6 +218,63 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) > 0 && cloudflared.ValidUUID(parts[0]) {
 		id := parts[0]
+		if len(parts) == 3 && parts[1] == "ingress" && parts[2] == "validate" && r.Method == "POST" {
+			var body struct {
+				Revision   int64           `json:"revision"`
+				ConfigMode string          `json:"configMode"`
+				Ingress    *tunnel.Ingress `json:"ingress"`
+				Protocol   string          `json:"protocol"`
+				SampleURL  string          `json:"sampleUrl"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			routing := tunnel.Routing{ConfigMode: body.ConfigMode, Ingress: body.Ingress}
+			if routing.ConfigMode != tunnel.RoutingIngress || body.Revision < 1 || !tunnel.ValidProtocol(body.Protocol) {
+				fail(w, 400, "invalid_input", "revision, ingress mode and protocol are required")
+				return
+			}
+			if _, err := tunnel.NormalizeRouting(routing); err != nil {
+				errorResponse(w, err)
+				return
+			}
+			if _, err := a.Tunnels.Get(id); err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			s.startTask(w, r, "tunnel.ingress.validate", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				if err := run.Phase("validating_ingress", true); err != nil {
+					return nil, err
+				}
+				return a.Tunnels.ValidateIngress(ctx, id, body.Revision, body.Protocol, routing, body.SampleURL)
+			})
+			return
+		}
+		if len(parts) == 4 && parts[1] == "ingress" && parts[2] == "import" && parts[3] == "preview" && r.Method == "POST" {
+			revision, err := strconv.ParseInt(r.URL.Query().Get("revision"), 10, 64)
+			if err != nil || revision < 1 {
+				fail(w, 400, "invalid_input", "revision required")
+				return
+			}
+			data, ok := singleFileUpload(w, r, tunnel.RoutingLimit, "YAML configuration")
+			if !ok {
+				return
+			}
+			h := sha256.Sum256(data)
+			params := map[string]any{"revision": revision, "hash": hex.EncodeToString(h[:])}
+			s.startTask(w, r, "tunnel.ingress.import.preview", id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				if err := run.Phase("validating_ingress_import", true); err != nil {
+					return nil, err
+				}
+				if item, err := a.Tunnels.Get(id); err != nil {
+					return nil, err
+				} else if item.Revision != revision {
+					return nil, config.ErrRevision
+				}
+				return a.Tunnels.PreviewIngressImport(ctx, id, revision, data)
+			})
+			return
+		}
 		if len(parts) == 3 && parts[1] == "logs" && parts[2] == "events" && r.Method == "GET" {
 			s.tunnelLogEvents(w, r, id)
 			return
@@ -256,7 +352,7 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.startTask(w, r, "tunnel.configure", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-				return a.Tunnels.Patch(run, id, body)
+				return a.Tunnels.Patch(ctx, run, id, body)
 			})
 			return
 		}

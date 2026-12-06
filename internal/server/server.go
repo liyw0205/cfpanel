@@ -68,6 +68,11 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 	respond(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 func errorResponse(w http.ResponseWriter, err error) {
+	var routingErr *tunnel.RoutingValidationError
+	if errors.As(err, &routingErr) {
+		respond(w, 400, map[string]any{"error": map[string]string{"code": "invalid_input", "message": routingErr.Error()}, "issues": routingErr.Issues})
+		return
+	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
 	case errors.Is(err, backup.ErrRecoveryRequired):
@@ -105,6 +110,10 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 422, "no_release", err.Error()
 	case errors.Is(err, cloudflared.ErrNotAuthorized), errors.Is(err, cloudflared.ErrUnavailable):
 		status, code, message = 422, "cloudflare_not_ready", err.Error()
+	case errors.Is(err, cloudflared.ErrIngressUnavailable):
+		status, code, message = 422, "ingress_unavailable", "当前 cloudflared 不支持 ingress 校验，请先更新二进制"
+	case errors.Is(err, cloudflared.ErrIngressInvalid):
+		status, code, message = 422, "ingress_rejected", "cloudflared 拒绝此 ingress 配置或样例 URL"
 	case errors.Is(err, cloudflared.ErrInvalidCredentials):
 		status, code, message = 400, "invalid_credentials", err.Error()
 	case errors.Is(err, tunnel.ErrInvalidInput):

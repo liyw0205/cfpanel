@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -183,7 +184,15 @@ func (m *Manager) recoverCreateFiles(intent createIntent, remote cloudflared.Rem
 	} else if err := m.store.Write(credentialPath, stagedCredentials); err != nil {
 		return State{}, err
 	}
-	wantConfig := m.configYAML(remote.ID, intent.Input.OriginURL, intent.Input.Protocol)
+	routing := Routing{ConfigMode: routingMode(intent.Input.ConfigMode), OriginURL: intent.Input.OriginURL, Ingress: intent.Input.Ingress}
+	routing, err = normalizeRouting(routing)
+	if err != nil {
+		return State{}, err
+	}
+	wantConfig, err := m.configYAMLFor(remote.ID, intent.Input.Protocol, routing)
+	if err != nil {
+		return State{}, err
+	}
 	configPath := filepath.Join(base, "config.yml")
 	if existing, err := m.store.Read(configPath, 64<<10); err == nil {
 		if string(existing) != string(wantConfig) {
@@ -194,12 +203,12 @@ func (m *Manager) recoverCreateFiles(intent createIntent, remote cloudflared.Rem
 	} else if err := m.store.Write(configPath, wantConfig); err != nil {
 		return State{}, err
 	}
-	state := State{ID: remote.ID, Name: remote.Name, OriginURL: intent.Input.OriginURL, Protocol: intent.Input.Protocol, Revision: 1,
+	state := State{ID: remote.ID, Name: remote.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, Protocol: intent.Input.Protocol, Revision: 1,
 		Ownership: "managed", ConfigState: "valid", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped",
 		AutoStart: intent.Input.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections,
 		CredentialsPresent: true, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
 	if existing, err := readState(m.store, remote.ID); err == nil {
-		if existing.Ownership != "managed" || existing.Name != remote.Name || existing.OriginURL != state.OriginURL || existing.Protocol != state.Protocol || existing.AutoStart != state.AutoStart || existing.RuntimeMode != state.RuntimeMode {
+		if existing.Ownership != "managed" || existing.Name != remote.Name || existing.OriginURL != state.OriginURL || existing.ConfigMode != state.ConfigMode || !reflect.DeepEqual(existing.Ingress, state.Ingress) || existing.Protocol != state.Protocol || existing.AutoStart != state.AutoStart || existing.RuntimeMode != state.RuntimeMode {
 			return State{}, errors.New("local tunnel state conflicts with recovered creation")
 		}
 		state = existing

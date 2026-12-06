@@ -253,7 +253,9 @@ func TestProcessActionsDoNotChangeAutostartAndRestartRequired(t *testing.T) {
 		return f.manager.Start(ctx, r, testID, 2)
 	}))
 	p := Patch{Revision: 2, OriginURL: "http://[::1]:9090/path?q=hello", Protocol: "http2", DisplayName: "display"}
-	requireSuccess(t, workTask(t, f, "tunnel.configure", func(_ context.Context, r *tasks.Run) (map[string]any, error) { return f.manager.Patch(r, testID, p) }))
+	requireSuccess(t, workTask(t, f, "tunnel.configure", func(ctx context.Context, r *tasks.Run) (map[string]any, error) {
+		return f.manager.Patch(ctx, r, testID, p)
+	}))
 	item, _ = f.manager.Get(testID)
 	if !item.RestartRequired {
 		t.Fatal("running configuration change did not require restart")

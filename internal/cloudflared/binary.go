@@ -20,6 +20,7 @@ type Capabilities struct {
 	JSON         bool `json:"json"`
 	Login        bool `json:"login"`
 	NoAutoUpdate bool `json:"noAutoUpdate"`
+	Ingress      bool `json:"ingress"`
 }
 type Status struct {
 	Installed      bool         `json:"installed"`
@@ -150,6 +151,11 @@ func InspectBinary(ctx context.Context, binary string) (string, Capabilities, er
 	caps := Capabilities{JSON: bytes.Contains(create, []byte("--output")) && bytes.Contains(list, []byte("--output")), Login: bytes.Contains(help, []byte("login")), NoAutoUpdate: bytes.Contains(global, []byte("--no-autoupdate")) || bytes.Contains(help, []byte("--no-autoupdate"))}
 	if !caps.JSON || !caps.Login || !caps.NoAutoUpdate {
 		return version, caps, errors.New("cloudflared lacks required JSON, login or no-autoupdate capability")
+	}
+	if bytes.Contains(help, []byte("ingress")) {
+		if ingress, err := command(ctx, binary, "tunnel", "ingress", "--help"); err == nil {
+			caps.Ingress = bytes.Contains(ingress, []byte("validate")) && bytes.Contains(ingress, []byte("rule"))
+		}
 	}
 	return version, caps, nil
 }

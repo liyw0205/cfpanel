@@ -81,7 +81,12 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 		if json.Unmarshal(b, &state) != nil || !cloudflared.ValidUUID(id) || state.ID != id || state.Ownership != "managed" || !safeBackupName(state.Name) || state.Revision < 1 || state.Revision == math.MaxInt64 || !validProtocol(state.Protocol) {
 			return nil, ErrInvalidInput
 		}
-		if err := ValidateInput(Input{Name: state.Name, OriginURL: state.OriginURL, Protocol: state.Protocol}); err != nil {
+		routing, err := stateRouting(state)
+		if err != nil {
+			return nil, err
+		}
+		state.ConfigMode, state.OriginURL, state.Ingress = routing.ConfigMode, routing.OriginURL, routing.Ingress
+		if err := ValidateInput(Input{Name: state.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, Protocol: state.Protocol}); err != nil {
 			return nil, err
 		}
 		if len(state.DisplayName) > 128 || !safeDisplayName(state.DisplayName) || len(state.DNSRoutes) > 256 {
@@ -109,7 +114,11 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 		state.RestartRequired, state.LastError = false, ""
 		state.UpdatedAt = time.Now().UTC()
 		result[name], _ = json.Marshal(state)
-		result[root+"config.yml"] = m.configYAML(id, state.OriginURL, state.Protocol)
+		configData, err := m.configYAMLFor(id, state.Protocol, routing)
+		if err != nil {
+			return nil, err
+		}
+		result[root+"config.yml"] = configData
 	}
 	for name := range files {
 		if strings.HasSuffix(name, "/credentials.json") && files[strings.TrimSuffix(name, "credentials.json")+"state.json"] == nil {

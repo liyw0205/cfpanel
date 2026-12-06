@@ -78,9 +78,12 @@ func (m *Manager) VerifySwitch(plan BinarySwitchPlan, installedNew bool) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		version, _, err := m.Inspect(ctx, m.Binary())
+		version, capabilities, err := m.Inspect(ctx, m.Binary())
 		if err != nil {
 			return err
+		}
+		if installedNew && m.RequiresIngress != nil && m.RequiresIngress() && !capabilities.Ingress {
+			return errors.New("installed cloudflared lacks ingress required by a managed tunnel")
 		}
 		installed, err := m.Package.InstalledVersion(ctx)
 		if err != nil {

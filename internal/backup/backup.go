@@ -130,7 +130,7 @@ func Pack(files map[string][]byte, version string) ([]byte, error) {
 	if files["config.json"] == nil || len(files) > maxFiles {
 		return nil, ErrInvalid
 	}
-	manifest := Manifest{Schema: 1, Version: version, CreatedAt: time.Now().UTC(), Files: map[string]string{}}
+	manifest := Manifest{Schema: 2, Version: version, CreatedAt: time.Now().UTC(), Files: map[string]string{}}
 	names := make([]string, 0, len(files))
 	var total int64
 	for name, data := range files {
@@ -204,7 +204,7 @@ func Parse(data []byte) (map[string][]byte, Manifest, error) {
 		}
 		files[file.Name] = b
 	}
-	if json.Unmarshal(files["backup.json"], &manifest) != nil || manifest.Schema != 1 || manifest.CreatedAt.IsZero() || files["config.json"] == nil || len(manifest.Files) != len(files)-1 {
+	if json.Unmarshal(files["backup.json"], &manifest) != nil || (manifest.Schema != 1 && manifest.Schema != 2) || manifest.CreatedAt.IsZero() || files["config.json"] == nil || len(manifest.Files) != len(files)-1 {
 		return nil, manifest, ErrInvalid
 	}
 	delete(files, "backup.json")

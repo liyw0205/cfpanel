@@ -46,7 +46,7 @@ const locallyRunning = computed(() => tunnelSnapshot.value?.items.filter(item =>
 const knownRemoteTunnels = computed(() => tunnelSnapshot.value?.items.filter(item => item.remoteState !== 'unknown') || [])
 const remoteConnections = computed(() => knownRemoteTunnels.value.reduce((total, item) => total + item.connections, 0))
 const remoteStatsKnown = computed(() => !!tunnelSnapshot.value?.checkedAt && !tunnelSnapshot.value.checkedAt.startsWith('0001'))
-const accountBusy = computed(() => backupBusy.value || running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'cloudflare.dns', 'tunnel.create', 'tunnel.create.recover', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
+const accountBusy = computed(() => backupBusy.value || running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'cloudflare.dns', 'tunnel.create', 'tunnel.create.recover', 'tunnel.configure', 'tunnel.ingress.validate', 'tunnel.ingress.import.preview', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
 const remoteRequestPending = ref(false)
 const remoteRefreshing = computed(() => remoteRequestPending.value || running.value.some(task => task.kind === 'cloudflare.refresh'))
 const remoteNotice = computed(() => remoteRefreshing.value ? '正在刷新远端状态' : tunnelSnapshot.value?.error ? '远端状态暂未更新，显示上次结果' : cloudflare.value?.certificatePresent ? '等待刷新远端状态' : '授权后读取远端状态')

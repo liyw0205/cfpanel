@@ -14,8 +14,11 @@ export type Status = { version: string; instanceId: string; port: number; config
 export type PanelServiceStatus = { supported: boolean; installed: boolean; available: boolean; enabled: boolean; bootReady: boolean; scope?: string; unit?: string; error?: string }
 export type AuthorizationStatus = { state: string; certificatePresent: boolean; accountId?: string; checkedAt: string; stale: boolean; error?: string }
 export type RemoteTunnel = { id: string; name: string; createdAt: string; connections: number; remoteState: string }
+export type IngressRule = { id: string; hostname?: string; path?: string; service: string }
+export type IngressConfig = { rules: IngressRule[]; fallback: { service: string } }
 export type TunnelView = RemoteTunnel & {
-  displayName?: string; originUrl: string; protocol: string; revision: number
+  displayName?: string; originUrl: string; configMode?: 'simple' | 'ingress'; ingress?: IngressConfig
+  ingressRuleCount?: number; ingressHosts?: string[]; protocol: string; revision: number
   ownership: 'managed' | 'external' | 'remote_only'; localConfigState: string
   runtimeMode: string; localRuntimeState: string; autoStart: boolean
   credentialsPresent: boolean; restartRequired: boolean; updatedAt: string

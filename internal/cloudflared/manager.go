@@ -33,22 +33,24 @@ type Info struct {
 	PackageVersion string    `json:"packageVersion,omitempty"`
 }
 type Manager struct {
-	Store         *store.Store
-	Config        func() config.Config
-	Releases      ReleaseClient
-	Inspect       func(context.Context, string) (string, Capabilities, error)
-	AssetName     string
-	Package       *PackageManager
-	BeforeInstall func() error
-	SwitchRuntime func(context.Context, *tasks.Run, bool, BinarySwitchPlan, func() error, func() error) (map[string]any, error)
-	mu            sync.Mutex
-	status        Status
-	statusAt      time.Time
-	info          Info
+	Store           *store.Store
+	Config          func() config.Config
+	Releases        ReleaseClient
+	Inspect         func(context.Context, string) (string, Capabilities, error)
+	Execute         ExecuteFunc
+	AssetName       string
+	Package         *PackageManager
+	BeforeInstall   func() error
+	RequiresIngress func() bool
+	SwitchRuntime   func(context.Context, *tasks.Run, bool, BinarySwitchPlan, func() error, func() error) (map[string]any, error)
+	mu              sync.Mutex
+	status          Status
+	statusAt        time.Time
+	info            Info
 }
 
 func New(s *store.Store, cfg func() config.Config) (*Manager, error) {
-	m := &Manager{Store: s, Config: cfg, Inspect: InspectBinary, AssetName: NativeAsset()}
+	m := &Manager{Store: s, Config: cfg, Inspect: InspectBinary, Execute: Execute, AssetName: NativeAsset()}
 	if runtime.GOOS == "android" && filepath.IsAbs(os.Getenv("PREFIX")) {
 		m.Package = NewPackageManager(os.Getenv("PREFIX"))
 	}
@@ -340,9 +342,12 @@ func (m *Manager) Install(ctx context.Context, run *tasks.Run, tag, sourceID str
 	if err := os.Chmod(staged, 0755); err != nil {
 		return nil, err
 	}
-	version, _, err := m.Inspect(ctx, staged)
+	version, capabilities, err := m.Inspect(ctx, staged)
 	if err != nil {
 		return nil, err
+	}
+	if m.RequiresIngress != nil && m.RequiresIngress() && !capabilities.Ingress {
+		return nil, errors.New("downloaded cloudflared does not support ingress required by a managed tunnel")
 	}
 	if Compare(version, r.Tag) != 0 {
 		return nil, errors.New("downloaded binary version does not match release")

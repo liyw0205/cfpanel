@@ -105,6 +105,8 @@ func Open(dir, version string) (a *App, err error) {
 		tm.Close()
 		return nil, err
 	}
+	a.Tunnels.SetIngressSchemaUpgrade(a.UpgradeIngressSchema)
+	cf.RequiresIngress = a.Tunnels.HasIngressRouting
 	cf.SwitchRuntime = a.Tunnels.SwitchBinary
 	cf.BeforeInstall = func() error {
 		if err := backup.CheckPending(s); err != nil {
@@ -164,6 +166,32 @@ func (a *App) PublicConfig() config.Config {
 	c.Cloudflared.ExternalPath = ""
 	return c
 }
+
+func (a *App) UpgradeIngressSchema() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := backup.CheckPending(a.Store); err != nil {
+		return err
+	}
+	if a.Updater != nil && a.Updater.Busy() {
+		return tasks.ErrBusy
+	}
+	if a.config.SchemaVersion >= 2 {
+		return nil
+	}
+	next := a.config
+	next.SchemaVersion = 2
+	next.Revision++
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	if err := a.Store.WriteJSON("config.json", next); err != nil {
+		return err
+	}
+	a.config = next
+	return nil
+}
+
 func (a *App) Patch(c config.Config, local bool) (config.Config, bool, error) {
 	a.mu.Lock()
 	if err := backup.CheckPending(a.Store); err != nil {

@@ -7,6 +7,8 @@ type State struct {
 	Name               string    `json:"name"`
 	DisplayName        string    `json:"displayName,omitempty"`
 	OriginURL          string    `json:"originUrl"`
+	ConfigMode         string    `json:"configMode,omitempty"`
+	Ingress            *Ingress  `json:"ingress,omitempty"`
 	Protocol           string    `json:"protocol"`
 	Revision           int64     `json:"revision"`
 	Ownership          string    `json:"ownership"`
@@ -18,6 +20,8 @@ type State struct {
 	Connections        int       `json:"connections"`
 	CredentialsPresent bool      `json:"credentialsPresent"`
 	RestartRequired    bool      `json:"restartRequired"`
+	IngressRuleCount   int       `json:"ingressRuleCount,omitempty"`
+	IngressHosts       []string  `json:"ingressHosts,omitempty"`
 	CreatedAt          time.Time `json:"createdAt"`
 	UpdatedAt          time.Time `json:"updatedAt"`
 	LastError          string    `json:"lastError,omitempty"`
@@ -25,21 +29,26 @@ type State struct {
 }
 
 type Input struct {
-	Name                string `json:"name"`
-	OriginURL           string `json:"originUrl"`
-	Protocol            string `json:"protocol"`
-	AutoStart           bool   `json:"autoStart"`
-	StartAfterCreate    bool   `json:"startAfterCreate"`
-	Domain              string `json:"domain"`
-	OverwriteDNS        bool   `json:"overwriteDNS"`
-	ConfirmOverwriteDNS bool   `json:"confirmOverwriteDNS"`
+	Name                string   `json:"name"`
+	OriginURL           string   `json:"originUrl"`
+	ConfigMode          string   `json:"configMode,omitempty"`
+	Ingress             *Ingress `json:"ingress,omitempty"`
+	Protocol            string   `json:"protocol"`
+	AutoStart           bool     `json:"autoStart"`
+	StartAfterCreate    bool     `json:"startAfterCreate"`
+	Domain              string   `json:"domain"`
+	OverwriteDNS        bool     `json:"overwriteDNS"`
+	ConfirmOverwriteDNS bool     `json:"confirmOverwriteDNS"`
 }
 
 type Patch struct {
-	Revision    int64  `json:"revision"`
-	OriginURL   string `json:"originUrl"`
-	Protocol    string `json:"protocol"`
-	DisplayName string `json:"displayName"`
+	Revision          int64    `json:"revision"`
+	ConfigMode        string   `json:"configMode,omitempty"`
+	Ingress           *Ingress `json:"ingress,omitempty"`
+	ConfirmModeChange bool     `json:"confirmModeChange,omitempty"`
+	OriginURL         string   `json:"originUrl"`
+	Protocol          string   `json:"protocol"`
+	DisplayName       string   `json:"displayName"`
 }
 
 type View struct {

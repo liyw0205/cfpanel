@@ -40,6 +40,7 @@ type Manager struct {
 	locks         map[string]*sync.Mutex
 	maintenance   sync.RWMutex
 	drainInterval time.Duration
+	schemaUpgrade func() error
 }
 
 func New(s *store.Store, account *cloudflared.Account, binary *cloudflared.Manager, cfg func() config.Config) (*Manager, error) {
@@ -62,6 +63,7 @@ func (m *Manager) tunnelLock(id string) func() {
 	return func() { lock.Unlock(); m.maintenance.RUnlock() }
 }
 func validProtocol(v string) bool { return v == "auto" || v == "quic" || v == "http2" }
+func ValidProtocol(v string) bool { return validProtocol(v) }
 func validDomain(domain string) bool {
 	if len(domain) > 253 || strings.HasSuffix(domain, ".") {
 		return false
@@ -82,8 +84,18 @@ func ValidateInput(in Input) error {
 	if !namePattern.MatchString(in.Name) || cloudflared.ValidUUID(strings.ToLower(in.Name)) {
 		return errors.New("invalid tunnel name")
 	}
-	if !config.ValidOrigin(in.OriginURL) {
-		return errors.New("origin URL must be valid HTTP(S) without credentials")
+	mode := routingMode(in.ConfigMode)
+	if mode != RoutingSimple && mode != RoutingIngress {
+		return ErrInvalidInput
+	}
+	if mode == RoutingSimple {
+		if !config.ValidOrigin(in.OriginURL) || in.Ingress != nil {
+			return ErrInvalidInput
+		}
+	} else if in.OriginURL != "" || in.Ingress == nil {
+		return ErrInvalidInput
+	} else if _, err := normalizeRouting(Routing{ConfigMode: mode, Ingress: in.Ingress}); err != nil {
+		return err
 	}
 	if !validProtocol(in.Protocol) {
 		return errors.New("invalid tunnel protocol")
@@ -110,20 +122,139 @@ func (m *Manager) configYAML(id, origin, protocol string) []byte {
 	}{id, cred, origin, protocol}, "", "  ")
 	return append(b, '\n')
 }
+
+func (m *Manager) SetIngressSchemaUpgrade(upgrade func() error) { m.schemaUpgrade = upgrade }
+
+func (m *Manager) HasIngressRouting() bool {
+	entries, err := os.ReadDir(m.store.Path("tunnels"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		return true
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !cloudflared.ValidUUID(entry.Name()) {
+			continue
+		}
+		state, err := readState(m.store, entry.Name())
+		if err != nil || state.ConfigMode != "" && state.ConfigMode != RoutingSimple && state.ConfigMode != RoutingIngress {
+			return true
+		}
+		if state.ConfigMode == RoutingIngress {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) validateIngress(ctx context.Context, id, protocol string, routing Routing, sample string) (*cloudflared.IngressMatch, error) {
+	configData, err := m.configYAMLFor(id, protocol, routing)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join("tmp", "ingress-validate-"+store.Secret()[:24])
+	if _, err := m.store.Mkdir(dir); err != nil {
+		return nil, err
+	}
+	defer func() { _ = m.store.RemoveTree(dir) }()
+	configPath := m.store.Path(filepath.Join(dir, "config.yml"))
+	if err := m.store.Write(filepath.Join(dir, "config.yml"), configData); err != nil {
+		return nil, err
+	}
+	home, err := m.store.Mkdir(filepath.Join(dir, "home"))
+	if err != nil {
+		return nil, err
+	}
+	return m.binary.ValidateIngress(ctx, configPath, home, sample)
+}
+
+func (m *Manager) ValidateIngress(ctx context.Context, id string, revision int64, protocol string, routing Routing, sample string) (map[string]any, error) {
+	if protocol == "" {
+		protocol = "auto"
+	}
+	if !validProtocol(protocol) {
+		return nil, ErrInvalidInput
+	}
+	if id != "" {
+		item, err := m.Get(id)
+		if err != nil {
+			return nil, err
+		}
+		if revision < 1 || item.Revision != revision {
+			return nil, config.ErrRevision
+		}
+	}
+	if routingMode(routing.ConfigMode) != RoutingIngress {
+		return nil, ErrInvalidInput
+	}
+	routing, err := normalizeRouting(routing)
+	if err != nil {
+		return nil, err
+	}
+	if id == "" {
+		id = "00000000-0000-4000-8000-000000000001"
+	}
+	match, err := m.validateIngress(ctx, id, protocol, routing, sample)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"valid": true}
+	result["routing"] = routing
+	if match != nil {
+		matched := map[string]any{"ruleIndex": match.RuleIndex}
+		if match.RuleIndex < len(routing.Ingress.Rules) {
+			rule := routing.Ingress.Rules[match.RuleIndex]
+			matched["ruleId"], matched["service"] = rule.ID, rule.Service
+		} else {
+			matched["fallback"], matched["service"] = true, routing.Ingress.Fallback.Service
+		}
+		result["match"] = matched
+	}
+	return result, nil
+}
+
+func (m *Manager) PreviewIngressImport(ctx context.Context, id string, revision int64, data []byte) (map[string]any, error) {
+	if id != "" {
+		item, err := m.Get(id)
+		if err != nil {
+			return nil, err
+		}
+		if revision < 1 || item.Revision != revision {
+			return nil, config.ErrRevision
+		}
+	}
+	configID := id
+	if configID == "" {
+		configID = "00000000-0000-4000-8000-000000000001"
+	}
+	parsed, err := importIngressYAML(data, configID)
+	if err != nil {
+		return nil, err
+	}
+	if parsed.ConfigMode == RoutingIngress {
+		if _, err := m.validateIngress(ctx, configID, parsed.Protocol, parsed.Routing, ""); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"valid": true, "routing": parsed.Routing, "protocol": parsed.Protocol, "credentialsReplaced": parsed.CredentialsReplaced}, nil
+}
 func credentialMatches(data []byte, id string) bool {
 	_, err := cloudflared.ParseTunnelCredentials(data, id)
 	return err == nil
 }
 
 func (m *Manager) localConfigState(st State) string {
-	if !config.ValidOrigin(st.OriginURL) || !validProtocol(st.Protocol) {
+	routing, err := stateRouting(st)
+	if err != nil || !validProtocol(st.Protocol) {
 		return "invalid"
 	}
 	b, err := m.store.Read(filepath.Join("tunnels", st.ID, "config.yml"), 64<<10)
 	if err != nil {
 		return "missing"
 	}
-	if string(b) != string(m.configYAML(st.ID, st.OriginURL, st.Protocol)) {
+	want, err := m.configYAMLFor(st.ID, st.Protocol, routing)
+	if err != nil || string(b) != string(want) {
 		return "invalid"
 	}
 	if !credentialMatchesFile(m.store, st.ID) {
@@ -131,6 +262,16 @@ func (m *Manager) localConfigState(st State) string {
 	}
 	return "valid"
 }
+
+func stateRouting(st State) (Routing, error) {
+	routing := Routing{ConfigMode: routingMode(st.ConfigMode), OriginURL: st.OriginURL, Ingress: st.Ingress}
+	return normalizeRouting(routing)
+}
+
+func (m *Manager) configYAMLFor(id, protocol string, routing Routing) ([]byte, error) {
+	return routingYAML(id, m.store.Path(filepath.Join("tunnels", id, "credentials.json")), protocol, routing)
+}
+
 func (m *Manager) stateFor(remote cloudflared.RemoteTunnel, st State) View {
 	if st.ID == "" {
 		st = State{ID: remote.ID, Name: remote.Name, Revision: 1, Ownership: "remote_only", ConfigState: "missing_credentials", RuntimeMode: "none", AutoStart: false}
@@ -153,6 +294,15 @@ func (m *Manager) stateFor(remote cloudflared.RemoteTunnel, st State) View {
 		}
 	}
 	st.RuntimeState = state
+	if st.ConfigMode == RoutingIngress && st.Ingress != nil {
+		st.IngressRuleCount = len(st.Ingress.Rules)
+		for _, rule := range st.Ingress.Rules {
+			if rule.Hostname != "" && !slices.Contains(st.IngressHosts, rule.Hostname) {
+				st.IngressHosts = append(st.IngressHosts, rule.Hostname)
+			}
+		}
+		slices.Sort(st.IngressHosts)
+	}
 	if lastErr != "" {
 		st.LastError = lastErr
 	}
@@ -251,6 +401,24 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if !m.binary.Status(ctx).Usable {
 		return nil, cloudflared.ErrUnavailable
 	}
+	routing := Routing{ConfigMode: routingMode(in.ConfigMode), OriginURL: in.OriginURL, Ingress: in.Ingress}
+	routing, err := normalizeRouting(routing)
+	if err != nil {
+		return nil, err
+	}
+	if routing.ConfigMode == RoutingIngress {
+		if err := run.Phase("validating_ingress", true); err != nil {
+			return nil, err
+		}
+		if _, err := m.validateIngress(ctx, "00000000-0000-4000-8000-000000000001", in.Protocol, routing, ""); err != nil {
+			return nil, err
+		}
+		if m.schemaUpgrade != nil {
+			if err := m.schemaUpgrade(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := run.Phase("checking_remote_name", true); err != nil {
 		return nil, err
 	}
@@ -321,14 +489,18 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if _, err := m.store.Mkdir(base); err != nil {
 		return partial(err)
 	}
-	state := State{ID: remote.ID, Name: remote.Name, OriginURL: in.OriginURL, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
+	state := State{ID: remote.ID, Name: remote.Name, OriginURL: in.OriginURL, ConfigMode: routing.ConfigMode, Ingress: in.Ingress, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
 	if err := writeState(m.store, state); err != nil {
 		return partial(err)
 	}
 	if err := m.store.Write(filepath.Join(base, "credentials.json"), credentials); err != nil {
 		return partial(err)
 	}
-	if err := m.store.Write(filepath.Join(base, "config.yml"), m.configYAML(remote.ID, in.OriginURL, in.Protocol)); err != nil {
+	configData, err := m.configYAMLFor(remote.ID, in.Protocol, routing)
+	if err != nil {
+		return partial(err)
+	}
+	if err := m.store.Write(filepath.Join(base, "config.yml"), configData); err != nil {
 		return partial(err)
 	}
 	state.ConfigState, state.CredentialsPresent = "valid", true
@@ -633,7 +805,7 @@ func runtimeIsActive(state string) bool {
 	return state == "running" || state == "starting" || state == "stopping" || state == "backoff"
 }
 
-func (m *Manager) Patch(run *tasks.Run, id string, p Patch) (map[string]any, error) {
+func (m *Manager) Patch(ctx context.Context, run *tasks.Run, id string, p Patch) (map[string]any, error) {
 	unlock := m.tunnelLock(id)
 	defer unlock()
 	if err := run.Phase("saving_configuration", false); err != nil {
@@ -649,8 +821,16 @@ func (m *Manager) Patch(run *tasks.Run, id string, p Patch) (map[string]any, err
 	if state.Ownership != "managed" {
 		return nil, ErrNotManaged
 	}
-	if p.OriginURL != "" && !config.ValidOrigin(p.OriginURL) {
-		return nil, errors.New("invalid origin URL")
+	currentMode := routingMode(state.ConfigMode)
+	if state.ConfigMode == RoutingIngress && p.ConfigMode == "" {
+		return nil, errors.New("ingress updates require an explicit routing mode")
+	}
+	targetMode := p.ConfigMode
+	if targetMode == "" {
+		targetMode = RoutingSimple
+	}
+	if targetMode != currentMode && !p.ConfirmModeChange {
+		return nil, errors.New("changing tunnel routing mode requires explicit confirmation")
 	}
 	if p.Protocol != "" && !validProtocol(p.Protocol) {
 		return nil, errors.New("invalid tunnel protocol")
@@ -658,15 +838,38 @@ func (m *Manager) Patch(run *tasks.Run, id string, p Patch) (map[string]any, err
 	if len(p.DisplayName) > 128 || !safeDisplayName(p.DisplayName) {
 		return nil, errors.New("invalid display name")
 	}
+	state.ConfigMode = targetMode
+	state.Ingress = p.Ingress
+	if targetMode == RoutingSimple {
+		state.Ingress = nil
+	}
 	if p.OriginURL != "" {
 		state.OriginURL = p.OriginURL
+	}
+	if targetMode == RoutingIngress {
+		state.OriginURL = ""
 	}
 	if p.Protocol != "" {
 		state.Protocol = p.Protocol
 	}
 	state.DisplayName = p.DisplayName
-	if !config.ValidOrigin(state.OriginURL) || !validProtocol(state.Protocol) {
+	routing, err := stateRouting(state)
+	if err != nil || !validProtocol(state.Protocol) {
 		return nil, ErrInvalidInput
+	}
+	state.ConfigMode, state.OriginURL, state.Ingress = routing.ConfigMode, routing.OriginURL, routing.Ingress
+	if targetMode == RoutingIngress {
+		if err := run.Phase("validating_ingress", true); err != nil {
+			return nil, err
+		}
+		if _, err := m.validateIngress(ctx, id, state.Protocol, routing, ""); err != nil {
+			return nil, err
+		}
+		if m.schemaUpgrade != nil {
+			if err := m.schemaUpgrade(); err != nil {
+				return nil, err
+			}
+		}
 	}
 	configPath := filepath.Join("tunnels", id, "config.yml")
 	oldConfig, readErr := m.store.Read(configPath, 64<<10)
@@ -675,7 +878,11 @@ func (m *Manager) Patch(run *tasks.Run, id string, p Patch) (map[string]any, err
 	}
 	state.Revision++
 	state.RestartRequired = m.runtime.Active(id) || runtimeIsActive(m.runtimeState(id))
-	if err := m.store.Write(configPath, m.configYAML(id, state.OriginURL, state.Protocol)); err != nil {
+	configData, err := m.configYAMLFor(id, state.Protocol, routing)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.store.Write(configPath, configData); err != nil {
 		return nil, err
 	}
 	if err := writeState(m.store, state); err != nil {

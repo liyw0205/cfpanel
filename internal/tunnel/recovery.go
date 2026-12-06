@@ -2,14 +2,12 @@ package tunnel
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/store"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 )
@@ -76,16 +74,7 @@ func (m *Manager) validateRecoverySnapshot(ctx context.Context, snapshot []runni
 		if state.Ownership != "managed" || state.RuntimeMode != mode || !credentialMatchesFile(m.store, item.ID) {
 			return ErrNotReady
 		}
-		var saved struct {
-			Tunnel      string `json:"tunnel"`
-			Credentials string `json:"credentials-file"`
-			URL         string `json:"url"`
-			Protocol    string `json:"protocol"`
-		}
-		if err := json.Unmarshal(item.Configuration, &saved); err != nil {
-			return err
-		}
-		if saved.Tunnel != item.ID || saved.Credentials != m.store.Path(filepath.Join("tunnels", item.ID, "credentials.json")) || !config.ValidOrigin(saved.URL) || !validProtocol(saved.Protocol) || string(item.Configuration) != string(m.configYAML(item.ID, saved.URL, saved.Protocol)) {
+		if _, _, err := runtimeRouting(item.Configuration, item.ID, m.store.Path(filepath.Join("tunnels", item.ID, "credentials.json"))); err != nil {
 			return errors.New("unsafe runtime configuration in recovery journal")
 		}
 		if mode == "systemd" {

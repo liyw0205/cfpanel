@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
-	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 )
 
@@ -32,13 +31,24 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 	if item.Ownership != "managed" && !adopt {
 		return nil, errors.New("explicit adoption confirmation required")
 	}
-	if origin == "" {
-		origin = item.OriginURL
+	state := item.State
+	if state.Ownership != "managed" {
+		state.ConfigMode = RoutingSimple
+		state.Ingress = nil
+		if origin != "" {
+			state.OriginURL = origin
+		}
+	} else if origin != "" {
+		if routingMode(state.ConfigMode) != RoutingSimple {
+			return nil, errors.New("importing credentials cannot replace ingress configuration")
+		}
+		state.OriginURL = origin
 	}
 	if protocol == "" {
-		protocol = item.Protocol
+		protocol = state.Protocol
 	}
-	if !config.ValidOrigin(origin) || !validProtocol(protocol) {
+	routing, err := stateRouting(state)
+	if err != nil || !validProtocol(protocol) {
 		return nil, ErrInvalidInput
 	}
 	if item.Ownership != "managed" {
@@ -99,12 +109,15 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 	if err := m.store.Write(paths[0], canonical); err != nil {
 		return rollback(err)
 	}
-	if err := m.store.Write(paths[1], m.configYAML(id, origin, protocol)); err != nil {
+	configData, err := m.configYAMLFor(id, protocol, routing)
+	if err != nil {
 		return rollback(err)
 	}
-	state := item.State
+	if err := m.store.Write(paths[1], configData); err != nil {
+		return rollback(err)
+	}
 	state.Ownership, state.ConfigState, state.CredentialsPresent = "managed", "valid", true
-	state.OriginURL, state.Protocol, state.RuntimeMode = origin, protocol, m.config().Runtime.Mode
+	state.Protocol, state.RuntimeMode = protocol, m.config().Runtime.Mode
 	state.RuntimeState, state.RestartRequired = "stopped", false
 	if item.Ownership != "managed" {
 		state.AutoStart = false

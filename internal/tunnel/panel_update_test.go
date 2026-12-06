@@ -19,8 +19,8 @@ func TestPanelUpdateSnapshotsAndRestoresProcessTunnelRegardlessOfAutoStart(t *te
 		return f.manager.Start(ctx, run, testID, 1)
 	})
 	requireSuccess(t, started)
-	requireSuccess(t, workTask(t, f, "tunnel.configure", func(_ context.Context, run *tasks.Run) (map[string]any, error) {
-		return f.manager.Patch(run, testID, Patch{Revision: 1, OriginURL: "http://localhost:9090/pending", Protocol: "http2", DisplayName: "pending alias"})
+	requireSuccess(t, workTask(t, f, "tunnel.configure", func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+		return f.manager.Patch(ctx, run, testID, Patch{Revision: 1, OriginURL: "http://localhost:9090/pending", Protocol: "http2", DisplayName: "pending alias"})
 	}))
 
 	snapshots, err := f.manager.PanelUpdateSnapshot()

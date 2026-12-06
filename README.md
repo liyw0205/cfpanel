@@ -1,6 +1,6 @@
 # CFPanel
 
-CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，提供 Cloudflare 浏览器授权、隧道创建与配置、启动与停止、删除、已有 DNS 域名同步、配置备份恢复，以及 `cloudflared` 二进制的下载和更新。
+CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，提供 Cloudflare 浏览器授权、隧道创建与配置（单源站或多规则 ingress）、启动与停止、删除、已有 DNS 域名同步、配置备份恢复，以及 `cloudflared` 二进制的下载和更新。
 
 隧道、授权、cloudflared 安装和备份的操作记录集中在“日志”页，按类型区分，可搜索和筛选状态，并展开查看结果 JSON；任务取消、创建恢复与本地清理也在日志中处理。业务页面通过吐司提示操作结果，不显示任务列表和原始 JSON。
 
@@ -101,7 +101,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.5.3`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.5.3.md)。面板更新显示下载进度与大小，当前浏览器分别记忆 CFPanel 和 cloudflared 下载源。进入重启阶段后最多等待 10 秒，确认更新成功、实际版本匹配且后端就绪便立即刷新页面；超时明确提示并可重试连接。任务统一归入日志，结果 JSON 按需展开；授权与远端状态自动刷新、已有 DNS 同步、配置备份及保留数据的安装器更新/卸载功能不变。
+当前版本为 `v0.6.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.6.0.md)。隧道支持单源站与多规则 ingress，可排序、校验样例匹配并预览导入受支持的 YAML；运行配置通过 cloudflared 官方命令校验。面板更新显示下载进度与大小，当前浏览器分别记忆 CFPanel 和 cloudflared 下载源。进入重启阶段后最多等待 10 秒，确认更新成功、实际版本匹配且后端就绪便立即刷新页面；超时明确提示并可重试连接。任务统一归入日志，结果 JSON 按需展开；授权与远端状态自动刷新、已有 DNS 同步、配置备份及保留数据的安装器更新/卸载功能不变。
 
 这是早期版本。Linux 系统级服务部署与已有隧道接管已有实机验证；Cloudflare 创建、DNS 写入和删除的完整生命周期，以及 Windows 和 Termux pkg 更新的实机流程尚未全部验收。备份恢复已通过隔离配置与浏览器测试，不会在运行中的部署上自动执行。默认使用 process 隧道模式，部署后按主机实际权限确认服务状态。
 

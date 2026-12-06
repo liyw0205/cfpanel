@@ -161,6 +161,14 @@ td .badge { margin-left: 0; }
 .tunnel-modes { display: flex; flex-wrap: wrap; gap: 4px; margin: 16px 0 24px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .tunnel-modes button { box-shadow: none; border-color: transparent; background: transparent; }
 .tunnel-modes button.selected { background: var(--accent-soft); border-color: #f3d0af; color: var(--accent-ink); }
+.ingress-editor { display: grid; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
+.ingress-editor h3, .ingress-import h3 { margin: 0; font-size: 15px; }
+.ingress-rule { display: grid; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.ingress-rule-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ingress-rule-heading .row { gap: 2px; }
+.ingress-rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ingress-import { border-top: 1px solid var(--line); padding-top: 12px; }
+.ingress-import .section-title { margin-bottom: 8px; }
 .log-tabs { margin-bottom: 16px; }
 .log-count { min-width: 24px; font-variant-numeric: tabular-nums; }
 .log-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 240px); gap: 16px; margin-bottom: 8px; }
@@ -194,6 +202,7 @@ td .badge { margin-left: 0; }
   .log-filters { grid-template-columns: minmax(0, 1fr); }
   .form-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .download-choices { grid-template-columns: minmax(0, 1fr); }
+  .ingress-rule-grid { grid-template-columns: minmax(0, 1fr); }
   .backup-row { flex-wrap: wrap; }
   .details > div { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
   .task-heading { gap: 8px; }

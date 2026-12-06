@@ -78,8 +78,8 @@ func TestPackageUpdateRestoresRuntimeWithoutFileRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			requireSuccess(t, workTask(t, f, "tunnel.configure", func(_ context.Context, run *tasks.Run) (map[string]any, error) {
-				return f.manager.Patch(run, testID, Patch{Revision: 1, OriginURL: "http://localhost:9090"})
+			requireSuccess(t, workTask(t, f, "tunnel.configure", func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return f.manager.Patch(ctx, run, testID, Patch{Revision: 1, OriginURL: "http://localhost:9090"})
 			}))
 			task := workTask(t, f, "cloudflared.install", func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 				return m.Install(ctx, run, "2026.12.0-1", "direct", mode != "keep-stopped")
