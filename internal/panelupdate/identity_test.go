@@ -187,11 +187,13 @@ func TestPersistentIdentityProtectsAllAccountCredentialsAndExcludesCaches(t *tes
 		t.Fatal(err)
 	}
 	files := map[string][]byte{
-		"cloudflare/accounts/registry.json":       []byte(`{"schema":1,"profiles":[]}`),
-		filepath.Join(root, "cert.pem"):           []byte("account-certificate"),
-		filepath.Join(root, "dns-token.json"):     []byte("dns-token"),
-		filepath.Join(root, "remote.json"):        []byte("remote-cache"),
-		filepath.Join(root, "home", "state.json"): []byte("volatile-cli-state"),
+		"cloudflare/dns-write-intents.json":           []byte("legacy-intents"),
+		"cloudflare/accounts/registry.json":           []byte(`{"schema":1,"profiles":[]}`),
+		filepath.Join(root, "cert.pem"):               []byte("account-certificate"),
+		filepath.Join(root, "dns-token.json"):         []byte("dns-token"),
+		filepath.Join(root, "dns-write-intents.json"): []byte("account-intents"),
+		filepath.Join(root, "remote.json"):            []byte("remote-cache"),
+		filepath.Join(root, "home", "state.json"):     []byte("volatile-cli-state"),
 	}
 	for name, data := range files {
 		if err := s.Write(name, data); err != nil {
@@ -202,7 +204,7 @@ func TestPersistentIdentityProtectsAllAccountCredentialsAndExcludesCaches(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"cloudflare/accounts/registry.json", filepath.Join(root, "cert.pem"), filepath.Join(root, "dns-token.json")} {
+	for _, name := range []string{"cloudflare/dns-write-intents.json", "cloudflare/accounts/registry.json", filepath.Join(root, "cert.pem"), filepath.Join(root, "dns-token.json"), filepath.Join(root, "dns-write-intents.json")} {
 		if before[name] == "" {
 			t.Fatalf("account identity file was not protected: %s", name)
 		}

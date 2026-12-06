@@ -103,6 +103,20 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "account_conflict", err.Error()
 	case errors.Is(err, cloudflared.ErrDNSRevision):
 		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, cloudflared.ErrDNSWriteConflict):
+		status, code, message = 409, "dns_conflict", "DNS 记录已变化或存在互斥记录，请刷新后重新操作"
+	case errors.Is(err, cloudflared.ErrDNSRecordExists):
+		status, code, message = 409, "dns_record_exists", "完全相同的 DNS 记录已存在"
+	case errors.Is(err, cloudflared.ErrDNSWriteReviewRequired):
+		status, code, message = 409, "dns_write_review", "同名 DNS 写入尚待核验，请先处理待核验操作"
+	case errors.Is(err, cloudflared.ErrDNSWriteRejected):
+		status, code, message = 422, "dns_write_rejected", "Cloudflare 拒绝了 DNS 记录变更，请检查记录类型和区域规则"
+	case errors.Is(err, cloudflared.ErrDNSWriteForbidden):
+		status, code, message = 403, "dns_write_forbidden", "DNS API Token 缺少目标区域的 DNS Edit 权限"
+	case errors.Is(err, cloudflared.ErrDNSWriteUnsupported):
+		status, code, message = 400, "invalid_input", "首批仅支持 A、AAAA、CNAME、TXT、MX 记录及其有效字段"
+	case errors.Is(err, cloudflared.ErrDNSRecordNotFound):
+		status, code, message = 404, "not_found", "DNS 记录不存在或待核验操作已处理"
 	case errors.Is(err, cloudflared.ErrDNSZoneNotFound):
 		status, code, message = 404, "not_found", "请先刷新此账号可访问的区域列表，再打开该区域"
 	case errors.Is(err, cloudflared.ErrDNSIdentity):
@@ -114,7 +128,7 @@ func errorResponse(w http.ResponseWriter, err error) {
 	case errors.Is(err, cloudflared.ErrDNSForbidden):
 		status, code, message = 403, "dns_forbidden", "DNS API Token 无权读取此 Cloudflare 账号的区域"
 	case errors.Is(err, cloudflared.ErrDNSInvalidSearch):
-		status, code, message = 400, "invalid_input", "区域搜索需要有效的完整域名"
+		status, code, message = 400, "invalid_input", "区域或记录名称无效，请检查输入范围和格式"
 	case errors.Is(err, cloudflared.ErrDNSRateLimited):
 		status, code, message = 429, "cloudflare_rate_limited", "Cloudflare DNS API 请求过于频繁，请稍后重试"
 		w.Header().Set("Retry-After", "60")

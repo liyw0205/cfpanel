@@ -29,13 +29,16 @@ var supportedDNSRecordTypes = map[string]bool{
 }
 
 type DNSRecord struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Content  string `json:"content"`
-	TTL      int    `json:"ttl"`
-	Proxied  bool   `json:"proxied"`
-	Priority *int   `json:"priority,omitempty"`
+	ID          string `json:"id"`
+	Type        string `json:"type"`
+	Name        string `json:"name"`
+	Content     string `json:"content"`
+	TTL         int    `json:"ttl"`
+	Proxied     bool   `json:"proxied"`
+	Priority    *int   `json:"priority,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	ModifiedOn  string `json:"modifiedOn,omitempty"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
 }
 
 type DNSRecordPage struct {
@@ -128,7 +131,7 @@ func validDNSRecordPage(page DNSRecordPage, zone DNSZone, accountID string, expe
 	seen := map[string]bool{}
 	for _, record := range page.Items {
 		recordName, err := normalizeDNSRecordName(record.Name, zone.Name)
-		if err != nil || record.Name == "" || !dnsZoneIDPattern.MatchString(record.ID) || recordName != record.Name || !supportedDNSRecordTypes[record.Type] || !dnsRecordTypePattern.MatchString(record.Type) || len(record.Content) > 8192 || strings.ContainsRune(record.Content, '\x00') || record.TTL < 1 || record.TTL > 86400 || seen[record.ID] || record.Priority != nil && (*record.Priority < 0 || *record.Priority > 65535) {
+		if err != nil || record.Name == "" || !dnsZoneIDPattern.MatchString(record.ID) || recordName != record.Name || !supportedDNSRecordTypes[record.Type] || !dnsRecordTypePattern.MatchString(record.Type) || len(record.Content) > 8192 || strings.ContainsRune(record.Content, '\x00') || record.TTL < 1 || record.TTL > 86400 || seen[record.ID] || record.Priority != nil && (*record.Priority < 0 || *record.Priority > 65535) || record.Fingerprint != "" && record.Fingerprint != DNSRecordFingerprint(record) {
 			return false
 		}
 		if recordType != "" && record.Type != recordType {
@@ -197,7 +200,20 @@ func (a *Account) CachedRecords(accountID, zoneID string, page int, search, reco
 	}
 	result := entry.Page
 	result.Items = slices.Clone(entry.Page.Items)
+	for index := range result.Items {
+		result.Items[index].Fingerprint = DNSRecordFingerprint(result.Items[index])
+	}
 	result.Stale = time.Since(result.CheckedAt) > time.Minute
+	if intents, intentErr := a.readDNSWriteIntents(); intentErr != nil {
+		result.Stale = true
+	} else {
+		for _, intent := range intents.Items {
+			if intent.ZoneID == zone.ID {
+				result.Stale = true
+				break
+			}
+		}
+	}
 	return result, nil
 }
 
@@ -256,17 +272,9 @@ func (a *Account) fetchRecords(ctx context.Context, token, accountID string, zon
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/json")
 	var response struct {
-		Success bool `json:"success"`
-		Result  []struct {
-			ID       string `json:"id"`
-			Type     string `json:"type"`
-			Name     string `json:"name"`
-			Content  string `json:"content"`
-			TTL      int    `json:"ttl"`
-			Proxied  bool   `json:"proxied"`
-			Priority *int   `json:"priority"`
-		} `json:"result"`
-		Info struct {
+		Success bool           `json:"success"`
+		Result  []dnsAPIRecord `json:"result"`
+		Info    struct {
 			Page       int `json:"page"`
 			PerPage    int `json:"per_page"`
 			TotalPages int `json:"total_pages"`
@@ -288,7 +296,11 @@ func (a *Account) fetchRecords(ctx context.Context, token, accountID string, zon
 			return DNSRecordPage{}, ErrDNSInvalidResponse
 		}
 		seen[item.ID] = true
-		items = append(items, DNSRecord{ID: item.ID, Type: actualType, Name: recordName, Content: item.Content, TTL: item.TTL, Proxied: item.Proxied, Priority: item.Priority})
+		record, err := normalizeDNSAPIRecord(item, zone)
+		if err != nil {
+			return DNSRecordPage{}, err
+		}
+		items = append(items, record)
 	}
 	truncated := response.Info.TotalPages > DNSRecordPageLimit
 	totalPages := response.Info.TotalPages

@@ -276,7 +276,7 @@ func (r *AccountRegistry) Profiles() []map[string]any {
 	for _, profile := range profiles {
 		account := r.Account(profile.ID)
 		status := AuthorizationStatus{State: "missing", Stale: true}
-		dnsStatus := DNSTokenStatus{State: "missing"}
+		dnsStatus := DNSTokenStatus{State: "missing", WriteState: "unknown"}
 		if account != nil {
 			status = account.Status()
 			dnsStatus = account.DNSTokenStatus()
@@ -305,6 +305,11 @@ func (r *AccountRegistry) ConfigureDNSToken(ctx context.Context, run *tasks.Run,
 	if err := run.Phase("verifying_dns_token", true); err != nil {
 		return nil, err
 	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return nil, os.ErrNotExist
+	}
 	status, count, err := account.ConfigureDNSToken(ctx, profile.AccountID, token, revision)
 	if err != nil {
 		return nil, err
@@ -319,6 +324,11 @@ func (r *AccountRegistry) ClearDNSToken(run *tasks.Run, id string, revision int6
 	}
 	if err := run.Phase("clearing_local_dns_token", false); err != nil {
 		return nil, err
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return nil, os.ErrNotExist
 	}
 	if err := account.ClearDNSToken(revision); err != nil {
 		return nil, err
@@ -390,6 +400,107 @@ func (r *AccountRegistry) RefreshRecords(ctx context.Context, run *tasks.Run, id
 		return DNSRecordPage{}, err
 	}
 	return account.RefreshRecords(ctx, profile.AccountID, zoneID, page, search, recordType)
+}
+
+func (r *AccountRegistry) MutateDNSRecord(ctx context.Context, run *tasks.Run, id, zoneID, operation, recordID string, request DNSRecordWriteRequest) (map[string]any, error) {
+	profile, ok := r.Profile(id)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if profile.AccountID == "" {
+		return nil, ErrDNSIdentity
+	}
+	account := r.Account(id)
+	if account == nil {
+		return nil, os.ErrNotExist
+	}
+	if err := run.Phase("checking_dns_record", true); err != nil {
+		return nil, err
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return nil, os.ErrNotExist
+	}
+	return account.MutateDNSRecord(ctx, run, run.ID(), profile.AccountID, zoneID, operation, recordID, request)
+}
+
+func (r *AccountRegistry) PendingDNSWrites(id, zoneID string) ([]DNSPendingWrite, error) {
+	if _, ok := r.Profile(id); !ok {
+		return nil, os.ErrNotExist
+	}
+	account := r.Account(id)
+	if account == nil {
+		return nil, os.ErrNotExist
+	}
+	return account.PendingDNSWrites(zoneID)
+}
+
+func (r *AccountRegistry) VerifyPendingDNSWrite(ctx context.Context, run *tasks.Run, id, zoneID, intentID string) (map[string]any, error) {
+	profile, ok := r.Profile(id)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if profile.AccountID == "" {
+		return nil, ErrDNSIdentity
+	}
+	account := r.Account(id)
+	if account == nil {
+		return nil, os.ErrNotExist
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return nil, os.ErrNotExist
+	}
+	return account.VerifyPendingDNSWrite(ctx, run, profile.AccountID, zoneID, intentID)
+}
+
+func (r *AccountRegistry) DismissPendingDNSWrite(run *tasks.Run, id, zoneID, intentID string) (map[string]any, error) {
+	profile, ok := r.Profile(id)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	account := r.Account(id)
+	if account == nil {
+		return nil, os.ErrNotExist
+	}
+	if err := run.Phase("releasing_dns_write_review", false); err != nil {
+		return nil, err
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return nil, os.ErrNotExist
+	}
+	if err := account.DismissPendingDNSWrite(profile.AccountID, zoneID, intentID); err != nil {
+		return nil, err
+	}
+	return map[string]any{"accountId": id, "intentId": intentID, "released": true, "remoteChanged": false}, nil
+}
+
+func (r *AccountRegistry) HasPendingDNSWrites(id string) (bool, error) {
+	if _, ok := r.Profile(id); !ok {
+		return false, os.ErrNotExist
+	}
+	account := r.Account(id)
+	if account == nil {
+		return false, os.ErrNotExist
+	}
+	return account.HasPendingDNSWrites()
+}
+
+func (r *AccountRegistry) HasAnyPendingDNSWrites() error {
+	for _, context := range r.All() {
+		pending, err := context.Account.HasPendingDNSWrites()
+		if err != nil {
+			return err
+		}
+		if pending {
+			return ErrDNSWriteReviewRequired
+		}
+	}
+	return nil
 }
 
 func (r *AccountRegistry) Clear(id string) error {
@@ -679,6 +790,18 @@ func (r *AccountRegistry) DeleteAt(id string, revision int64) error {
 	if account != nil {
 		account.operation.Lock()
 		defer account.operation.Unlock()
+		account.dnsTokenMu.Lock()
+		pending, err := account.hasPendingDNSWritesLocked()
+		account.dnsTokenMu.Unlock()
+		if err != nil || pending {
+			r.mu.Lock()
+			delete(r.deleting, id)
+			r.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			return ErrDNSWriteReviewRequired
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

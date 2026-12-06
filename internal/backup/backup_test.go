@@ -56,6 +56,49 @@ func TestArchiveRoundTripAndFiveBackups(t *testing.T) {
 	}
 }
 
+func TestArchivePreservesPendingDNSWriteIntents(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	profileID := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	if err := s.Write("config.json", []byte(`{"fixture":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write("cloudflare/accounts/registry.json", []byte(`{"schema":1,"profiles":[{"id":"`+profileID+`","name":"Fixture","accountId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","revision":1,"createdAt":"2026-01-01T00:00:00Z"}]}`)); err != nil {
+		t.Fatal(err)
+	}
+	intent := []byte(`{"schema":1,"items":[{"id":"111111111111111111111111","accountId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","zoneId":"cccccccccccccccccccccccccccccccc","zoneName":"example.com","operation":"create","name":"www.example.com","type":"A","desired":{"type":"A","name":"www.example.com","content":"203.0.113.10","ttl":1,"proxied":false},"createdAt":"2026-01-01T00:00:00Z","state":"needs_review"}]}`)
+	for _, name := range []string{"cloudflare/dns-write-intents.json", "cloudflare/accounts/" + profileID + "/dns-write-intents.json"} {
+		if err := s.Write(name, intent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := Collect(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cloudflare/dns-write-intents.json", "cloudflare/accounts/" + profileID + "/dns-write-intents.json"} {
+		if string(files[name]) != string(intent) {
+			t.Fatalf("pending DNS intent was not collected: %s", name)
+		}
+	}
+	data, err := Pack(files, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cloudflare/dns-write-intents.json", "cloudflare/accounts/" + profileID + "/dns-write-intents.json"} {
+		if string(parsed[name]) != string(intent) {
+			t.Fatalf("pending DNS intent was not archived: %s", name)
+		}
+	}
+}
+
 func TestArchiveRejectsTamperingAndUnsafePaths(t *testing.T) {
 	data, _ := Pack(map[string][]byte{"config.json": []byte("{}")}, "fixture")
 	reader, _ := zip.NewReader(bytes.NewReader(data), int64(len(data)))

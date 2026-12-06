@@ -17,6 +17,8 @@ export const taskNames: Record<string, string> = {
   'cloudflared.install': 'cloudflared 安装 / 更新', 'cloudflare.login': 'Cloudflare 授权',
   'cloudflare.dns-token.set': '验证 DNS Token', 'cloudflare.dns-token.clear': '清除 DNS Token',
   'cloudflare.zones.refresh': '刷新可访问区域', 'cloudflare.records.refresh': '刷新 DNS 记录',
+  'cloudflare.records.create': '创建 DNS 记录', 'cloudflare.records.update': '修改 DNS 记录', 'cloudflare.records.delete': '删除 DNS 记录',
+  'cloudflare.records.verify': '核验 DNS 写入', 'cloudflare.records.dismiss': '解除 DNS 写入核验',
   'cloudflare.import': '导入授权证书', 'cloudflare.clear': '清除本机授权',
   'cloudflare.refresh': '刷新隧道', 'cloudflare.dns': '同步已有域名',
   'tunnel.create': '创建隧道', 'tunnel.create.recover': '恢复隧道创建', 'tunnel.configure': '保存隧道配置',
@@ -30,6 +32,8 @@ const successMessages: Record<string, string> = {
   'cloudflare.refresh': '刷新成功', 'cloudflare.dns': '域名同步成功', 'cloudflare.login': 'Cloudflare 授权成功',
   'cloudflare.dns-token.set': 'DNS Token 验证成功并保存', 'cloudflare.dns-token.clear': 'DNS Token 清除成功',
   'cloudflare.zones.refresh': '区域刷新成功', 'cloudflare.records.refresh': 'DNS 记录刷新成功',
+  'cloudflare.records.create': 'DNS 记录创建并核验成功', 'cloudflare.records.update': 'DNS 记录修改并核验成功', 'cloudflare.records.delete': 'DNS 记录删除并核验成功',
+  'cloudflare.records.verify': 'DNS 写入核验成功', 'cloudflare.records.dismiss': '本地 DNS 写入核验锁已成功解除',
   'cloudflare.import': '授权证书导入成功', 'cloudflare.clear': '本机授权已清除',
   'tunnel.credentials': '隧道凭据导入成功', 'tunnel.migrate': '隧道配置导入成功',
   'tunnel.ingress.validate': 'ingress 校验成功', 'tunnel.ingress.import.preview': 'ingress 导入预览成功', 'tunnel.configure': '隧道配置保存成功',
@@ -39,6 +43,8 @@ type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
   if (task.state === 'succeeded') {
+    if (task.result?.needsReview === true) return { kind: 'alert', message: `${name}完成，但结果仍需人工核验，请查看日志。` }
+    if (task.result?.cacheRefreshed === false) return { kind: 'alert', message: `${name}已核验成功，但本地记录缓存未刷新，请手动刷新记录。` }
     if (typeof task.result?.dnsError === 'string' && task.result.dnsError) {
       return { kind: 'alert', message: `${name}已完成，但域名同步失败：${presentError(task.result.dnsError)}` }
     }

@@ -1,27 +1,37 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ChevronLeft, ChevronRight, Globe, RefreshCw, Search } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, Globe, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2, X } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
 import ErrorNotice from './ErrorNotice.vue'
-import type { AccountProfile, DNSRecordPage, DNSZonePage, Task } from '../types'
+import EditorDialog from './EditorDialog.vue'
+import type { AccountProfile, DNSPendingWrite, DNSRecord, DNSRecordPage, DNSZonePage, Task } from '../types'
 
 const props = defineProps<{ accounts: AccountProfile[]; tasks: Task[]; maintenance: boolean }>()
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; navigateCloudflare: [] }>()
 const accountId = ref('legacy'), zoneId = ref(''), zoneSearchDraft = ref(''), zoneSearch = ref(''), recordSearchDraft = ref(''), recordSearch = ref(''), recordType = ref('')
 const zones = ref<DNSZonePage>(), records = ref<DNSRecordPage>(), zonePage = ref(1), recordPage = ref(1)
 const zoneBusy = ref(false), recordBusy = ref(false), zoneRefreshing = ref(false), recordRefreshing = ref(false), error = ref('')
+const pendingWrites = ref<DNSPendingWrite[]>([]), pendingBusy = ref(false), writeBusy = ref(false), writeError = ref('')
+const dialogMode = ref<'create' | 'edit' | 'delete' | 'dismiss' | ''>('')
+const editingRecord = ref<DNSRecord>(), dismissingWrite = ref<DNSPendingWrite>(), confirmDismiss = ref(false)
+const draft = ref({ type: 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10 })
 const account = computed(() => props.accounts.find(item => item.id === accountId.value))
 const selectedZone = computed(() => zones.value?.items.find(item => item.id === zoneId.value))
+const zoneWriteState = computed(() => zoneId.value && account.value?.dnsToken?.writeZoneId === zoneId.value ? account.value.dnsToken.writeState : 'unknown')
 const tasksForAccount = computed(() => props.tasks.filter(task => task.targetId === `account:${accountId.value}`))
 const activeTask = computed(() => tasksForAccount.value.find(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
 const busy = computed(() => props.maintenance || !!activeTask.value)
+const canWrite = computed(() => !!selectedZone.value && account.value?.dnsToken?.state === 'verified' && !busy.value && !writeBusy.value)
 const zoneMaxPage = computed(() => Math.max(1, zones.value?.totalPages || 1))
 const recordMaxPage = computed(() => Math.max(1, records.value?.totalPages || 1))
-let zoneAbort: AbortController | undefined, recordAbort: AbortController | undefined
-let zoneGeneration = 0, recordGeneration = 0
+const writeTypes = ['A', 'AAAA', 'CNAME', 'TXT', 'MX']
+let zoneAbort: AbortController | undefined, recordAbort: AbortController | undefined, pendingAbort: AbortController | undefined
+let zoneGeneration = 0, recordGeneration = 0, pendingGeneration = 0
 const observedTasks = new Map<string, string>()
 const pendingRefreshTasks = new Set<string>()
+const pendingWriteTasks = new Set<string>()
+let mutationKey = '', mutationFingerprint = ''
 
 async function loadZones() {
   zoneAbort?.abort()
@@ -44,8 +54,8 @@ async function loadZones() {
 
 async function loadRecords() {
   recordAbort?.abort()
-  if (!zoneId.value) { records.value = undefined; return }
   const controller = new AbortController(), generation = ++recordGeneration
+  if (!zoneId.value) { records.value = undefined; recordBusy.value = false; return }
   recordAbort = controller; recordBusy.value = true; error.value = ''
   try {
     const query = new URLSearchParams({ page: String(recordPage.value) })
@@ -54,9 +64,25 @@ async function loadRecords() {
     const result = await api<DNSRecordPage>(`cloudflare/accounts/${accountId.value}/zones/${zoneId.value}/records?${query}`, 'GET', undefined, undefined, controller.signal)
     if (generation !== recordGeneration) return
     records.value = result
+    void loadPendingWrites()
   } catch (reason) {
     if (generation === recordGeneration && !(reason instanceof DOMException && reason.name === 'AbortError')) error.value = presentError(reason)
   } finally { if (generation === recordGeneration) recordBusy.value = false }
+}
+
+async function loadPendingWrites() {
+  pendingAbort?.abort()
+  const controller = new AbortController(), generation = ++pendingGeneration
+  pendingAbort = controller
+  const currentAccount = accountId.value, currentZone = zoneId.value
+  if (!currentAccount || !currentZone) { pendingWrites.value = []; pendingBusy.value = false; return }
+  pendingBusy.value = true
+  try {
+    const result = await api<{ items: DNSPendingWrite[] }>(`cloudflare/accounts/${currentAccount}/zones/${currentZone}/records/pending`, 'GET', undefined, undefined, controller.signal)
+    if (generation === pendingGeneration && currentAccount === accountId.value && currentZone === zoneId.value) pendingWrites.value = result.items
+  } catch (reason) {
+    if (generation === pendingGeneration && currentAccount === accountId.value && currentZone === zoneId.value && !(reason instanceof DOMException && reason.name === 'AbortError')) error.value = presentError(reason)
+  } finally { if (generation === pendingGeneration) pendingBusy.value = false }
 }
 
 async function refreshZones() {
@@ -81,39 +107,164 @@ async function refreshRecords() {
 
 function submitZoneSearch() { zoneSearch.value = zoneSearchDraft.value.trim(); zonePage.value = 1; void loadZones() }
 function submitRecordSearch() { recordSearch.value = recordSearchDraft.value.trim(); recordPage.value = 1; void loadRecords() }
-function chooseZone(id: string) { zoneId.value = id; records.value = undefined; recordPage.value = 1; recordSearchDraft.value = ''; recordSearch.value = ''; recordType.value = ''; void loadRecords() }
+function chooseZone(id: string) { closeDialog(); pendingAbort?.abort(); pendingGeneration++; pendingWrites.value = []; pendingBusy.value = false; zoneId.value = id; records.value = undefined; recordPage.value = 1; recordSearchDraft.value = ''; recordSearch.value = ''; recordType.value = ''; void loadRecords() }
 function taskState(task: Task) {
-  const previous = observedTasks.get(task.taskId)
+  const previousState = observedTasks.get(task.taskId)
   observedTasks.set(task.taskId, task.state)
-  if (!pendingRefreshTasks.has(task.taskId) || ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) return
-  pendingRefreshTasks.delete(task.taskId)
-  if (task.state !== 'succeeded' || task.targetId !== `account:${accountId.value}`) return
-  if (task.kind === 'cloudflare.zones.refresh') void loadZones()
-  if (task.kind === 'cloudflare.records.refresh' && task.result?.zoneId === zoneId.value) void loadRecords()
+  if (['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) return
+  const completedObservedTask = !!previousState && ['queued', 'running', 'waiting_user', 'cancelling'].includes(previousState)
+  if (pendingRefreshTasks.delete(task.taskId) || completedObservedTask && ['cloudflare.zones.refresh', 'cloudflare.records.refresh'].includes(task.kind)) {
+    if (task.state === 'succeeded' && task.targetId === `account:${accountId.value}`) {
+      if (task.kind === 'cloudflare.zones.refresh') void loadZones()
+      if (task.kind === 'cloudflare.records.refresh' && task.result?.zoneId === zoneId.value) void loadRecords()
+    }
+    return
+  }
+  const localWrite = pendingWriteTasks.delete(task.taskId)
+  if ((!localWrite && !(completedObservedTask && task.kind.startsWith('cloudflare.records.'))) || task.targetId !== `account:${accountId.value}` || task.result?.zoneId && task.result.zoneId !== zoneId.value) return
+  void loadPendingWrites()
+  if (task.state === 'succeeded' && task.result?.needsReview !== true && task.result?.cacheRefreshed !== false) {
+    if (task.result?.viewSearch !== undefined && (task.result.viewSearch !== recordSearch.value.toLowerCase() || task.result.viewType !== recordType.value)) {
+      void refreshRecords()
+      return
+    }
+    if (typeof task.result?.viewPage === 'number') recordPage.value = task.result.viewPage
+    void loadRecords()
+  }
 }
 
-watch(() => props.accounts.map(item => `${item.id}:${item.dnsToken?.revision || 0}:${item.dnsToken?.state}`).join('|'), () => {
+watch(() => props.accounts.map(item => `${item.id}:${item.dnsToken?.revision || 0}:${item.dnsToken?.state}:${item.dnsToken?.writeState || 'unknown'}:${item.dnsToken?.writeCheckedAt || ''}`).join('|'), () => {
   if (!props.accounts.some(item => item.id === accountId.value)) accountId.value = props.accounts[0]?.id || ''
   else if (accountId.value) void loadZones()
 })
 watch(accountId, () => {
-  zoneId.value = ''; zones.value = undefined; records.value = undefined; zonePage.value = 1; zoneSearch.value = ''; zoneSearchDraft.value = ''; recordPage.value = 1; recordSearch.value = ''; recordSearchDraft.value = ''; recordType.value = ''
+  closeDialog(); recordAbort?.abort(); pendingAbort?.abort(); recordGeneration++; pendingGeneration++; recordBusy.value = false; pendingBusy.value = false
+  zoneId.value = ''; zones.value = undefined; records.value = undefined; pendingWrites.value = []; zonePage.value = 1; zoneSearch.value = ''; zoneSearchDraft.value = ''; recordPage.value = 1; recordSearch.value = ''; recordSearchDraft.value = ''; recordType.value = ''
   if (accountId.value) void loadZones()
 })
 watch(() => props.tasks, next => next.forEach(taskState))
 watch(zonePage, () => { if (accountId.value) void loadZones() })
 watch(recordPage, () => { if (zoneId.value) void loadRecords() })
+watch(() => draft.value.proxied, enabled => { if (enabled) draft.value.ttl = 1 })
+watch(() => draft.value.type, type => {
+  if (type === 'MX' && draft.value.priority < 0) draft.value.priority = 10
+  if (type !== 'A' && type !== 'AAAA' && type !== 'CNAME') draft.value.proxied = false
+})
 onMounted(() => {
+  props.tasks.forEach(task => observedTasks.set(task.taskId, task.state))
   if (!props.accounts.some(item => item.id === accountId.value)) accountId.value = props.accounts[0]?.id || ''
   if (accountId.value) void loadZones()
 })
-onUnmounted(() => { zoneAbort?.abort(); recordAbort?.abort() })
+onUnmounted(() => { zoneGeneration++; recordGeneration++; pendingGeneration++; zoneAbort?.abort(); recordAbort?.abort(); pendingAbort?.abort() })
+
+function closeDialog() {
+  dialogMode.value = ''; writeError.value = ''; editingRecord.value = undefined; dismissingWrite.value = undefined
+  draft.value.content = ''
+}
+
+function openCreate() {
+  editingRecord.value = undefined
+  writeError.value = ''
+  draft.value = { type: writeTypes.includes(recordType.value) ? recordType.value : 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10 }
+  dialogMode.value = 'create'
+}
+
+function openEdit(record: DNSRecord) {
+  if (record.readOnly || !record.fingerprint) return
+  editingRecord.value = record
+  writeError.value = ''
+  draft.value = { type: record.type, name: record.name, content: record.content, ttl: record.ttl, proxied: record.proxied, priority: record.priority ?? 10 }
+  dialogMode.value = 'edit'
+}
+
+function openDelete(record: DNSRecord) {
+  editingRecord.value = record
+  writeError.value = ''
+  dialogMode.value = 'delete'
+}
+
+function makeIdempotencyKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function submitWrite() {
+  if (!canWrite.value || !selectedZone.value || !['create', 'edit', 'delete'].includes(dialogMode.value)) return
+  const action = dialogMode.value
+  const page = recordPage.value, search = recordSearch.value, filterType = recordType.value
+  const body: Record<string, unknown> = { page, search, filterType }
+  let path = `cloudflare/accounts/${accountId.value}/zones/${zoneId.value}/records`
+  let method = 'POST'
+  if (action === 'create' || action === 'edit') {
+    body.input = { type: draft.value.type, name: draft.value.name, content: draft.value.content, ttl: draft.value.ttl, proxied: draft.value.proxied, ...(draft.value.type === 'MX' ? { priority: draft.value.priority } : {}) }
+  }
+  if (action === 'edit' && editingRecord.value) {
+    method = 'PATCH'
+    path += `/${editingRecord.value.id}`
+    body.expectedFingerprint = editingRecord.value.fingerprint
+  } else if (action === 'delete' && editingRecord.value) {
+    method = 'DELETE'
+    path += `/${editingRecord.value.id}`
+    body.expectedFingerprint = editingRecord.value.fingerprint
+    body.confirm = true
+  }
+  const fingerprint = JSON.stringify([method, path, body])
+  if (!mutationKey || mutationFingerprint !== fingerprint) { mutationKey = makeIdempotencyKey(); mutationFingerprint = fingerprint }
+  writeBusy.value = true; writeError.value = ''
+  try {
+    const task = await api<Task>(path, method, body, mutationKey)
+    mutationKey = ''; mutationFingerprint = ''
+    pendingWriteTasks.add(task.taskId)
+    emit('changed', task, action === 'delete' ? 'DNS 删除任务已创建' : action === 'edit' ? 'DNS 修改任务已创建' : 'DNS 创建任务已创建')
+    dialogMode.value = ''
+    if (!['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) taskState(task)
+  } catch (reason) { writeError.value = presentError(reason) }
+  finally { writeBusy.value = false }
+}
+
+async function verifyPending(item: DNSPendingWrite) {
+  if (busy.value) return
+  writeBusy.value = true; error.value = ''
+  try {
+    const task = await api<Task>(`cloudflare/accounts/${accountId.value}/zones/${item.zoneId}/records/pending/${item.id}/verify`, 'POST', {})
+    pendingWriteTasks.add(task.taskId)
+    emit('changed', task, 'DNS 写入只读核验任务已创建')
+    if (!['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) taskState(task)
+  } catch (reason) { error.value = presentError(reason) }
+  finally { writeBusy.value = false }
+}
+
+function openDismiss(item: DNSPendingWrite) {
+  dismissingWrite.value = item
+  confirmDismiss.value = false
+  writeError.value = ''
+  dialogMode.value = 'dismiss'
+}
+
+async function dismissPending() {
+  const item = dismissingWrite.value
+  if (!item || !confirmDismiss.value || busy.value) return
+  writeBusy.value = true; writeError.value = ''
+  try {
+    const task = await api<Task>(`cloudflare/accounts/${accountId.value}/zones/${item.zoneId}/records/pending/${item.id}/dismiss`, 'POST', { confirm: true })
+    pendingWriteTasks.add(task.taskId)
+    emit('changed', task, 'DNS 本地核验锁解除任务已创建')
+    dialogMode.value = ''
+    dismissingWrite.value = undefined
+    if (!['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) taskState(task)
+  } catch (reason) { writeError.value = presentError(reason) }
+  finally { writeBusy.value = false }
+}
+
+const dialogTitle = computed(() => {
+  if (!dialogMode.value) return 'DNS 记录'
+  return { create: '新增 DNS 记录', edit: '编辑 DNS 记录', delete: '删除 DNS 记录', dismiss: '解除待核验状态' }[dialogMode.value]
+})
 </script>
 
 <template>
   <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>区域</h2><div class="row dns-toolbar"><select v-model="accountId" aria-label="选择 Cloudflare 账号"><option v-for="item in accounts" :key="item.id" :value="item.id">{{ item.name }}</option></select><button class="icon-button quiet" title="刷新当前区域页" aria-label="刷新当前区域页" :disabled="busy || zoneRefreshing || !account?.dnsToken?.configured" @click="refreshZones"><RefreshCw :size="18"/></button></div></div>
-    <dl class="details"><div><dt>账号身份</dt><dd>{{ account?.accountId ? '已固定' : '待验证' }}</dd></div><div><dt>DNS Token</dt><dd>{{ account?.dnsToken?.state === 'verified' ? '已验证' : account?.dnsToken?.state === 'invalid' ? '状态异常' : '未配置' }}</dd></div></dl>
+    <dl class="details"><div><dt>账号身份</dt><dd>{{ account?.accountId ? '已固定' : '待验证' }}</dd></div><div><dt>DNS Token</dt><dd>{{ account?.dnsToken?.state === 'verified' ? '已验证' : account?.dnsToken?.state === 'invalid' ? '状态异常' : '未配置' }}</dd></div><div><dt>当前区域写入权限</dt><dd>{{ zoneWriteState === 'verified' ? '已验证' : zoneWriteState === 'forbidden' ? '缺少 DNS Edit' : '尚未核验' }}</dd></div></dl>
     <p v-if="!account?.dnsToken?.configured" class="notice">该账号尚未配置 DNS API Token。<button class="quiet" @click="emit('navigateCloudflare')">前往 Cloudflare 授权配置</button></p>
     <form v-else class="dns-search" @submit.prevent="submitZoneSearch"><label class="search-input"><Search :size="18"/><input v-model="zoneSearchDraft" aria-label="搜索托管区域" placeholder="按完整域名搜索区域"/></label><button :disabled="busy || zoneBusy"><Search :size="17"/>搜索</button></form>
     <ErrorNotice v-if="error" :message="error"/>
@@ -127,15 +278,48 @@ onUnmounted(() => { zoneAbort?.abort(); recordAbort?.abort() })
   </div></section>
 
   <section class="section"><div class="tool-frame">
-    <div class="section-title"><h2>{{ selectedZone ? `DNS 记录 · ${selectedZone.name}` : 'DNS 记录' }}</h2><button class="icon-button quiet" title="刷新当前记录页" aria-label="刷新当前记录页" :disabled="busy || recordRefreshing || !selectedZone" @click="refreshRecords"><RefreshCw :size="18"/></button></div>
+    <div class="section-title"><h2>{{ selectedZone ? `DNS 记录 · ${selectedZone.name}` : 'DNS 记录' }}</h2><div class="row"><button v-if="selectedZone" :disabled="!canWrite" @click="openCreate"><Plus :size="18"/>新增记录</button><button class="icon-button quiet" title="刷新当前记录页" aria-label="刷新当前记录页" :disabled="busy || recordRefreshing || !selectedZone" @click="refreshRecords"><RefreshCw :size="18"/></button></div></div>
     <form v-if="selectedZone" class="dns-search dns-record-search" @submit.prevent="submitRecordSearch"><label class="search-input"><Search :size="18"/><input v-model="recordSearchDraft" aria-label="搜索 DNS 名称" placeholder="搜索完整域名"/></label><select v-model="recordType" aria-label="按 DNS 类型筛选"><option value="">全部类型</option><option v-for="type in ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'SRV', 'CAA']" :key="type" :value="type">{{ type }}</option></select><button :disabled="busy || recordBusy"><Search :size="17"/>筛选</button></form>
+    <div v-if="pendingWrites.length" class="dns-pending-list" aria-label="待核验 DNS 写入">
+      <article v-for="item in pendingWrites" :key="item.id" class="dns-pending-row">
+        <div><strong>{{ item.name }}</strong><span class="meta">{{ item.type }} · {{ item.operation === 'create' ? '创建' : item.operation === 'update' ? '修改' : '删除' }} · 结果待核验</span></div>
+        <div class="row"><button class="icon-button quiet" title="只读核验此操作" aria-label="只读核验此操作" :disabled="busy || writeBusy || account?.dnsToken?.state !== 'verified'" @click="verifyPending(item)"><ShieldCheck :size="18"/></button><button class="icon-button quiet danger" title="确认已手动核验并解除本地保护" aria-label="确认已手动核验并解除本地保护" :disabled="busy || writeBusy" @click="openDismiss(item)"><X :size="18"/></button></div>
+      </article>
+    </div>
+    <p v-if="pendingBusy" class="meta">正在读取待核验操作…</p>
     <div v-if="selectedZone" class="table-scroll">
-      <table class="dns-table"><thead><tr><th>名称</th><th>类型</th><th>内容</th><th>TTL</th><th>代理</th><th v-if="records?.items.some(item => item.priority !== undefined)">优先级</th></tr></thead><tbody>
-        <tr v-for="record in records?.items || []" :key="record.id"><td class="mono">{{ record.name }}</td><td>{{ record.type }}</td><td class="dns-content mono" :title="record.content">{{ record.content }}</td><td>{{ record.ttl === 1 ? '自动' : record.ttl }}</td><td>{{ ['A', 'AAAA', 'CNAME'].includes(record.type) ? record.proxied ? '已启用' : '关闭' : '不适用' }}</td><td v-if="records?.items.some(item => item.priority !== undefined)">{{ record.priority ?? '—' }}</td></tr>
+      <table class="dns-table"><thead><tr><th>名称</th><th>类型</th><th>内容</th><th>TTL</th><th>代理</th><th v-if="records?.items.some(item => item.priority !== undefined)">优先级</th><th>操作</th></tr></thead><tbody>
+        <tr v-for="record in records?.items || []" :key="record.id"><td class="mono">{{ record.name }}</td><td>{{ record.type }}</td><td class="dns-content mono" :title="record.content">{{ record.content }}</td><td>{{ record.ttl === 1 ? '自动' : record.ttl }}</td><td>{{ ['A', 'AAAA', 'CNAME'].includes(record.type) ? record.proxied ? '已启用' : '关闭' : '不适用' }}</td><td v-if="records?.items.some(item => item.priority !== undefined)">{{ record.priority ?? '—' }}</td><td><div v-if="writeTypes.includes(record.type)" class="row dns-record-actions"><button class="icon-button quiet" :title="record.readOnly ? '高级记录设置暂不支持编辑' : !record.fingerprint ? '请先刷新记录' : '编辑记录'" aria-label="编辑记录" :disabled="!canWrite || record.readOnly || !record.fingerprint" @click="openEdit(record)"><Pencil :size="17"/></button><button class="icon-button quiet danger" title="删除记录" aria-label="删除记录" :disabled="!canWrite || !record.fingerprint" @click="openDelete(record)"><Trash2 :size="17"/></button></div><span v-else class="meta">只读</span></td></tr>
       </tbody></table>
       <p v-if="!recordBusy && records?.items.length === 0" class="empty">{{ records?.cacheMiss ? '尚无记录缓存，请刷新当前记录页' : '没有匹配的 DNS 记录' }}</p>
     </div>
     <p v-else class="empty">选择上方区域以查看 DNS 记录。</p>
     <div v-if="records?.checkedAt" class="section-title dns-page-footer"><span class="meta">{{ records.stale ? '缓存需刷新' : '最近读取' }}：{{ new Date(records.checkedAt).toLocaleString() }} · {{ records.totalCount }} 条记录<span v-if="records.truncated"> · 结果达到分页上限</span></span><div class="row"><button class="icon-button quiet" title="上一页" aria-label="上一页" :disabled="recordPage <= 1 || recordBusy" @click="recordPage--"><ChevronLeft :size="18"/></button><span class="meta">{{ records.page }} / {{ recordMaxPage }}</span><button class="icon-button quiet" title="下一页" aria-label="下一页" :disabled="recordPage >= recordMaxPage || recordBusy" @click="recordPage++"><ChevronRight :size="18"/></button></div></div>
   </div></section>
+
+  <EditorDialog v-if="dialogMode" :title="dialogTitle" :busy="writeBusy" @close="closeDialog">
+    <p class="meta">{{ account?.name }} · {{ selectedZone?.name }}</p>
+    <form v-if="dialogMode === 'create' || dialogMode === 'edit'" class="form-stack" @submit.prevent="submitWrite">
+      <label>记录类型<select v-model="draft.type" :disabled="dialogMode === 'edit'"><option v-for="type in writeTypes" :key="type" :value="type">{{ type }}</option></select></label>
+      <label>名称<input v-model="draft.name" required maxlength="253" spellcheck="false" placeholder="@、www 或完整域名"/></label>
+      <label>{{ draft.type === 'TXT' ? '文本内容' : draft.type === 'CNAME' || draft.type === 'MX' ? '目标域名' : 'IP 地址' }}<textarea v-if="draft.type === 'TXT'" v-model="draft.content" required maxlength="8192" rows="4" spellcheck="false"/><input v-else v-model="draft.content" required spellcheck="false" :placeholder="draft.type === 'A' ? '203.0.113.10' : draft.type === 'AAAA' ? '2001:db8::10' : 'target.example.net'"/></label>
+      <label>TTL<select v-model.number="draft.ttl" :disabled="draft.proxied"><option :value="1">自动</option><option :value="60">1 分钟</option><option :value="120">2 分钟</option><option :value="300">5 分钟</option><option :value="600">10 分钟</option><option :value="900">15 分钟</option><option :value="1800">30 分钟</option><option :value="3600">1 小时</option><option :value="7200">2 小时</option><option :value="18000">5 小时</option><option :value="43200">12 小时</option><option :value="86400">1 天</option></select></label>
+      <label v-if="draft.type === 'MX'">优先级<input v-model.number="draft.priority" type="number" min="0" max="65535" required/></label>
+      <label v-if="['A', 'AAAA', 'CNAME'].includes(draft.type)" class="check-label"><input v-model="draft.proxied" type="checkbox"/>启用 Cloudflare 代理</label>
+      <ErrorNotice :message="writeError"/>
+      <div class="form-actions"><button class="primary" :disabled="writeBusy || !canWrite"><Plus v-if="dialogMode === 'create'" :size="18"/><Pencil v-else :size="18"/>{{ dialogMode === 'create' ? '创建并核验' : '保存并核验' }}</button></div>
+    </form>
+    <template v-else-if="dialogMode === 'delete'">
+      <p>确认删除 {{ editingRecord?.name }}（{{ editingRecord?.type }}）？CFPanel 会先核对记录指纹，再向 Cloudflare 提交删除并读取结果。</p>
+      <ErrorNotice :message="writeError"/>
+      <div class="form-actions"><button class="danger" :disabled="writeBusy || !canWrite" @click="submitWrite"><Trash2 :size="18"/>确认删除</button><button class="quiet" :disabled="writeBusy" @click="dialogMode = ''">取消</button></div>
+    </template>
+    <template v-else-if="dialogMode === 'dismiss' && dismissingWrite">
+      <p class="notice">这只会解除本机待核验保护，不会修改 Cloudflare DNS。仅在你已确认 Cloudflare 上没有尚未完成的变更时继续。</p>
+      <p class="mono">{{ dismissingWrite.name }} · {{ dismissingWrite.type }}</p>
+      <label class="check-label"><input v-model="confirmDismiss" type="checkbox"/>我已手动核对远端记录状态</label>
+      <ErrorNotice :message="writeError"/>
+      <div class="form-actions"><button class="danger" :disabled="writeBusy || !confirmDismiss || busy" @click="dismissPending"><ShieldCheck :size="18"/>解除本地保护</button><button class="quiet" :disabled="writeBusy" @click="dialogMode = ''">返回</button></div>
+    </template>
+  </EditorDialog>
 </template>

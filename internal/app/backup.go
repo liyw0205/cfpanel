@@ -27,6 +27,11 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 				return nil, backup.ErrInvalid
 			}
 		}
+		if name == "cloudflare/dns-write-intents.json" || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/dns-write-intents.json") {
+			if err := cloudflared.ValidateDNSWriteIntentFile(data); err != nil {
+				return nil, backup.ErrInvalid
+			}
+		}
 	}
 	// Host paths are deliberately not imported, including an external binary path.
 	cfg.Cloudflared.ExternalPath = a.Config().Cloudflared.ExternalPath
@@ -37,6 +42,26 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	normalized, err := a.Tunnels.NormalizeBackup(files, a.Config().Runtime.Mode)
 	if err != nil {
 		return nil, backup.ErrInvalid
+	}
+	profiles, legacyIdentity, err := cloudflared.ParseAccountRegistry(normalized["cloudflare/accounts/registry.json"])
+	if err != nil {
+		return nil, backup.ErrInvalid
+	}
+	profileIdentities := make(map[string]string, len(profiles))
+	for _, profile := range profiles {
+		profileIdentities[profile.ID] = profile.AccountID
+	}
+	for name, data := range normalized {
+		if name == "cloudflare/dns-write-intents.json" {
+			if err := cloudflared.ValidateDNSWriteIntentFileForAccount(data, legacyIdentity); err != nil {
+				return nil, backup.ErrInvalid
+			}
+		} else if strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/dns-write-intents.json") {
+			id := strings.TrimSuffix(strings.TrimPrefix(name, "cloudflare/accounts/"), "/dns-write-intents.json")
+			if err := cloudflared.ValidateDNSWriteIntentFileForAccount(data, profileIdentities[id]); err != nil {
+				return nil, backup.ErrInvalid
+			}
+		}
 	}
 	return normalized, nil
 }
@@ -50,6 +75,9 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 		return err
 	}
 	return a.Tunnels.WithConfigurationRestore(ctx, func() error {
+		if err := a.Accounts.HasAnyPendingDNSWrites(); err != nil {
+			return err
+		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		old, err := backup.Collect(a.Store)

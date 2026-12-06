@@ -339,6 +339,96 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if len(parts) == 5 && parts[1] == "zones" && parts[3] == "records" && parts[4] == "pending" && r.Method == http.MethodGet {
+		items, err := registry.PendingDNSWrites(id, strings.ToLower(parts[2]))
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, map[string]any{"items": items})
+		return
+	}
+	if len(parts) == 7 && parts[1] == "zones" && parts[3] == "records" && parts[4] == "pending" && r.Method == http.MethodPost {
+		zoneID, intentID, action := strings.ToLower(parts[2]), parts[5], parts[6]
+		switch action {
+		case "verify":
+			params := map[string]string{"accountId": id, "zoneId": zoneID, "intentId": intentID}
+			s.startTask(w, r, "cloudflare.records.verify", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return registry.VerifyPendingDNSWrite(ctx, run, id, zoneID, intentID)
+			})
+		case "dismiss":
+			var body struct {
+				Confirm bool `json:"confirm"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			if !body.Confirm {
+				fail(w, 400, "invalid_input", "explicit confirmation required")
+				return
+			}
+			params := map[string]any{"accountId": id, "zoneId": zoneID, "intentId": intentID, "confirm": true}
+			s.startTask(w, r, "cloudflare.records.dismiss", "account:"+id, params, func(_ context.Context, run *tasks.Run) (map[string]any, error) {
+				return registry.DismissPendingDNSWrite(run, id, zoneID, intentID)
+			})
+		default:
+			fail(w, 404, "not_found", "pending DNS operation not found")
+		}
+		return
+	}
+	if len(parts) == 4 && parts[1] == "zones" && parts[3] == "records" && r.Method == http.MethodPost {
+		var body cloudflared.DNSRecordWriteRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		zoneID := strings.ToLower(parts[2])
+		cached, err := registry.CachedRecords(id, zoneID, 1, "", "")
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		body, err = cloudflared.ValidateDNSRecordWriteRequest("create", "", cached.ZoneName, body)
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		params := map[string]any{"accountId": id, "zoneId": zoneID, "operation": "create", "request": body}
+		s.startTask(w, r, "cloudflare.records.create", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return registry.MutateDNSRecord(ctx, run, id, zoneID, "create", "", body)
+		})
+		return
+	}
+	if len(parts) == 5 && parts[1] == "zones" && parts[3] == "records" && (r.Method == http.MethodPatch || r.Method == http.MethodDelete) {
+		var body cloudflared.DNSRecordWriteRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		operation := "update"
+		if r.Method == http.MethodDelete {
+			operation = "delete"
+			if !body.Confirm {
+				fail(w, 400, "invalid_input", "explicit confirmation required")
+				return
+			}
+		}
+		zoneID, recordID := strings.ToLower(parts[2]), strings.ToLower(parts[4])
+		cached, err := registry.CachedRecords(id, zoneID, 1, "", "")
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		body, err = cloudflared.ValidateDNSRecordWriteRequest(operation, recordID, cached.ZoneName, body)
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		params := map[string]any{"accountId": id, "zoneId": zoneID, "recordId": recordID, "operation": operation, "request": body}
+		kind := "cloudflare.records." + operation
+		s.startTask(w, r, kind, "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return registry.MutateDNSRecord(ctx, run, id, zoneID, operation, recordID, body)
+		})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "login" && r.Method == http.MethodPost {
 		if !s.App.Cloudflared.Status(r.Context()).Usable {
 			errorResponse(w, cloudflared.ErrUnavailable)

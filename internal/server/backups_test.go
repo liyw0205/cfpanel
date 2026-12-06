@@ -179,6 +179,49 @@ func TestBackupAPIExportUploadRestoreAndIdentity(t *testing.T) {
 	}
 }
 
+func TestBackupPendingDNSIntentsBlockRestoreAndSurviveRoundTrip(t *testing.T) {
+	a, _, _, _ := testServer(t)
+	identity := strings.Repeat("a", 32)
+	if err := a.Accounts.SetIdentity(cloudflared.LegacyAccountID, identity); err != nil {
+		t.Fatal(err)
+	}
+	files, err := backup.Collect(a.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := backup.Pack(files, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := []byte(`{"schema":1,"items":[{"id":"111111111111111111111111","accountId":"` + identity + `","zoneId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","zoneName":"example.com","operation":"create","name":"www.example.com","type":"A","desired":{"type":"A","name":"www.example.com","content":"203.0.113.10","ttl":1,"proxied":false},"createdAt":"2026-01-01T00:00:00Z","state":"needs_review"}]}`)
+	if err := a.Store.Write("cloudflare/dns-write-intents.json", intent); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RestoreBackup(context.Background(), original); err != cloudflared.ErrDNSWriteReviewRequired {
+		t.Fatalf("restore discarded an unresolved DNS intent: %v", err)
+	}
+	files["cloudflare/dns-write-intents.json"] = intent
+	archive, err := backup.Pack(files, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.ValidateBackup(archive); err != nil {
+		t.Fatalf("valid DNS intent backup rejected: %v", err)
+	}
+	other, _, _, _ := testServer(t)
+	if err := other.RestoreBackup(context.Background(), archive); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := other.Store.Read("cloudflare/dns-write-intents.json", backup.MaxFileSize); err != nil || !bytes.Equal(got, intent) {
+		t.Fatalf("restored backup lost DNS intent: %v", err)
+	}
+	files["cloudflare/dns-write-intents.json"] = bytes.ReplaceAll(intent, []byte(identity), []byte(strings.Repeat("c", 32)))
+	invalid, _ := backup.Pack(files, "fixture")
+	if _, err := other.ValidateBackup(invalid); err != backup.ErrInvalid {
+		t.Fatalf("backup with mismatched DNS intent identity was accepted: %v", err)
+	}
+}
+
 func TestBackupTaskExcludesConcurrentMutations(t *testing.T) {
 	a, s, cookie, csrf := testServer(t)
 	release := make(chan struct{})
