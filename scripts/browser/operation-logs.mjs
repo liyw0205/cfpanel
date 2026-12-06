@@ -1,10 +1,11 @@
 export default async function operationLogs(page, { baseURL = 'http://127.0.0.1:19149', screenshotDir } = {}) {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
   const view = await context.newPage(), errors = [], writes = [], sizes = [];
+  view.setDefaultTimeout(5000);
   const startedAt = new Date().toISOString(), id = '11111111-2222-4333-8444-555555555555';
   let sequence = 0, mode = 'queued', taskReads = 0;
   const makeTask = (kind, state, extra = {}) => ({ taskId: (++sequence).toString(16).padStart(24, '0'), kind, state, targetId: kind.startsWith('tunnel.') ? id : 'cloudflare', phase: state === 'waiting_user' ? 'waiting_user' : 'reading_remote_tunnels', startedAt, canCancel: ['queued', 'running', 'waiting_user'].includes(state), bytes: 0, total: 0, ...extra });
-  let tasks = [makeTask('cloudflare.refresh', 'succeeded', { result: { items: [{ marker: 'DO_NOT_RENDER_RAW_RESULT' }] } }), makeTask('cloudflare.import', 'failed', { error: 'context deadline exceeded' }), makeTask('cloudflared.install', 'succeeded'), makeTask('backup.create', 'succeeded')];
+  let tasks = [makeTask('cloudflare.refresh', 'succeeded', { result: { items: [{ marker: 'LOG_ONLY_RESULT' }] } }), makeTask('cloudflare.import', 'failed', { error: 'context deadline exceeded' }), makeTask('cloudflared.install', 'succeeded', { result: { installed: true } }), makeTask('backup.create', 'succeeded', { result: { saved: true } })];
   const cloudflare = { state: 'authorized', certificatePresent: true, checkedAt: startedAt, stale: false };
   const tunnels = { items: [{ id, name: 'logs-fixture', ownership: 'managed', revision: 1, originUrl: 'http://localhost:80', protocol: 'auto', localConfigState: 'valid', localRuntimeState: 'stopped', runtimeMode: 'process', remoteState: 'disconnected', connections: 0, autoStart: false, credentialsPresent: true }], checkedAt: startedAt, stale: false };
   const check = (ok, message) => { if (!ok) throw new Error(message); };
@@ -45,19 +46,20 @@ export default async function operationLogs(page, { baseURL = 'http://127.0.0.1:
     if (path === 'update/sources') return send({ items: [] });
     if (path === 'cloudflare/status') return send(cloudflare);
     if (path === 'tunnels') return send(tunnels);
+    if (path === 'backups') return send({ items: [], limit: 5 });
     throw new Error(`Unexpected API: ${path}`);
   });
   try {
     await view.goto(`${baseURL}/overview`);
     await view.getByRole('button', { name: '查看日志', exact: true }).waitFor();
     check(await view.locator('.toast, .task-row').count() === 0, 'History notified or overview still contains tasks');
-    for (const name of ['隧道管理', 'Cloudflare 授权']) {
+    for (const name of ['隧道管理', 'Cloudflare 授权', 'cloudflared', '备份管理']) {
       await go(name);
-      check(await view.locator('.task-row').count() === 0, `${name} still contains tasks`);
+      check(await view.locator('.task-row, .task-result').count() === 0, `${name} still contains tasks or JSON`);
     }
     await go('日志');
     check(await view.locator('.task-row').count() === 4, 'All logs missing history');
-    for (const [name, label] of [[/^隧道/, '刷新隧道'], [/^授权/, '导入授权证书']]) {
+    for (const [name, label] of [[/^隧道/, '刷新隧道'], [/^授权/, '导入授权证书'], [/^cloudflared/, 'cloudflared 安装 / 更新'], [/^备份/, '创建配置备份']]) {
       await view.getByRole('tab', { name }).click();
       check(await view.locator('.task-row').count() === 1 && await view.getByText(label, { exact: true }).isVisible(), 'Incorrect category');
     }
@@ -70,7 +72,9 @@ export default async function operationLogs(page, { baseURL = 'http://127.0.0.1:
     await view.getByRole('textbox', { name: '搜索操作日志', exact: true }).fill('');
     await view.getByRole('tab', { name: /^全部/ }).focus(); await view.keyboard.press('ArrowRight');
     check(await view.getByRole('tab', { name: /^隧道/ }).getAttribute('aria-selected') === 'true', 'Keyboard tabs failed');
-    check(!(await view.locator('body').innerText()).includes('DO_NOT_RENDER_RAW_RESULT') && await view.getByText('任务结果', { exact: true }).count() === 0, 'Raw results are displayed');
+    check(!(await view.locator('body').innerText()).includes('LOG_ONLY_RESULT'), 'JSON is not collapsed by default');
+    await view.locator('.task-result summary').click();
+    check(await view.locator('.task-result pre').isVisible() && (await view.locator('.task-result pre').innerText()).includes('LOG_ONLY_RESULT'), 'Log result JSON unavailable');
     await go('隧道管理'); await go('刷新远端');
     await view.getByRole('status').getByText('刷新隧道已提交', { exact: true }).waitFor();
     check(await view.getByRole('button', { name: '刷新远端', exact: true }).isDisabled(), 'Queued refresh is not gated');
@@ -109,7 +113,7 @@ export default async function operationLogs(page, { baseURL = 'http://127.0.0.1:
       if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/operation-logs-${width}.png`, fullPage: true });
     }
     check(errors.length === 0 && sizes.every(size => size.scroll <= size.width), `Browser errors/overflow: ${JSON.stringify({ errors, sizes })}`);
-    return { categorizedLogs: true, businessListsRemoved: true, noRawJSON: true, filtersAndKeyboard: true, historySilent: true, SSEHTTPDeduplicated: true, fastAndEventRace: true, failureStates: true, DNSWarning: true, authorizationLinkPreserved: true, cancelAndPoll: true, writes, taskReads, sizes, errors };
+    return { categorizedLogs: true, businessListsRemoved: true, collapsedLogJSON: true, filtersAndKeyboard: true, historySilent: true, SSEHTTPDeduplicated: true, fastAndEventRace: true, failureStates: true, DNSWarning: true, authorizationLinkPreserved: true, cancelAndPoll: true, writes, taskReads, sizes, errors };
   } catch (error) { throw new Error(`${error.message}\nPage: ${await view.locator('body').innerText()}`); }
   finally { await context.close(); }
 }

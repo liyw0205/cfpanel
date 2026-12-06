@@ -4,6 +4,17 @@ import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskF
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('automatic refreshes stay silent for every terminal state and event ordering', () => {
+  for (const state of ['succeeded', 'failed', 'cancelled', 'interrupted']) {
+    const tracker = createTaskFeedbackTracker();
+    const automatic = task(state, 'cloudflare.refresh', state, { automatic: true });
+    tracker.observe([{ ...automatic, state: 'running' }]);
+    assert.deepEqual(tracker.observe([automatic]), []);
+    assert.equal(tracker.accept(automatic), undefined);
+    assert.equal(tracker.accept({ ...automatic, state: 'queued' }), undefined);
+  }
+});
+
 test('refresh and DNS discovery are tunnel logs, not authorization logs', () => {
   for (const kind of ['cloudflare.refresh', 'cloudflare.dns', 'tunnel.credentials', 'tunnel.create.recover', 'tunnel.cleanup', 'tunnel.migrate']) assert.equal(taskCategory(kind), 'tunnel');
   for (const kind of ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear']) assert.equal(taskCategory(kind), 'authorization');

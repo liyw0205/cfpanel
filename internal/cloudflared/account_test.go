@@ -24,6 +24,33 @@ func certFixture(token string) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "ARGO TUNNEL TOKEN", Bytes: b})
 }
 
+func TestAuthorizationDoesNotExpireWithRemoteStatistics(t *testing.T) {
+	a, _ := accountFixture(t)
+	cert := certFixture("fixture-token")
+	if err := a.Store.Write("cloudflare/cert.pem", cert); err != nil {
+		t.Fatal(err)
+	}
+	checked := time.Now().Add(-24 * time.Hour).UTC()
+	a.snapshot = RemoteSnapshot{Items: []RemoteTunnel{{ID: fixtureID}}, CheckedAt: checked, CertificateHash: certificateHash(cert)}
+	if !a.Snapshot().Stale {
+		t.Fatal("old remote statistics must remain stale")
+	}
+	if status := a.Status(); status.State != "authorized" || status.Stale || !status.CheckedAt.Equal(checked) {
+		t.Fatalf("statistics TTL expired authorization: %+v", status)
+	}
+	a.snapshot.Error = "fixture remote failure"
+	if status := a.Status(); status.State != "unknown" || !status.Stale || status.Error == "" {
+		t.Fatalf("real verification error hidden: %+v", status)
+	}
+	a.snapshot.Error = ""
+	if err := a.Store.Write("cloudflare/cert.pem", certFixture("changed-token")); err != nil {
+		t.Fatal(err)
+	}
+	if status := a.Status(); status.State != "unverified" || !status.Stale || !status.CheckedAt.IsZero() {
+		t.Fatalf("changed certificate reused old verification: %+v", status)
+	}
+}
+
 func accountFixture(t *testing.T) (*Account, *tasks.Manager) {
 	t.Helper()
 	t.Setenv("PREFIX", "")

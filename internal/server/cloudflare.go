@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -117,6 +118,10 @@ func credentialUpload(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 
 func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	a := s.App
+	if r.URL.Path == "/api/tunnels/refresh/automatic" && r.Method == "POST" {
+		s.automaticRemoteRefresh(w, r)
+		return
+	}
 	if r.URL.Path == "/api/tunnels" && r.Method == "GET" {
 		snapshot := a.Cloudflare.Snapshot()
 		_, dnsError := a.Cloudflare.DNSRoutes()
@@ -362,6 +367,53 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	fail(w, 404, "not_found", "tunnel endpoint not found")
+}
+
+func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) {
+	s.remoteRefreshMu.Lock()
+	defer s.remoteRefreshMu.Unlock()
+	skip := func(delay time.Duration) {
+		respond(w, 200, map[string]any{"retryAfterSeconds": max(1, int(delay.Seconds())+1)})
+	}
+	if delay := time.Until(s.remoteRefreshAfter); delay > 0 {
+		skip(delay)
+		return
+	}
+	status := s.App.Cloudflare.Status()
+	if !s.App.Cloudflare.Snapshot().Stale || !status.CertificatePresent || status.State == "invalid" {
+		skip(time.Minute)
+		return
+	}
+	if !s.App.Cloudflared.Status(r.Context()).Usable {
+		skip(time.Minute)
+		return
+	}
+	task, err := s.App.Tasks.StartAutomatic("cloudflare.refresh", "cloudflare", func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+		err := run.Phase("reading_remote_tunnels", true)
+		var snapshot cloudflared.RemoteSnapshot
+		if err == nil {
+			snapshot, err = s.App.Cloudflare.Refresh(ctx)
+		}
+		s.remoteRefreshMu.Lock()
+		if err == nil {
+			s.remoteRetryDelay = time.Minute
+		} else {
+			s.remoteRetryDelay = min(max(s.remoteRetryDelay, time.Minute)*2, 5*time.Minute)
+		}
+		s.remoteRefreshAfter = time.Now().Add(s.remoteRetryDelay)
+		s.remoteRefreshMu.Unlock()
+		return map[string]any{"count": len(snapshot.Items), "readOnly": true}, err
+	})
+	if errors.Is(err, tasks.ErrBusy) {
+		skip(10 * time.Second)
+		return
+	}
+	if err != nil {
+		errorResponse(w, err)
+		return
+	}
+	s.remoteRefreshAfter = time.Now().Add(time.Minute)
+	respond(w, 202, map[string]any{"task": task, "retryAfterSeconds": 60})
 }
 
 func (s *Server) tunnelLogEvents(w http.ResponseWriter, r *http.Request, id string) {

@@ -9,7 +9,7 @@ import (
 
 func TestNavigationRoutesServeEmbeddedAppOnReload(t *testing.T) {
 	s := &Server{Assets: fstest.MapFS{"index.html": {Data: []byte("<title>CFPanel</title>")}}}
-	for _, route := range []string{"/", "/overview", "/tunnels", "/migration", "/cloudflare", "/cloudflared", "/panel-update", "/settings", "/account", "/login", "/setup"} {
+	for _, route := range []string{"/", "/overview", "/tunnels", "/migration", "/backups", "/logs", "/cloudflare", "/cloudflared", "/panel-update", "/settings", "/account", "/login", "/setup"} {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
 			w := httptest.NewRecorder()
 			s.static(w, httptest.NewRequest(method, route, nil))

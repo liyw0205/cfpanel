@@ -37,6 +37,7 @@ func Partial(err error, result map[string]any) error {
 type Task struct {
 	ID          string         `json:"taskId"`
 	Kind        string         `json:"kind"`
+	Automatic   bool           `json:"automatic,omitempty"`
 	TargetID    string         `json:"targetId"`
 	State       string         `json:"state"`
 	Phase       string         `json:"phase"`
@@ -208,6 +209,14 @@ func (m *Manager) Replay(kind, target, key string, params any) (Task, bool, erro
 }
 
 func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, error) {
+	return m.start(kind, target, key, params, work, false)
+}
+
+func (m *Manager) StartAutomatic(kind, target string, work Work) (Task, error) {
+	return m.start(kind, target, "", nil, work, true)
+}
+
+func (m *Manager) start(kind, target, key string, params any, work Work, automatic bool) (Task, error) {
 	requestHash, keyHash, err := requestHashes(kind, target, key, params)
 	if err != nil {
 		return Task{}, err
@@ -232,6 +241,22 @@ func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, 
 	if count >= 4 {
 		return Task{}, ErrBusy
 	}
+	if automatic {
+		var history []Task
+		for _, t := range m.items {
+			if t.Automatic && !active(t.State) && !holdsRecovery(t) {
+				history = append(history, t)
+			}
+		}
+		sort.Slice(history, func(i, j int) bool { return history[i].StartedAt.After(history[j].StartedAt) })
+		// Keep room for the new refresh without evicting manual operations or recovery evidence.
+		for i := 19; i < len(history); i++ {
+			if err := m.s.Remove("tasks/" + history[i].ID + ".json"); err != nil {
+				return Task{}, err
+			}
+			delete(m.items, history[i].ID)
+		}
+	}
 	if len(m.items) >= 256 {
 		for id, t := range m.items {
 			if !active(t.State) && !holdsRecovery(t) && time.Since(t.StartedAt) > 24*time.Hour {
@@ -246,7 +271,7 @@ func (m *Manager) Start(kind, target, key string, params any, work Work) (Task, 
 		}
 	}
 	now := time.Now().UTC()
-	t := Task{ID: store.Secret()[:24], Kind: kind, TargetID: target, State: "queued", Phase: "queued", CanCancel: true, StartedAt: now, ChangedAt: now, RequestHash: requestHash, KeyHash: keyHash}
+	t := Task{ID: store.Secret()[:24], Kind: kind, Automatic: automatic, TargetID: target, State: "queued", Phase: "queued", CanCancel: true, StartedAt: now, ChangedAt: now, RequestHash: requestHash, KeyHash: keyHash}
 	if err := m.save(t); err != nil {
 		return Task{}, err
 	}

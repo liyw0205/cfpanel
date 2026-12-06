@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/liyw0205/cfpanel/internal/app"
@@ -31,6 +32,10 @@ type Server struct {
 	App    *app.App
 	Assets fs.FS
 	mux    *http.ServeMux
+
+	remoteRefreshMu    sync.Mutex
+	remoteRefreshAfter time.Time
+	remoteRetryDelay   time.Duration
 }
 
 func New(a *app.App, assets fs.FS) *Server {
@@ -623,7 +628,7 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-	if name == "" || name == "overview" || name == "cloudflared" || name == "cloudflare" || name == "tunnels" || name == "migration" || name == "panel-update" || name == "settings" || name == "account" || name == "login" || name == "setup" {
+	if name == "" || name == "overview" || name == "cloudflared" || name == "cloudflare" || name == "tunnels" || name == "migration" || name == "backups" || name == "logs" || name == "panel-update" || name == "settings" || name == "account" || name == "login" || name == "setup" {
 		name = "index.html"
 	}
 	data, err := fs.ReadFile(s.Assets, name)

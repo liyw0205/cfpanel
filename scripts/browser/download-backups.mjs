@@ -1,6 +1,7 @@
 export default async function downloadBackups(page, { baseURL = 'http://127.0.0.1:19139', screenshotDir } = {}) {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
   const view = await context.newPage(), errors = [], writes = [], sizes = [];
+  view.setDefaultTimeout(5000);
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const now = new Date().toISOString();
   const sources = ['direct', 'gh-proxy', 'ghfast', 'ghproxy-net', 'ghproxy-icu', 'ghproxy-imciel'].map(id => ({ id, name: id === 'direct' ? 'GitHub 直连' : id }));
@@ -82,6 +83,7 @@ export default async function downloadBackups(page, { baseURL = 'http://127.0.0.
       await source.getByRole('button', { name: '关闭', exact: true }).click();
     }
     await view.goto(`${baseURL}/backups`); await view.getByRole('heading', { level: 1, name: '备份管理' }).waitFor();
+    check(await view.getByRole('button', { name: '上传并恢复', exact: true }).count() === 0 && await view.getByRole('button', { name: '选择本地备份', exact: true }).count() === 0 && await view.locator('.task-row').count() === 0, 'Removed backup controls/task list remain');
     await view.getByRole('button', { name: '创建备份', exact: true }).click();
     await view.getByText('cfpanel-backup-1-long-file-name.zip', { exact: true }).waitFor();
     check(await view.locator('.backup-row a[download]').count() === 1, 'Download link missing');
@@ -91,26 +93,13 @@ export default async function downloadBackups(page, { baseURL = 'http://127.0.0.
     restoreFail = true;
     await view.getByRole('button', { name: '恢复此备份', exact: true }).click();
     await view.getByRole('dialog').getByRole('button', { name: '确认恢复', exact: true }).click();
-    await view.getByRole('alert').getByText('恢复前请停止全部本机隧道并关闭其自动启动。', { exact: true }).first().waitFor();
-    for (const mode of ['save', 'restore']) {
-      const chooser = view.waitForEvent('filechooser');
-      await view.getByRole('button', { name: mode === 'save' ? '上传压缩包' : '上传并恢复', exact: true }).click();
-      await (await chooser).setFiles({ name: 'fixture.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture') });
-      await view.getByRole('dialog').getByRole('button', { name: mode === 'save' ? '保存备份' : '确认恢复', exact: true }).click();
-      await view.getByRole('status').getByText(mode === 'save' ? '备份已保存' : '配置恢复完成', { exact: true }).waitFor();
-    }
-    await view.getByRole('button', { name: '选择本地备份', exact: true }).click();
-    const chooser = view.getByRole('dialog', { name: '选择本地备份压缩包', exact: true });
-    await chooser.getByRole('button', { name: 'local.zip', exact: true }).click();
+    await view.getByRole('alert').getByText(/恢复配置备份失败.*停止全部本机隧道/).waitFor();
+    const chooser = view.waitForEvent('filechooser');
+    await view.getByRole('button', { name: '上传压缩包', exact: true }).click();
+    await (await chooser).setFiles({ name: 'fixture.zip', mimeType: 'application/zip', buffer: Buffer.from('fixture') });
     await view.getByRole('dialog').getByRole('button', { name: '保存备份', exact: true }).click();
-    await view.getByText('cfpanel-backup-3-long-file-name.zip', { exact: true }).waitFor();
-    await view.getByRole('button', { name: '选择本地备份', exact: true }).click();
-    await chooser.getByRole('button', { name: 'local.zip', exact: true }).click();
-    await view.getByRole('dialog').getByRole('button', { name: '恢复此压缩包', exact: true }).click();
-    await view.getByRole('dialog').getByRole('button', { name: '确认恢复', exact: true }).click();
-    await view.getByRole('status').getByText('配置恢复完成', { exact: true }).waitFor();
-    check(writes.some(write => write.path === 'backups/import' && JSON.parse(write.body).restore === true), 'Local ZIP restore not submitted');
-    for (let i = 0; i < 2; i++) { await view.getByRole('button', { name: '创建备份', exact: true }).click(); await view.getByText(`cfpanel-backup-${4+i}-long-file-name.zip`, { exact: true }).waitFor(); }
+    await view.getByText('cfpanel-backup-2-long-file-name.zip', { exact: true }).waitFor();
+    for (let i = 0; i < 3; i++) { await view.getByRole('button', { name: '创建备份', exact: true }).click(); await view.getByText(`cfpanel-backup-${3+i}-long-file-name.zip`, { exact: true }).waitFor(); }
     check(await view.getByRole('button', { name: '创建备份', exact: true }).isDisabled() && await view.locator('.backup-row').count() === 5, 'Five-backup capacity not enforced');
     for (const width of [390, 1440]) { await view.setViewportSize({ width, height: 900 }); sizes.push(await view.evaluate(() => ({ view: 'backups', width: innerWidth, scroll: document.documentElement.scrollWidth }))); if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/backups-${width}.png`, fullPage: true }); }
     await view.getByRole('button', { name: '删除此备份', exact: true }).first().click();
@@ -118,6 +107,7 @@ export default async function downloadBackups(page, { baseURL = 'http://127.0.0.
     await view.getByRole('status').getByText('备份已删除', { exact: true }).waitFor();
     check(await view.locator('.backup-row').count() === 4 && await view.getByRole('button', { name: '创建备份', exact: true }).isEnabled(), 'Deletion failed to free capacity');
     check(errors.length === 0 && sizes.every(size => size.scroll <= size.width && (!size.dialogWidth || size.dialogScroll <= size.dialogWidth)), `Browser errors/overflow: ${JSON.stringify({ errors, sizes })}`);
-    return { bothDownloadDialogs: true, singleSource: true, batchConcurrency: peak, sortedLatency: true, sourceFailures: true, staleResponsesIgnored: true, backupCreateDownload: true, uploadSaveRestore: true, localPickerSaveRestore: true, restoreSuccessFailure: true, fiveLimit: true, delete: true, migrationRemoved: true, sizes, errors };
-  } finally { await context.close(); }
+    return { bothDownloadDialogs: true, singleSource: true, batchConcurrency: peak, sortedLatency: true, sourceFailures: true, staleResponsesIgnored: true, backupCreateDownload: true, uploadSave: true, redundantControlsRemoved: true, restoreSuccessFailure: true, fiveLimit: true, delete: true, migrationRemoved: true, sizes, errors };
+  } catch (error) { throw new Error(`${error.message}\nPage: ${await view.locator('body').innerText()}`); }
+  finally { await context.close(); }
 }

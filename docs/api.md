@@ -94,12 +94,15 @@ const overview = await response.json();
 
 授权状态为 `missing`、`invalid`、`unverified`、`authorized`、`unknown`。读取状态不触发远端核验。导入会校验文件并核验账户，成功才替换本机证书；失败保留旧授权。网络超时与授权无效不是同一回事，不能仅凭任务错误判定证书已失效。Cloudflare logout 只清除本机账户证书，保留隧道凭据与远端隧道，不撤销云端授权。
 
+授权 `checkedAt` 是最近成功验证时间，不是证书到期时间；授权 `stale` 不受远端列表一分钟缓存 TTL 影响，只表示缺少验证或存在真实错误。远端列表仍独立标记 `stale`，证书变化会清空原证书的远端观察，不能复用旧授权状态。
+
 ## 隧道
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
 | `GET /api/tunnels` | `{ "items": [...], "checkedAt": "...", "stale": false, "error": "", "dnsError": "" }`；远端缓存、本机记录与已知 DNS 合并 |
 | `POST /api/tunnels/refresh` | 无请求体；只读远端查询后尝试 DNS 同步，返回 `202 Task`；DNS 失败独立报告，不将成功列表改为失败 |
+| `POST /api/tunnels/refresh/automatic` | 无请求体；缓存需要更新时返回 `202 { "task": Task, "retryAfterSeconds": 60 }`，否则 `200 { "retryAfterSeconds": N }`；仅查询隧道状态，不同步 DNS |
 | `POST /api/tunnels/dns/refresh` | 无请求体；只读查询证书所属区域的隧道 CNAME，返回 `202 Task`，kind 为 `cloudflare.dns` |
 | `GET /api/tunnels/{id}` | 单条隧道 View，`id` 为 UUID |
 | `POST /api/tunnels` | 创建参数见下，返回 `202 Task` |
@@ -136,6 +139,8 @@ View 包含 `id`、`name`、可选 `displayName`、`originUrl`、`protocol`、`r
 删除默认保留 DNS。`partial` 可能表示远端删除成功但本地清理未完成，检查 `result` 后才使用清理接口；不要重复删除远端。
 
 DNS 同步仅发现当前证书授权区域内直接指向 `<UUID>.cfargotunnel.com` 的 CNAME，不枚举其他区域或修改记录。`dnsError` 与列表的 `error` 独立；同步失败保留旧 DNS 缓存与授权，本地保存的 `dnsRoutes` 仍会合并显示。
+
+自动刷新同样要求会话与 CSRF，沿用所有任务互斥，服务端对多客户端统一节流。成功后一分钟内不重复查询；连续失败从 2、4 分钟递增至最多 5 分钟，冷却期返回剩余秒数；冲突任务返回短等待。GET 与 SSE 仅读取缓存，不因每秒同步发起远端查询。兼容接口仍保留本地备份导入与上传直接恢复，但 v0.5.2 页面已移除对应入口。
 
 ## 配置备份
 
@@ -187,7 +192,7 @@ LegacyPreview 包含 `directory`、`certificatePresent`、`certificateValid`、�
 | `GET /api/tunnels/{id}/logs?limit=200` | 最近日志，返回 `lines` 等日志信息；limit 为 1-1000，默认 200 |
 | `GET /api/tunnels/{id}/logs/events?limit=200` | SSE 日志，支持 `Last-Event-ID` 游标恢复 |
 
-Task 字段：`taskId`、`kind`、`targetId`、`state`、`phase`、`canCancel`、`startedAt`、`changedAt`、`bytes`、`total`；可选 `error`、`canResume`、`finishedAt`、`deadlineAt`、`result`、`url`、请求/幂等摘要 `requestHash`、`keyHash`。它没有 `errorCode` 或 `steps` 字段，错误为安全摘要，结果字段随操作类型变化。
+Task 字段：`taskId`、`kind`、`targetId`、`state`、`phase`、`canCancel`、`startedAt`、`changedAt`、`bytes`、`total`；可选 `automatic`、`error`、`canResume`、`finishedAt`、`deadlineAt`、`result`、`url`、请求/幂等摘要 `requestHash`、`keyHash`。它没有 `errorCode` 或 `steps` 字段，错误为安全摘要，结果字段随操作类型变化。`automatic=true` 为静默自动刷新，持久化时即带标记，不依赖请求响应顺序；最近保留 20 条自动终态，不清除手动操作或恢复证据。日志页可展开结果 JSON。
 
 活动状态为 `queued`、`running`、`waiting_user`、`cancelling`；终态为 `succeeded`、`failed`、`partial`、`cancelled`、`interrupted`。`phase` 是业务阶段标识，不是百分比。取消只看 `canCancel`，不能仅凭 state 判断。前端活动耗时由本地时钟计算，最终耗时以 `finishedAt - startedAt` 为准。
 

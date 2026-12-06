@@ -94,7 +94,7 @@ async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel
   <article v-for="task in tasks" :key="task.taskId" class="task-row">
     <div class="task-heading"><div><strong>{{ names[task.kind] || task.kind }}</strong><span class="badge" :class="task.state"><CircleCheck v-if="task.state === 'succeeded'" :size="14"/><CircleAlert v-else-if="task.error" :size="14"/>{{ states[task.state] || task.state }}</span></div><button v-if="task.canCancel" class="icon-button quiet" title="取消任务" @click="cancel(task)"><X :size="17"/></button></div>
     <div class="meta" aria-live="polite">{{ activeStates.includes(task.state) ? phases[task.phase] || task.phase : states[task.state] || task.state }} · {{ new Date(task.startedAt).toLocaleString() }}<span class="task-duration" aria-live="off"> · {{ activeStates.includes(task.state) ? '已等待' : '耗时' }} {{ duration(task) }} 秒</span></div>
-    <div class="meta">{{ taskCategories[taskCategory(task.kind)] }} · <span class="mono">{{ task.targetId }}</span></div>
+    <div class="meta">{{ taskCategories[taskCategory(task.kind)] }}<span v-if="task.automatic"> · 自动刷新</span> · <span class="mono">{{ task.targetId }}</span></div>
     <div v-if="task.deadlineAt && task.canCancel" class="meta">截止时间 {{ new Date(task.deadlineAt).toLocaleString() }}</div>
     <div v-if="task.total > 0" class="download-progress"><progress :value="task.bytes" :max="task.total"></progress><span>{{ (task.bytes / 1048576).toFixed(1) }} / {{ (task.total / 1048576).toFixed(1) }} MB</span></div>
     <ErrorNotice :error="task.error"/>
@@ -107,6 +107,7 @@ async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel
     <div v-if="task.result && ['tunnel.delete', 'tunnel.cleanup'].includes(task.kind)" class="meta"><span v-if="task.result.remoteDeleted">远端已删除</span><span v-if="task.result.localCleaned"> · 本地已清理</span><span v-else-if="task.result.cleanupPending"> · 本地清理待完成</span><span v-if="task.result.dnsPreserved"> · DNS 记录保留</span><div v-if="task.result.name" class="mono">{{ task.result.name }}</div></div>
     <div v-if="canCleanup(task)" class="form-actions"><button :disabled="cleanupBlocked(task)" @click="openCleanup(task)"><Eraser :size="18"/>清理本地残留</button></div>
     <div v-if="task.canResume" class="form-actions"><button :disabled="resumeBlocked()" @click="openResume(task)"><RotateCw :size="18"/>核验并恢复</button></div>
+    <details v-if="task.result && Object.keys(task.result).length" class="task-result"><summary>结果 JSON</summary><pre>{{ JSON.stringify(task.result, null, 2) }}</pre></details>
   </article>
   <EditorDialog v-if="cleanupTask" title="清理本地残留" :busy="cleanupBusy" @close="cleanupID = ''">
     <form class="form-stack" @submit.prevent="retryCleanup">

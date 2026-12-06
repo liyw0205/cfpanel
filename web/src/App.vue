@@ -6,7 +6,6 @@ import { notify, reportError } from './feedback'
 import { presentError } from './errors'
 import ErrorNotice from './components/ErrorNotice.vue'
 import ToastHost from './components/ToastHost.vue'
-import TaskList from './components/TaskList.vue'
 import LogsView from './components/LogsView.vue'
 import { activeTaskStates, createTaskFeedbackTracker } from './taskFeedback'
 import CloudflareView from './components/CloudflareView.vue'
@@ -48,6 +47,9 @@ const knownRemoteTunnels = computed(() => tunnelSnapshot.value?.items.filter(ite
 const remoteConnections = computed(() => knownRemoteTunnels.value.reduce((total, item) => total + item.connections, 0))
 const remoteStatsKnown = computed(() => !!tunnelSnapshot.value?.checkedAt && !tunnelSnapshot.value.checkedAt.startsWith('0001'))
 const accountBusy = computed(() => backupBusy.value || running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'cloudflare.dns', 'tunnel.create', 'tunnel.create.recover', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
+const remoteRequestPending = ref(false)
+const remoteRefreshing = computed(() => remoteRequestPending.value || running.value.some(task => task.kind === 'cloudflare.refresh'))
+const remoteNotice = computed(() => remoteRefreshing.value ? '正在刷新远端状态' : tunnelSnapshot.value?.error ? '远端状态暂未更新，显示上次结果' : cloudflare.value?.certificatePresent ? '等待刷新远端状态' : '授权后读取远端状态')
 const createBlocked = computed(() => busy.value || binaryBusy.value || accountBusy.value || !binary.value?.usable || cloudflare.value?.state !== 'authorized')
 const authorizationLabels: Record<string, string> = { missing: '未授权', invalid: '证书无效', unverified: '待验证', authorized: '已授权', unknown: '状态未知' }
 let events: EventSource | undefined
@@ -58,6 +60,7 @@ let binaryRequest: Promise<BinaryStatus> | undefined, binaryAbort: AbortControll
 let liveEpoch = 0, sessionEpoch = 0, lastSnapshotAt = 0, syncTimer: ReturnType<typeof setInterval> | undefined
 let liveRequest: Promise<void> | undefined
 let liveAbort: AbortController | undefined
+let remoteAbort: AbortController | undefined, nextRemoteRefreshAt = 0
 const taskFeedback = createTaskFeedbackTracker()
 function showTaskFeedback(feedback: { message: string; kind: 'status' | 'alert' } | undefined) {
   if (feedback?.kind === 'alert') reportError(feedback.message)
@@ -79,7 +82,7 @@ watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () =>
 
 function restorePage() { const p = location.pathname.slice(1); if (nav.some(item => item.id === p)) page.value = p }
 watch(page, value => { mobileNav.value = false; if (state.value === 'ready' && location.pathname !== `/${value}`) history.pushState(null, '', `/${value}`) })
-function stopSync() { liveEpoch++; sessionEpoch++; invalidateBinaryCandidate(); events?.close(); events = undefined; connected.value = false; polling.value = false; clearInterval(syncTimer); syncTimer = undefined; liveAbort?.abort(); liveAbort = undefined; liveRequest = undefined; binaryAbort?.abort(); binaryAbort = undefined; binaryRequest = undefined; binarySyncRequest = undefined }
+function stopSync() { liveEpoch++; sessionEpoch++; invalidateBinaryCandidate(); events?.close(); events = undefined; connected.value = false; polling.value = false; clearInterval(syncTimer); syncTimer = undefined; liveAbort?.abort(); liveAbort = undefined; liveRequest = undefined; binaryAbort?.abort(); binaryAbort = undefined; binaryRequest = undefined; binarySyncRequest = undefined; remoteAbort?.abort(); remoteAbort = undefined; remoteRequestPending.value = false; nextRemoteRefreshAt = 0 }
 function unauthorized() { stopSync(); taskFeedback.reset(); state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; Object.assign(tunnelFilters, { query: '', remote: 'all', local: 'all' }) }
 async function createTunnel() {
   if (createBlocked.value) return
@@ -143,18 +146,37 @@ function refreshLive(): Promise<void> {
   liveRequest = request
   return request
 }
-function syncVisible() { if (state.value === 'ready' && document.visibilityState === 'visible') refreshLive().catch(() => {}) }
-function taskChanged(task?: Task, acceptedMessage?: string) {
-  if (state.value !== 'ready') return
+function syncVisible() { if (state.value === 'ready' && document.visibilityState === 'visible') { refreshLive().catch(() => {}); refreshRemoteWhenNeeded() } }
+function acceptTask(task?: Task, acceptedMessage?: string) {
   if (task) {
     const current = tasks.value.find(item => item.taskId === task.taskId)
     const latest = current && !activeTaskStates.includes(current.state) ? current : task
     tasks.value = current ? tasks.value.map(item => item.taskId === task.taskId ? latest : item) : [latest, ...tasks.value]
-    if (acceptedMessage && activeTaskStates.includes(latest.state)) notify(acceptedMessage)
+    if (acceptedMessage && !latest.automatic && activeTaskStates.includes(latest.state)) notify(acceptedMessage)
     showTaskFeedback(taskFeedback.accept(latest))
   } else if (acceptedMessage) notify(acceptedMessage)
+}
+function taskChanged(task?: Task, acceptedMessage?: string) {
+  if (state.value !== 'ready') return
+  acceptTask(task, acceptedMessage)
   refresh().catch(reportError)
 }
+async function refreshRemoteWhenNeeded() {
+  if (state.value !== 'ready' || !events || document.visibilityState !== 'visible' || !['overview', 'tunnels', 'cloudflare'].includes(page.value) ||
+      !tunnelSnapshot.value?.stale || !cloudflare.value?.certificatePresent || cloudflare.value.state === 'invalid' || !binary.value?.usable ||
+      busy.value || accountBusy.value || binaryBusy.value || remoteRequestPending.value || Date.now() < nextRemoteRefreshAt) return
+  const epoch = sessionEpoch, controller = new AbortController()
+  remoteAbort = controller; remoteRequestPending.value = true; nextRemoteRefreshAt = Date.now() + 60000
+  const timeout = setTimeout(() => controller.abort(), 10000)
+  try {
+    const result = await api<{ task?: Task; retryAfterSeconds: number }>('tunnels/refresh/automatic', 'POST', undefined, undefined, controller.signal)
+    if (epoch !== sessionEpoch) return
+    nextRemoteRefreshAt = Date.now() + Math.max(10, Math.min(300, result.retryAfterSeconds || 60)) * 1000
+    if (result.task) acceptTask(result.task)
+  } catch { /* Retry silently; the task log and cached snapshot retain remote errors. */ }
+  finally { clearTimeout(timeout); if (remoteAbort === controller) { remoteAbort = undefined; remoteRequestPending.value = false } }
+}
+watch([state, page, tunnelSnapshot, cloudflare, () => binary.value?.usable, accountBusy, binaryBusy], refreshRemoteWhenNeeded)
 async function initialize() {
   taskFeedback.reset(); state.value = 'loading'; authError.value = ''
   try {
@@ -218,6 +240,7 @@ function connectEvents() {
   })
   source.onerror = () => { if (events !== source) return; connected.value = false; refreshLive().catch(() => {}); api('auth/session').catch(e => { if (e instanceof ApiError && e.status === 401) unauthorized() }) }
   syncTimer = setInterval(() => {
+    refreshRemoteWhenNeeded()
     if (document.visibilityState !== 'visible' || Date.now() - lastSnapshotAt < 3000) return
     connected.value = false
     refreshLive().catch(() => {})
@@ -263,14 +286,14 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
         <div class="page-heading section-title"><h1>{{ title }}</h1><button v-if="page === 'overview'" class="primary" :disabled="createBlocked" @click="createTunnel"><Plus :size="18"/>创建隧道</button></div>
         <template v-if="page === 'overview'">
           <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>本机运行</span><strong>{{ locallyRunning }}</strong></div><div><span>远端隧道</span><strong>{{ remoteStatsKnown ? knownRemoteTunnels.length : '未知' }}</strong></div><div><span>远端连接</span><strong>{{ remoteStatsKnown ? remoteConnections : '未知' }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
-          <p v-if="tunnelSnapshot?.stale" class="notice">{{ remoteStatsKnown ? '远端统计已过期' : '尚未读取远端状态' }}</p>
+          <p v-if="tunnelSnapshot?.stale" class="notice" role="status">{{ remoteNotice }}</p>
           <ErrorNotice :error="tunnelSnapshot?.error"/>
           <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binaryModeLabel }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
           <div class="form-actions"><button class="quiet" @click="page = 'logs'"><FileText :size="18"/>查看日志<ArrowRight :size="16"/></button></div>
         </template>
         <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="taskChanged"/>
-        <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="cloudflare?.state === 'authorized'" :maintenance="binaryMaintenance" :can-refresh="!!cloudflare?.certificatePresent && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
-        <BackupsView v-if="page === 'backups'" :tasks="tasks" :maintenance="busy || (!!running.length && !backupBusy)" :data-dir="status?.dataDir || ''" :can-restore="canRestoreBackup" @changed="taskChanged"/>
+        <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :remote-notice="remoteNotice" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="cloudflare?.state === 'authorized'" :maintenance="binaryMaintenance" :can-refresh="!!cloudflare?.certificatePresent && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
+        <BackupsView v-if="page === 'backups'" :tasks="tasks" :maintenance="busy || (!!running.length && !backupBusy)" :can-restore="canRestoreBackup" @changed="taskChanged"/>
         <LogsView v-if="page === 'logs'" :tasks="tasks" @changed="taskChanged"/>
         <PanelUpdateView v-if="page === 'panel-update'" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
         <template v-if="page === 'cloudflared'">
@@ -284,7 +307,6 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
             <p v-if="update && !update.available && !update.reason && !update.stale && !update.error" class="notice">{{ selectedVersion ? '当前版本不低于所选版本' : '当前版本已是最新' }}</p>
             <div class="form-actions"><button class="primary" :disabled="busy || binaryBusy || !canInstall" @click="restartRunning = true; confirmStopped = false; installOpen = true"><CloudDownload :size="18"/>{{ binary?.installed ? '更新 cloudflared' : packageManaged ? '安装 cloudflared' : '下载 cloudflared' }}</button></div>
           </div></section>
-          <section class="section"><div class="tool-frame"><h2>安装任务</h2><TaskList :tasks="tasks.filter(task => task.targetId === 'cloudflared')" :all-tasks="tasks" @changed="taskChanged"/></div></section>
         </template>
         <SettingsView v-if="page === 'settings' && config" :config="config" :status="status" :platform="binary?.platform || ''" :maintenance="busy || binaryBusy || accountBusy" :managed-tunnels="!!tunnelSnapshot?.items.some(item => item.ownership === 'managed')" @changed="settingsChanged"/>
         <form v-if="page === 'account'" @submit.prevent="changeToken"><section class="section"><div class="tool-frame"><h2>修改管理 Token</h2><div class="form-stack narrow"><label>当前 Token<input v-model="tokenChange.oldToken" type="password" autocomplete="current-password" required/></label><label>新 Token<input v-model="tokenChange.newToken" type="password" autocomplete="new-password" required/></label><label>确认新 Token<input v-model="tokenChange.newTokenConfirm" type="password" autocomplete="new-password" required/></label><button class="primary" :disabled="busy"><ShieldCheck :size="18"/>保存并重新登录</button></div></div></section></form>

@@ -45,6 +45,7 @@ function terminalFeedback(task: Task): TaskFeedback | undefined {
 export function createTaskFeedbackTracker() {
   const observed = new Map<string, Task>(), notified = new Set<string>()
   function finish(task: Task) {
+    if (task.automatic) return
     if (notified.has(task.taskId)) return
     const feedback = terminalFeedback(task)
     if (feedback) notified.add(task.taskId)

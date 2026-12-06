@@ -170,7 +170,8 @@ func (a *Account) Snapshot() RemoteSnapshot {
 }
 func (a *Account) Status() AuthorizationStatus {
 	s := a.Snapshot()
-	result := AuthorizationStatus{State: "missing", CheckedAt: s.CheckedAt, Stale: s.Stale, Error: s.Error}
+	// Remote statistics age independently of the last successful authorization check.
+	result := AuthorizationStatus{State: "missing", CheckedAt: s.CheckedAt, Stale: s.CheckedAt.IsZero() || s.Error != "", Error: s.Error}
 	data, err := a.Store.Read("cloudflare/cert.pem", CredentialLimit)
 	if errors.Is(err, os.ErrNotExist) {
 		return result
