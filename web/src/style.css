@@ -114,6 +114,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .task-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
 .task-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .download-progress { display: flex; align-items: center; gap: 12px; margin-top: 12px; color: var(--muted); font-size: 12px; }
+.panel-download-progress { flex-wrap: wrap; }
+.panel-download-progress progress { flex-basis: 120px; }
 progress { min-width: 0; flex: 1; height: 8px; accent-color: var(--accent); }
 summary { cursor: pointer; margin-top: 12px; color: var(--muted); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

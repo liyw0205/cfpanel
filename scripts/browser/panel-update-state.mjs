@@ -1,6 +1,7 @@
 export default async function panelUpdateState(page, { baseURL = 'http://127.0.0.1:19129', scenario = 'check', screenshotDir } = {}) {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 900 } });
   const view = await context.newPage(), errors = [], expectedNetworkErrors = [], writes = [];
+  view.setDefaultTimeout(5000);
   const checkedAt = new Date().toISOString();
   let currentVersion = 'v0.2.0', checkMode = 'fresh', state = { id: '', phase: '', changedAt: checkedAt };
   let mutationMode = 'accepted', holdNextState = false, heldState, heldReady, statusFailures = 0, stateReads = 0, checkReads = 0, maxStateInFlight = 0;
@@ -22,6 +23,7 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
   view.on('requestfailed', request => stateInFlight.delete(request));
   await view.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
   if (scenario === 'polling') await view.clock.install({ time: new Date(checkedAt) });
+  await view.route('**/readyz', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ready: true }) }));
   await view.route('**/api/**', async route => {
     const request = route.request(), path = request.url().split('/api/')[1].split('?')[0];
     const send = (data, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(data) });
@@ -98,13 +100,11 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
       await timedOut.route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(timedOut.snapshot) });
       state = { ...state, phase: 'succeeded', error: undefined }; currentVersion = 'v0.3.0'; checkMode = 'failed'; statusFailures = 1;
       const checksBeforeFinish = checkReads;
+      const navigation = view.waitForEvent('framenavigated', frame => frame === view.mainFrame());
       response = view.waitForResponse(response => response.url().endsWith('/api/panel-update/state'));
       await view.clock.runFor(1000); await response;
-      await view.getByText('更新状态暂不可用，正在重连', { exact: true }).waitFor();
-      response = view.waitForResponse(response => response.url().endsWith('/api/panel-update/state'));
-      await view.clock.runFor(6000); await response;
+      await view.clock.runFor(1000); await navigation;
       await view.getByText('更新完成', { exact: true }).waitFor();
-      check(await view.getByRole('status').getByText('CFPanel 更新完成', { exact: true }).isVisible(), 'Version retry lost terminal completion toast');
       check((await view.locator('.section').first().innerText()).includes('v0.3.0') && checkReads === checksBeforeFinish && await install.isDisabled(), 'Completion depended on GitHub or retained old current/candidate');
       await view.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
       const readsBeforeHidden = stateReads;
@@ -127,13 +127,13 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
       await leaving.route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(leaving.snapshot) });
       await view.clock.runFor(15000);
       check(stateReads === countBeforeLeave && maxStateInFlight === 1 && errors.length === 0, `Unmount restarted polls or browser errors occurred: ${JSON.stringify({ stateReads, countBeforeLeave, maxStateInFlight, errors })}`);
-      return { scenario, idleObserved: true, lostAcceptedPostRecovered: true, lateStateIgnored: true, singleFlight: true, timeoutRecoverable: true, terminalVersionRetried: true, actualVersionWithoutMetadata: true, foregroundResumed: true, rollbackObserved: true, unmountStoppedPolling: true, stateReads, checkReads, maxStateInFlight, writes: writes.length, errors, expectedNetworkErrors };
+      return { scenario, idleObserved: true, lostAcceptedPostRecovered: true, lateStateIgnored: true, singleFlight: true, timeoutRecoverable: true, terminalVersionRetried: true, successReloaded: true, actualVersionWithoutMetadata: true, foregroundResumed: true, rollbackObserved: true, unmountStoppedPolling: true, stateReads, checkReads, maxStateInFlight, writes: writes.length, errors, expectedNetworkErrors };
     }
     await query.click();
     await view.getByText('v0.3.0', { exact: true }).waitFor();
     check(await install.isEnabled(), 'Fresh checked update cannot be installed');
     checkMode = 'failed'; await query.click();
-    await view.getByText('fixture release check unavailable', { exact: true }).waitFor();
+    await view.getByText('检查发布版本失败，请检查版本和网络。', { exact: true }).waitFor();
     check(await install.isDisabled(), 'Failed check retained previous installable candidate');
     for (const mode of ['stale', 'error', 'mismatch']) {
       checkMode = mode;

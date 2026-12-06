@@ -226,9 +226,13 @@ UpdateInfo 包含 `current`、`latest`、`available`、`installable`、`checkedA
 
 PanelUpdateInfo 包含 `current`、可选 `latest`、`target`、`channel`、`available`、`installable`、`stale`、`checkedAt`、可选 `reason`、`error`、`url`。版本如 `v0.4.0`，渠道为 `auto`、`stable`、`prerelease`。Web 自动替换仅支持 Linux amd64/arm64，Windows/Termux 使用停止服务后重新运行安装脚本的方式更新。
 
-PanelUpdateState 使用 `id`、`phase`、`startedAt`、`changedAt`、可选 `version`、`error`、`finishedAt`，不是 Task：没有 `taskId`、`state`、`canCancel` 或下载进度字段。未开始时 id/phase 为空；阶段包括 `downloading`、`verifying`、`restarting`、`rollback`，终态包括 `succeeded`、`failed`、`rolled_back`、`interrupted`。重启期间短暂断连是正常现象；重新连接后查询相同 id 的状态并核对 `/api/status` 的真实版本，不能只凭断连或启动成功判定更新完成。
+PanelUpdateState 使用 `id`、`phase`、`startedAt`、`changedAt`、`bytes`、`total`，以及可选 `version`、`error`、`finishedAt`，不是 Task：没有 `taskId`、`state` 或 `canCancel`。`bytes` 为已下载字节，`total` 为总字节，未知总大小为 0；旧版响应可能没有这两个字段。下载进度在内存中实时更新，阶段切换时持久保存，不逐块写盘。未开始时 id/phase 为空；阶段包括 `downloading`、`verifying`、`restarting`、`rollback`，终态包括 `succeeded`、`failed`、`rolled_back`、`interrupted`。
+
+前端进入重启阶段后单请求轮询，整体等待最多 10 秒、单次探测最多 1.5 秒、重试间隔 500 毫秒。同一 id 的状态为 `succeeded`、`/api/status` 的实际版本匹配目标且 `/readyz` 返回 `ready: true` 后立即重载页面；超时停止，可手动重试，忽略取消后的晚到结果。确认失败或回滚时展示实际结果，不重载。该窗口仅为浏览器交互限制，不改变后端 helper 的更新、就绪检查或回滚时限。
 
 两套 Web 更新的 SourceTest 均包含 `id`、`ok`、`latencyMs`、`bytes`、可选 `version`、`asset`、`error`。`200` 不代表源可达，必须检查 `ok`。支持的 source ID 为 `direct`、`gh-proxy`、`ghfast`、`ghproxy-net`、`ghproxy-icu`、`ghproxy-imciel`。前端在浮窗批量发送现有单源测试接口，最多 3 个并发并按可用源延迟排序；没有新增批量 API。Web 请求仍使用用户选择的源；安装脚本的自动测速/回退是独立功能，不改变这些 API 的行为。
+
+下载源记忆只保存在浏览器 `localStorage`，按 CFPanel/cloudflared 分开；不新增配置字段或 API，不保存凭证，不跨设备同步。源失效回退为 `direct`，浏览器存储不可用时不阻止下载。
 
 ## 错误响应
 

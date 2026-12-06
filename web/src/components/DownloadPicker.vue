@@ -6,6 +6,7 @@ import { presentError } from '../errors'
 import type { SourceTest } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import ErrorNotice from './ErrorNotice.vue'
+import { rememberDownloadSource, savedDownloadSource } from '../downloadSource'
 
 type Source = { id: string; name: string }
 type Release = { tag_name: string; html_url?: string; body?: string; published_at?: string }
@@ -19,6 +20,9 @@ const sortedSources = computed(() => [...props.sources].sort((a, b) => {
 }))
 let epoch = 0, disposed = false
 const controllers = new Set<AbortController>()
+watch(() => props.sources, items => {
+  if (items.length) emit('update:source', savedDownloadSource(props.target, items.map(item => item.id)))
+}, { immediate: true })
 function cancel() { epoch++; controllers.forEach(controller => controller.abort()); controllers.clear(); pending.value = []; loading.value = false }
 watch(() => props.version, () => { cancel(); results.value = {} })
 watch(() => props.disabled, value => { if (value) close() })
@@ -59,7 +63,7 @@ async function measure(ids: string[]) {
   await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker))
 }
 function chooseVersion(value: string) { emit('update:version', value); close() }
-function chooseSource(value: string) { emit('update:source', value); close() }
+function chooseSource(value: string) { rememberDownloadSource(props.target, value, props.sources.map(item => item.id)); emit('update:source', value); close() }
 </script>
 
 <template>

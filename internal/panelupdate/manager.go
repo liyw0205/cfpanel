@@ -39,6 +39,8 @@ type State struct {
 	StartedAt  time.Time  `json:"startedAt"`
 	ChangedAt  time.Time  `json:"changedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Bytes      int64      `json:"bytes"`
+	Total      int64      `json:"total"`
 }
 
 type Info struct {
@@ -215,6 +217,29 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) persistLocked() error { return m.store.WriteJSON(statePath, m.state) }
+
+func (m *Manager) downloadProgress(id string, bytes, total int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.state.ID != id || m.state.Phase != "downloading" {
+		return
+	}
+	// Live counters stay in memory; phase transitions persist them without per-chunk disk writes.
+	m.state.Bytes, m.state.Total = max(m.state.Bytes, bytes), max(0, total)
+}
+
+type progressWriter struct {
+	manager *Manager
+	id      string
+	bytes   int64
+	total   int64
+}
+
+func (p *progressWriter) Write(data []byte) (int, error) {
+	p.bytes += int64(len(data))
+	p.manager.downloadProgress(p.id, p.bytes, p.total)
+	return len(data), nil
+}
 
 func (m *Manager) setPhase(phase string, version string, cause error) error {
 	m.mu.Lock()
@@ -407,7 +432,13 @@ func (m *Manager) prepare(ctx context.Context, id, tag, sourceID string) error {
 		return err
 	}
 	h := sha256.New()
-	n, copyErr := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxPackageSize+1))
+	total := asset.Size
+	if resp.ContentLength > 0 {
+		total = resp.ContentLength
+	}
+	m.downloadProgress(id, 0, total)
+	progress := &progressWriter{manager: m, id: id, total: total}
+	n, copyErr := io.Copy(io.MultiWriter(f, h, progress), io.LimitReader(resp.Body, maxPackageSize+1))
 	syncErr := f.Sync()
 	closeErr := f.Close()
 	if copyErr != nil || syncErr != nil || closeErr != nil || n > maxPackageSize {
