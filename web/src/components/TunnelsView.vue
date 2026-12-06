@@ -6,12 +6,12 @@ import { copyText } from '../clipboard'
 import { notify } from '../feedback'
 import type { Config, RemoteSnapshot, Task, TunnelFilters, TunnelView } from '../types'
 import EditorDialog from './EditorDialog.vue'
-import TaskList from './TaskList.vue'
+import { taskNames } from '../taskFeedback'
 import ErrorNotice from './ErrorNotice.vue'
 import { presentError } from '../errors'
 
 const props = defineProps<{ snapshot?: RemoteSnapshot; tasks: Task[]; filters: TunnelFilters; accountBusy: boolean; usable: boolean; authorized: boolean; maintenance: boolean; canRefresh: boolean; defaults?: Config['tunnelDefaults']; defaultAutoStart?: boolean; runtimeMode?: string }>()
-const emit = defineEmits<{ changed: [task?: Task]; filtersChanged: [filters: TunnelFilters] }>()
+const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; filtersChanged: [filters: TunnelFilters] }>()
 const query = computed({ get: () => props.filters.query, set: query => emit('filtersChanged', { ...props.filters, query }) })
 const filter = computed({ get: () => props.filters.remote, set: remote => emit('filtersChanged', { ...props.filters, remote }) })
 const localFilter = computed({ get: () => props.filters.local, set: local => emit('filtersChanged', { ...props.filters, local }) })
@@ -25,7 +25,6 @@ const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false })
 const pendingAuto = ref<Record<string, { enabled: boolean; taskId?: string }>>({})
 const selected = computed(() => props.snapshot?.items.find(item => item.id === selectedId.value))
 const activeTasks = computed(() => props.tasks.filter(t => ['queued', 'running', 'waiting_user', 'cancelling'].includes(t.state)))
-const tunnelTasks = computed(() => props.tasks.filter(t => t.kind.startsWith('tunnel.')))
 const visible = computed(() => (props.snapshot?.items || []).filter(item => `${item.displayName || ''} ${item.name} ${item.id} ${item.dnsRoutes?.join(' ') || ''}`.toLowerCase().includes(query.value.toLowerCase()) && (filter.value === 'all' || item.remoteState === filter.value) && (localFilter.value === 'all' || (localFilter.value === 'unmanaged' ? item.ownership !== 'managed' : item.ownership === 'managed' && item.localRuntimeState === localFilter.value))))
 const labels: Record<string, string> = { stopped: '已停止', starting: '启动中', running: '运行中', backoff: '等待重试', stopping: '停止中', failed: '异常', unknown: '未知' }
 const configLabels: Record<string, string> = { valid: '就绪', missing: '缺少配置', invalid: '配置无效', missing_credentials: '缺少有效凭据', invalid_credentials: '凭据无效' }
@@ -67,7 +66,7 @@ async function submit(path: string, method = 'POST', body?: unknown) {
   busy.value = true; error.value = ''; errorDetail.value = ''
   const fingerprint = JSON.stringify([path, method, body instanceof FormData ? selectedFile.value?.name : body])
   if (fingerprint !== requestFingerprint || !requestKey) { requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); requestFingerprint = fingerprint }
-  try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; notify('任务已创建'); emit('changed', task); return task }
+  try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; emit('changed', task, `${taskNames[task.kind] || '操作'}已提交`); return task }
   catch (e) { error.value = presentError(e); errorDetail.value = e instanceof ApiError ? e.detail : ''; return undefined }
   finally { busy.value = false }
 }
@@ -140,7 +139,6 @@ function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = '
       <td><div class="tunnel-actions"><button class="icon-button quiet" :disabled="blocked(item) || !canStart(item)" title="启动隧道" aria-label="启动隧道" @click="action(item, 'start')"><Play :size="18"/></button><button class="icon-button quiet" :disabled="blocked(item) || item.ownership !== 'managed' || !['running', 'starting', 'backoff'].includes(item.localRuntimeState)" title="停止隧道" aria-label="停止隧道" @click="action(item, 'stop')"><Square :size="18"/></button><button class="icon-button quiet" title="查看隧道" aria-label="查看隧道" @click="openDetails(item)"><Search :size="18"/></button></div></td>
     </tr></tbody></table></div>
   </div></section>
-  <section class="section"><div class="tool-frame"><h2>隧道任务</h2><TaskList :tasks="tunnelTasks" :all-tasks="tasks" @changed="emit('changed', $event)"/></div></section>
   <EditorDialog v-if="createOpen" title="创建隧道" :busy="busy" @close="createOpen = false">
     <form class="form-stack" @submit.prevent="create"><label>远端名称<input v-model="form.name" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,62}" maxlength="63"/></label><label>源站地址<input v-model="form.originUrl" type="url" required/></label><label>连接协议<select v-model="form.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label>DNS 域名<input v-model="form.domain" spellcheck="false" placeholder="可选"/></label><label class="check-label"><input v-model="form.startAfterCreate" type="checkbox"/>创建后启动</label><label class="check-label"><input v-model="form.autoStart" type="checkbox"/>{{ autoStartLabel() }}</label><p v-if="error" class="error" role="alert">{{ error }}</p><div class="form-actions"><button class="primary" :disabled="busy || maintenance || accountBusy"><Plus :size="18"/>创建</button></div></form>
   </EditorDialog>

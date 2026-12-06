@@ -12,7 +12,7 @@ export default async function tunnelLogs(page, { baseURL = 'http://127.0.0.1:191
   const shown = () => view.locator('.tunnel-log pre').textContent();
   async function open(index) {
     await view.getByRole('button', { name: '查看隧道', exact: true }).nth(index).click();
-    await view.getByRole('button', { name: '日志', exact: true }).click();
+    await view.getByRole('dialog').getByRole('button', { name: '日志', exact: true }).click();
   }
   view.on('pageerror', error => errors.push(error.message));
   view.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });

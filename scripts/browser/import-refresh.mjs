@@ -30,11 +30,11 @@ export default async function importRefresh(page, { baseURL = 'http://127.0.0.1:
   });
   try {
     await view.goto(`${baseURL}/cloudflare`);
-    await view.getByText('验证授权', { exact: false }).waitFor();
+    await view.getByRole('heading', { name: '账户授权', exact: true }).waitFor();
+    check(await view.locator('.task-row').count() === 0, 'Authorization tasks are still on the business page');
     tasks = [{ ...tasks[0], state: 'succeeded', phase: 'saving_authorization', canCancel: false }];
     cloudflare = { ...cloudflare, state: 'authorized', stale: false };
     await view.getByText('已授权', { exact: true }).waitFor({ timeout: 8000 });
-    await view.getByText('已完成', { exact: true }).waitFor();
     await view.getByRole('status').getByText('授权证书导入成功', { exact: true }).waitFor();
     check(reads > 1, 'Silent SSE stall did not poll task state');
     tasks = [{ taskId: '222222222222222222222222', kind: 'tunnel.credentials', targetId: id, state: 'running', phase: 'verifying_tunnel_credentials', startedAt: checkedAt, canCancel: true }];

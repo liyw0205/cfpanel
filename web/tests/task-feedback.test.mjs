@@ -1,0 +1,71 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskFeedback.ts';
+
+const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
+
+test('refresh and DNS discovery are tunnel logs, not authorization logs', () => {
+  for (const kind of ['cloudflare.refresh', 'cloudflare.dns', 'tunnel.credentials', 'tunnel.create.recover', 'tunnel.cleanup', 'tunnel.migrate']) assert.equal(taskCategory(kind), 'tunnel');
+  for (const kind of ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear']) assert.equal(taskCategory(kind), 'authorization');
+  assert.equal(taskCategory('cloudflared.install'), 'binary');
+  assert.equal(taskCategory('backup.restore'), 'backup');
+  assert.equal(taskCategory('unknown.operation'), 'other');
+});
+
+test('history is silent while an initially active task can complete', () => {
+  const tracker = createTaskFeedbackTracker();
+  assert.deepEqual(tracker.observe([task('succeeded'), task('failed', 'cloudflare.import', 'old')], false), []);
+  assert.deepEqual(tracker.observe([task('succeeded'), task('running', 'cloudflare.import', 'live')]), []);
+  assert.deepEqual(tracker.observe([task('succeeded'), task('succeeded', 'cloudflare.import', 'live')]), [{ kind: 'status', message: '授权证书导入成功' }]);
+  assert.deepEqual(tracker.observe([task('succeeded', 'tunnel.start', 'older-new-history')]), []);
+});
+
+test('accepted activity finishes once across SSE, polling and repeated responses', () => {
+  const tracker = createTaskFeedbackTracker();
+  assert.equal(tracker.accept(task('queued')), undefined);
+  assert.deepEqual(tracker.observe([task('succeeded')]), [{ kind: 'status', message: '刷新成功' }]);
+  assert.deepEqual(tracker.observe([task('succeeded')]), []);
+  assert.equal(tracker.accept(task('queued')), undefined);
+  assert.equal(tracker.accept(task('succeeded')), undefined);
+});
+
+test('fast terminal responses and SSE-before-response are not lost', () => {
+  const tracker = createTaskFeedbackTracker();
+  assert.deepEqual(tracker.accept(task('succeeded')), { kind: 'status', message: '刷新成功' });
+  assert.deepEqual(tracker.observe([task('succeeded', 'tunnel.credentials', 'fast')]), []);
+  assert.deepEqual(tracker.accept(task('queued', 'tunnel.credentials', 'fast')), { kind: 'status', message: '隧道凭据导入成功' });
+  assert.deepEqual(tracker.observe([task('succeeded', 'tunnel.credentials', 'fast')]), []);
+});
+
+test('all named operations get distinct success feedback', () => {
+  for (const kind of Object.keys(taskNames)) {
+    const result = createTaskFeedbackTracker().accept(task('succeeded', kind));
+    assert.equal(result.kind, 'status');
+    assert.ok(result.message.includes('成功') || ['本机授权已清除', '备份已保存', '配置恢复完成'].includes(result.message));
+  }
+});
+
+test('failed, partial, interrupted and cancelled are never reported as success', () => {
+  for (const [state, text, kind] of [['failed', '失败', 'alert'], ['partial', '部分完成', 'alert'], ['interrupted', '已中断', 'alert'], ['cancelled', '已取消', 'status']]) {
+    const result = createTaskFeedbackTracker().accept(task(state, 'tunnel.create', state, { error: 'context deadline exceeded' }));
+    assert.equal(result.kind, kind);
+    assert.ok(result.message.includes(text));
+    assert.ok(!result.message.includes('成功'));
+  }
+});
+
+test('DNS warnings stay visible even when the tunnel refresh succeeds', () => {
+  const result = createTaskFeedbackTracker().accept(task('succeeded', 'cloudflare.refresh', 'dns-warning', { result: { dnsError: 'DNS query timed out or could not reach Cloudflare' } }));
+  assert.equal(result.kind, 'alert');
+  assert.match(result.message, /域名同步失败/);
+  assert.doesNotMatch(result.message, /刷新成功/);
+});
+
+test('new attempts notify independently and reset forgets the old session', () => {
+  const tracker = createTaskFeedbackTracker();
+  assert.ok(tracker.accept(task('succeeded')));
+  assert.ok(tracker.accept(task('succeeded', 'cloudflare.refresh', 'retry')));
+  tracker.reset();
+  assert.deepEqual(tracker.observe([task('succeeded')], false), []);
+  assert.ok(tracker.accept(task('succeeded')));
+});

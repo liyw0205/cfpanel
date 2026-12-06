@@ -48,7 +48,8 @@ export default async function deleteCleanup(page, { baseURL = 'http://127.0.0.1:
     throw new Error(`Unexpected fixture API: ${path}`);
   });
   try {
-    await view.goto(`${baseURL}/tunnels`);
+    await view.goto(`${baseURL}/logs`);
+    await view.getByRole('tab', { name: /^隧道/ }).click();
     const open = view.getByRole('button', { name: '清理本地残留', exact: true });
     await open.waitFor({ timeout: 10000 });
     check(await open.count() === 1 && await open.isEnabled(), 'Legacy cleanup was offered or missing authorization blocked local cleanup');
@@ -70,7 +71,7 @@ export default async function deleteCleanup(page, { baseURL = 'http://127.0.0.1:
     }
     check(dimensions.every(size => size.scroll <= size.width && size.dialogScroll <= size.dialogWidth), 'Cleanup dialog or tasks overflow');
     await submit.click();
-    await view.getByText('fixture cleanup unavailable', { exact: true }).waitFor();
+    await view.getByRole('alert').getByText('当前任务不能重试本地清理，请核对状态。', { exact: true }).waitFor();
     check(await input.inputValue() === name && await submit.isEnabled(), 'Failure lost confirmation or disabled retry');
     const pending = new Promise(resolve => { held = resolve; });
     await submit.click();

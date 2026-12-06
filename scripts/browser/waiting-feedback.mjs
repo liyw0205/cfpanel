@@ -41,7 +41,7 @@ export default async function waitingFeedback(page, { baseURL = 'http://127.0.0.
   const emit = () => view.evaluate(data => window.__streams.at(-1).dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(data) })), { tasks, cloudflare, tunnels, update: {} });
   const clocks = () => view.evaluate(() => [...window.__intervals.values()].filter(delay => delay === 1000).length);
   try {
-    await view.goto(`${baseURL}/cloudflare`);
+    await view.goto(`${baseURL}/logs`);
     await view.getByText('已等待 5.0 秒', { exact: false }).waitFor();
     const before = reads;
     await view.clock.runFor(2000);
@@ -66,13 +66,14 @@ export default async function waitingFeedback(page, { baseURL = 'http://127.0.0.
     ];
     cloudflare = { ...cloudflare, stale: true, error: 'context deadline exceeded' };
     await emit();
-    await view.getByText('远端核验超时，授权是否有效尚不能确定，请检查网络。', { exact: true }).waitFor();
     await view.getByText('操作未完成，请查看诊断详情并核对当前状态。', { exact: true }).waitFor();
-    check(await view.getByText('已授权', { exact: true }).isVisible(), 'Failure removed old authorization');
     check(await view.getByRole('button', { name: '取消任务', exact: true }).count() === 0, 'Cancellation gate changed');
     const detail = view.locator('.task-row').nth(1).locator('details');
     await detail.locator('summary').click();
     check(await detail.getByText('unknown CLI stderr: unauthorized 403', { exact: true }).isVisible(), 'Unknown diagnostic was lost');
+    await view.getByRole('button', { name: 'Cloudflare 授权', exact: true }).click();
+    await view.getByText('远端核验超时，授权是否有效尚不能确定，请检查网络。', { exact: true }).waitFor();
+    check(await view.getByText('已授权', { exact: true }).isVisible(), 'Failure removed old authorization');
     for (const code of ['invalid_credentials', 'task_conflict']) {
       rejection = code;
       const buffer = (await view.screenshot()).constructor.from('fixture only');
@@ -93,10 +94,11 @@ export default async function waitingFeedback(page, { baseURL = 'http://127.0.0.
     }
     tasks = [{ ...tasks[0], state: 'running', error: undefined, canCancel: true, finishedAt: undefined }];
     await emit();
+    await view.getByRole('button', { name: '日志', exact: true }).click();
     check(await clocks() === 1, 'New active task did not restart the clock');
     await view.getByRole('button', { name: '概览', exact: true }).click();
-    check(await clocks() === 1, 'Task list mount created duplicate clocks');
-    await view.getByRole('button', { name: '设置', exact: true }).click();
+    check(await clocks() === 0, 'Overview kept its removed task list clock');
+    await view.getByRole('button', { name: '管理认证', exact: true }).click();
     check(await clocks() === 0, 'Task list unmount leaked its clock');
     check(errors.length === 0 && writes.length === 2, `Feedback fixture errors: ${JSON.stringify({ errors, writes })}`);
     return { activeDuration: true, terminalFrozen: true, hiddenAndUnmountStopped: true, noExtraPoll: true, chineseHTTPAndTask: true, diagnosticPreserved: true, oldAuthorizationPreserved: true, viewports: [390, 1440], errors };

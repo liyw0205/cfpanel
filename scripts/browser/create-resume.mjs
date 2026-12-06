@@ -46,7 +46,8 @@ export default async function createResume(page, { baseURL = 'http://127.0.0.1:1
   });
   const emit = () => view.evaluate(data => window.__resumeStreams.at(-1).dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(data) })), { tasks, cloudflare, tunnels: snapshot, update: {} });
   try {
-    await view.goto(`${baseURL}/tunnels`);
+    await view.goto(`${baseURL}/logs`);
+    await view.getByRole('tab', { name: /^隧道/ }).click();
     const open = view.getByRole('button', { name: '核验并恢复', exact: true });
     await open.waitFor({ timeout: 10000 });
     check(await open.count() === 1 && await open.isEnabled(), 'Recovery missing or offered for legacy/manual-review task');
@@ -56,14 +57,14 @@ export default async function createResume(page, { baseURL = 'http://127.0.0.1:1
     check(writes.length === 0, 'Opening confirmation started recovery');
     await view.getByRole('button', { name: '关闭', exact: true }).click();
     check(writes.length === 0, 'Cancelling confirmation sent a mutation');
-    for (const kind of ['cloudflared.install', 'cloudflare.refresh', 'tunnel.stop']) {
+    for (const kind of ['cloudflared.install', 'cloudflare.refresh', 'tunnel.stop', 'backup.restore']) {
       const blocker = { ...manual, taskId: 'cccccccccccccccccccccccc', kind, state: 'running', phase: 'preparing', targetId: kind === 'cloudflared.install' ? 'cloudflared' : id };
       tasks = [original, manual, legacy, { ...manual, taskId: 'dddddddddddddddddddddddd' }, { ...manual, taskId: 'eeeeeeeeeeeeeeeeeeeeeeee' }, blocker];
       await emit();
       check(await open.isDisabled(), `${kind} did not block recovery in filtered tunnel tasks`);
-      await view.getByRole('button', { name: '概览', exact: true }).click();
-      check(await open.isDisabled(), `${kind} did not block recovery outside the five visible recent tasks`);
-      await view.getByRole('button', { name: '隧道管理', exact: true }).click();
+      await view.getByRole('tab', { name: /^全部/ }).click();
+      check(await open.isDisabled(), `${kind} did not block recovery in all logs`);
+      await view.getByRole('tab', { name: /^隧道/ }).click();
     }
     tasks = [original, manual, legacy]; await emit();
     await open.click();
@@ -81,7 +82,7 @@ export default async function createResume(page, { baseURL = 'http://127.0.0.1:1
     }
     check(dimensions.every(size => size.scroll <= size.width && size.dialogScroll <= size.dialogWidth), 'Recovery dialog or tasks overflow');
     await submit.click();
-    await view.getByText('fixture recovery unavailable', { exact: true }).waitFor();
+    await view.getByRole('alert').getByText('当前任务没有可安全执行的恢复操作。', { exact: true }).waitFor();
     check(await submit.isEnabled(), 'Failure disabled retry or closed confirmation');
     let pending = new Promise(resolve => { held = resolve; });
     await submit.click();
@@ -93,7 +94,11 @@ export default async function createResume(page, { baseURL = 'http://127.0.0.1:1
     await view.getByRole('status').getByText('创建恢复任务已提交', { exact: true }).waitFor();
     check(await view.locator('dialog').count() === 0, 'Accepted recovery left confirmation open');
     await view.getByText('恢复隧道创建', { exact: true }).waitFor();
-    check(await open.isDisabled() && await view.getByRole('button', { name: '启动隧道', exact: true }).isDisabled() && await view.getByRole('button', { name: '创建隧道', exact: true }).isDisabled(), 'Accepted recovery did not gate actions without SSE');
+    check(await open.isDisabled(), 'Accepted recovery did not gate recovery without SSE');
+    await view.getByRole('button', { name: '隧道管理', exact: true }).click();
+    check(await view.getByRole('button', { name: '启动隧道', exact: true }).isDisabled() && await view.getByRole('button', { name: '创建隧道', exact: true }).isDisabled(), 'Accepted recovery did not gate tunnel actions without SSE');
+    await view.getByRole('button', { name: '日志', exact: true }).click();
+    await view.getByRole('tab', { name: /^隧道/ }).click();
     tasks = [{ ...recovery, state: 'partial', phase: 'recovering_creation', canCancel: false, finishedAt: new Date().toISOString(), error: 'fixture lookup unavailable' }, original, manual, legacy]; await emit();
     check(await open.isEnabled(), 'Partial recovery lost original retry entry');
     await open.click();
@@ -105,7 +110,9 @@ export default async function createResume(page, { baseURL = 'http://127.0.0.1:1
     await view.getByRole('status').getByText('创建恢复任务已提交', { exact: true }).waitFor();
     tasks = [{ ...retry, state: 'succeeded', phase: 'recovering_creation', canCancel: false, finishedAt: new Date().toISOString(), result: { originalTaskId: taskId, originalState: 'succeeded' } }, { ...original, state: 'succeeded', phase: 'startup_recovery', canResume: false, error: undefined, result: { name: original.result.name, tunnelCreated: true, configReady: true, started: false } }, manual, legacy]; await emit();
     await view.getByText('远端已创建', { exact: true }).waitFor();
-    check(await open.count() === 0 && await view.getByRole('button', { name: '启动隧道', exact: true }).isEnabled(), 'Completed original still resumable or actions remain blocked');
+    check(await open.count() === 0, 'Completed original still resumable');
+    await view.getByRole('button', { name: '隧道管理', exact: true }).click();
+    check(await view.getByRole('button', { name: '启动隧道', exact: true }).isEnabled(), 'Completed recovery left actions blocked');
     check(writes.length === 3 && writes.every(write => JSON.stringify(write.body) === '{"confirm":true}' && write.headers['x-csrf-token'] === 'fixture-csrf' && /^[a-f0-9]{32}$/.test(write.headers['idempotency-key'])), 'Recovery lacks explicit confirmation, CSRF or HTTP-compatible request key');
     check(writes[0].headers['idempotency-key'] === writes[1].headers['idempotency-key'] && writes[1].headers['idempotency-key'] !== writes[2].headers['idempotency-key'], 'Transport retry changed key or new recovery reused previous attempt');
     check(errors.length === 0 && expectedNetworkErrors.length === 1, `Browser errors: ${JSON.stringify({ errors, expectedNetworkErrors })}`);

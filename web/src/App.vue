@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Archive, ArrowRight, Cloud, CloudDownload, Eye, EyeOff, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
+import { Archive, ArrowRight, Cloud, CloudDownload, Eye, EyeOff, FileText, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
 import { ApiError, api, setCSRF } from './api'
 import { notify, reportError } from './feedback'
 import { presentError } from './errors'
 import ErrorNotice from './components/ErrorNotice.vue'
 import ToastHost from './components/ToastHost.vue'
 import TaskList from './components/TaskList.vue'
+import LogsView from './components/LogsView.vue'
+import { activeTaskStates, createTaskFeedbackTracker } from './taskFeedback'
 import CloudflareView from './components/CloudflareView.vue'
 import TunnelsView from './components/TunnelsView.vue'
 import EditorDialog from './components/EditorDialog.vue'
@@ -30,7 +32,7 @@ const tunnelsView = ref<InstanceType<typeof TunnelsView>>()
 const selectedVersion = ref(''), selectedSource = ref('direct')
 const installOpen = ref(false), restartRunning = ref(true), confirmStopped = ref(false)
 const binarySyncPending = ref(false), binarySyncError = ref(''), checkFailed = ref(false)
-const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 'tunnels', name: '隧道管理', icon: Network }, { id: 'backups', name: '备份管理', icon: Archive }, { id: 'cloudflare', name: 'Cloudflare 授权', icon: Cloud }, { id: 'cloudflared', name: 'cloudflared', icon: CloudDownload }, { id: 'panel-update', name: '面板更新', icon: RefreshCw }, { id: 'settings', name: '设置', icon: Settings }, { id: 'account', name: '管理认证', icon: ShieldCheck }]
+const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 'tunnels', name: '隧道管理', icon: Network }, { id: 'backups', name: '备份管理', icon: Archive }, { id: 'cloudflare', name: 'Cloudflare 授权', icon: Cloud }, { id: 'cloudflared', name: 'cloudflared', icon: CloudDownload }, { id: 'logs', name: '日志', icon: FileText }, { id: 'panel-update', name: '面板更新', icon: RefreshCw }, { id: 'settings', name: '设置', icon: Settings }, { id: 'account', name: '管理认证', icon: ShieldCheck }]
 const title = computed(() => nav.find(item => item.id === page.value)?.name || '概览')
 const running = computed(() => tasks.value.filter(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
 const backupBusy = computed(() => running.value.some(task => task.kind.startsWith('backup.')))
@@ -56,18 +58,18 @@ let binaryRequest: Promise<BinaryStatus> | undefined, binaryAbort: AbortControll
 let liveEpoch = 0, sessionEpoch = 0, lastSnapshotAt = 0, syncTimer: ReturnType<typeof setInterval> | undefined
 let liveRequest: Promise<void> | undefined
 let liveAbort: AbortController | undefined
-const importNames: Record<string, string> = { 'cloudflare.import': '授权证书导入', 'tunnel.credentials': '隧道凭据导入', 'tunnel.migrate': '目录导入' }
+const taskFeedback = createTaskFeedbackTracker()
+function showTaskFeedback(feedback: { message: string; kind: 'status' | 'alert' } | undefined) {
+  if (feedback?.kind === 'alert') reportError(feedback.message)
+  else if (feedback) notify(feedback.message)
+}
 watch(tasks, (next, previous) => {
   if (binary.value && next.some(task => task.kind === 'cloudflared.install' && previous.find(item => item.taskId === task.taskId)?.state !== task.state)) {
     binaryEpoch++; checkFailed.value = true; invalidateBinaryCandidate()
     binarySyncPending.value = !binaryBusy.value; binarySyncError.value = ''
     syncBinary()
   }
-  for (const task of next) {
-    if (!importNames[task.kind] || !previous.some(item => item.taskId === task.taskId && ['queued', 'running', 'waiting_user', 'cancelling'].includes(item.state))) continue
-    if (task.state === 'succeeded') notify(`${importNames[task.kind]}成功`)
-    else if (['failed', 'partial', 'interrupted'].includes(task.state)) reportError(task.error || `${importNames[task.kind]}失败`)
-  }
+  taskFeedback.observe(next, state.value === 'ready').forEach(showTaskFeedback)
 })
 watch(selectedVersion, () => { versionRequest++; update.value = undefined; updateError.value = ''; installOpen.value = false }, { flush: 'sync' })
 function invalidateBinaryCandidate() {
@@ -78,7 +80,7 @@ watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () =>
 function restorePage() { const p = location.pathname.slice(1); if (nav.some(item => item.id === p)) page.value = p }
 watch(page, value => { mobileNav.value = false; if (state.value === 'ready' && location.pathname !== `/${value}`) history.pushState(null, '', `/${value}`) })
 function stopSync() { liveEpoch++; sessionEpoch++; invalidateBinaryCandidate(); events?.close(); events = undefined; connected.value = false; polling.value = false; clearInterval(syncTimer); syncTimer = undefined; liveAbort?.abort(); liveAbort = undefined; liveRequest = undefined; binaryAbort?.abort(); binaryAbort = undefined; binaryRequest = undefined; binarySyncRequest = undefined }
-function unauthorized() { stopSync(); state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; Object.assign(tunnelFilters, { query: '', remote: 'all', local: 'all' }) }
+function unauthorized() { stopSync(); taskFeedback.reset(); state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; Object.assign(tunnelFilters, { query: '', remote: 'all', local: 'all' }) }
 async function createTunnel() {
   if (createBlocked.value) return
   page.value = 'tunnels'
@@ -142,17 +144,19 @@ function refreshLive(): Promise<void> {
   return request
 }
 function syncVisible() { if (state.value === 'ready' && document.visibilityState === 'visible') refreshLive().catch(() => {}) }
-function taskChanged(task?: Task) {
+function taskChanged(task?: Task, acceptedMessage?: string) {
   if (state.value !== 'ready') return
   if (task) {
     const current = tasks.value.find(item => item.taskId === task.taskId)
-    if (!current) tasks.value = [task, ...tasks.value]
-    if ((current || task).state === 'succeeded' && importNames[task.kind]) notify(`${importNames[task.kind]}成功`)
-  }
+    const latest = current && !activeTaskStates.includes(current.state) ? current : task
+    tasks.value = current ? tasks.value.map(item => item.taskId === task.taskId ? latest : item) : [latest, ...tasks.value]
+    if (acceptedMessage && activeTaskStates.includes(latest.state)) notify(acceptedMessage)
+    showTaskFeedback(taskFeedback.accept(latest))
+  } else if (acceptedMessage) notify(acceptedMessage)
   refresh().catch(reportError)
 }
 async function initialize() {
-  state.value = 'loading'; authError.value = ''
+  taskFeedback.reset(); state.value = 'loading'; authError.value = ''
   try {
     const info = await api<{ setupRequired: boolean }>('auth/state')
     if (info.setupRequired) { state.value = 'setup'; return }
@@ -171,6 +175,11 @@ async function submitAuth() {
   } catch (e) { authError.value = presentError(e) } finally { busy.value = false }
 }
 async function logout() { try { await api('auth/logout', 'POST'); unauthorized() } catch (e) { reportError(e) } }
+async function refreshPage() {
+  if (busy.value) return
+  busy.value = true
+  try { await refresh(); notify('刷新成功') } catch (e) { reportError(e) } finally { busy.value = false }
+}
 async function changeToken() {
   busy.value = true
   try { if (!validToken(tokenChange.newToken) || tokenChange.newToken !== tokenChange.newTokenConfirm) throw new Error('新 Token 不符合长度要求或两次输入不一致'); await api('auth/token', 'PUT', tokenChange); Object.assign(tokenChange, { oldToken: '', newToken: '', newTokenConfirm: '' }); unauthorized(); notify('Token 已修改，请重新登录') } catch (e) { reportError(e) } finally { busy.value = false }
@@ -197,7 +206,7 @@ async function install() {
   busy.value = true; updateError.value = ''
   const body = { version: packageManaged.value ? '' : update.value?.latest || selectedVersion.value, ...(packageManaged.value ? { packageVersion: update.value?.packageVersion } : {}), source: packageManaged.value ? 'direct' : selectedSource.value, restartRunning: restartRunning.value, confirmStopped: confirmStopped.value }, fingerprint = JSON.stringify(body)
   if (!retryKey || retryParams !== fingerprint) { retryKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); retryParams = fingerprint }
-  try { const task = await api<Task>('cloudflared/install', 'POST', body, retryKey); retryKey = ''; installOpen.value = false; notify('安装任务已创建'); taskChanged(task) } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
+  try { const task = await api<Task>('cloudflared/install', 'POST', body, retryKey); retryKey = ''; installOpen.value = false; taskChanged(task, '安装任务已创建') } catch (e) { updateError.value = e instanceof Error ? e.message : String(e) } finally { busy.value = false }
 }
 function connectEvents() {
   stopSync(); lastSnapshotAt = Date.now(); const source = new EventSource('/api/events'); events = source
@@ -249,7 +258,7 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
       <div class="sidebar-bottom"><div class="meta">{{ status?.version }}</div><button class="quiet" @click="logout"><LogOut :size="17"/>退出登录</button></div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="row"><button class="icon-button quiet mobile-only" title="打开导航" @click="mobileNav = true"><Menu :size="21"/></button><strong>CFPanel</strong></div><div class="row"><span class="connection" :class="{ connected: connected || polling }">{{ connected ? '已连接' : polling ? '轮询同步' : '重新连接中' }}</span><span class="mono">:{{ status?.port }}</span><button class="icon-button quiet" title="刷新" :disabled="busy" @click="refresh().catch(reportError)"><RefreshCw :size="18"/></button></div></header>
+      <header class="topbar"><div class="row"><button class="icon-button quiet mobile-only" title="打开导航" @click="mobileNav = true"><Menu :size="21"/></button><strong>CFPanel</strong></div><div class="row"><span class="connection" :class="{ connected: connected || polling }">{{ connected ? '已连接' : polling ? '轮询同步' : '重新连接中' }}</span><span class="mono">:{{ status?.port }}</span><button class="icon-button quiet" title="刷新" :disabled="busy" @click="refreshPage"><RefreshCw :size="18"/></button></div></header>
       <main id="main" class="content" tabindex="-1">
         <div class="page-heading section-title"><h1>{{ title }}</h1><button v-if="page === 'overview'" class="primary" :disabled="createBlocked" @click="createTunnel"><Plus :size="18"/>创建隧道</button></div>
         <template v-if="page === 'overview'">
@@ -257,11 +266,12 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
           <p v-if="tunnelSnapshot?.stale" class="notice">{{ remoteStatsKnown ? '远端统计已过期' : '尚未读取远端状态' }}</p>
           <ErrorNotice :error="tunnelSnapshot?.error"/>
           <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binaryModeLabel }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
-          <section class="section"><div class="tool-frame"><h2>最近任务</h2><TaskList :tasks="tasks.slice(0, 5)" :all-tasks="tasks" @changed="taskChanged"/></div></section>
+          <div class="form-actions"><button class="quiet" @click="page = 'logs'"><FileText :size="18"/>查看日志<ArrowRight :size="16"/></button></div>
         </template>
         <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="taskChanged"/>
         <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="cloudflare?.state === 'authorized'" :maintenance="binaryMaintenance" :can-refresh="!!cloudflare?.certificatePresent && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
         <BackupsView v-if="page === 'backups'" :tasks="tasks" :maintenance="busy || (!!running.length && !backupBusy)" :data-dir="status?.dataDir || ''" :can-restore="canRestoreBackup" @changed="taskChanged"/>
+        <LogsView v-if="page === 'logs'" :tasks="tasks" @changed="taskChanged"/>
         <PanelUpdateView v-if="page === 'panel-update'" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
         <template v-if="page === 'cloudflared'">
           <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="!binarySyncPending && binary?.usable ? 'succeeded' : 'interrupted'">{{ binarySyncPending ? '状态待同步' : binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p><p v-if="binarySyncPending" class="notice" role="status">{{ binarySyncError || '正在重新检测本地版本' }}</p></section>

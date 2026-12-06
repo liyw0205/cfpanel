@@ -50,7 +50,7 @@ export default async function httpClipboard(page, { assetURL = 'http://127.0.0.1
     check(!capability.secure && capability.clipboard === 'undefined', 'Test must use the real nonsecure HTTP clipboard capability');
     if (scenario !== 'authorization') await view.getByRole('button', { name: '查看隧道', exact: true }).click();
     if (scenario === 'logs') {
-      await view.getByRole('button', { name: '日志', exact: true }).click();
+      await view.getByRole('dialog').getByRole('button', { name: '日志', exact: true }).click();
       await view.getByText(lines.join('\n'), { exact: true }).waitFor();
     }
     const label = scenario === 'logs' ? '复制日志' : scenario === 'authorization' ? '复制授权链接' : '复制 UUID';

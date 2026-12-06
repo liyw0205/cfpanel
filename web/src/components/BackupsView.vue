@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Archive, Download, FileUp, FolderOpen, RefreshCw, RotateCcw, Trash2 } from '@lucide/vue'
 import { api } from '../api'
-import { notify, reportError } from '../feedback'
+import { notify } from '../feedback'
 import { presentError } from '../errors'
 import type { Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
@@ -11,7 +11,7 @@ import TaskList from './TaskList.vue'
 import BackupFilePicker from './BackupFilePicker.vue'
 type Backup = { id: string; name: string; size: number; createdAt: string }
 const props = defineProps<{ tasks: Task[]; maintenance: boolean; dataDir: string; canRestore: boolean }>()
-const emit = defineEmits<{ changed: [task?: Task] }>()
+const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string] }>()
 const items = ref<Backup[]>([]), limit = ref(5), busy = ref(false), error = ref(''), loading = ref(false)
 const selected = ref<Backup>(), action = ref(''), picker = ref(false), local = ref<{ name: string; path: string }>()
 const upload = ref<File>(), input = ref<HTMLInputElement>(), uploadMode = ref<'save' | 'restore'>('save')
@@ -31,8 +31,7 @@ async function load() {
 watch(backupTasks, (next, previous) => {
   for (const task of next) {
     if (!previous.some(item => item.taskId === task.taskId && ['queued', 'running', 'cancelling'].includes(item.state))) continue
-    if (task.state === 'succeeded') { notify(task.kind === 'backup.restore' ? '配置恢复完成' : '备份已保存'); load(); emit('changed') }
-    else if (['failed', 'partial', 'interrupted'].includes(task.state)) reportError(task.error || '备份操作失败')
+    if (task.state === 'succeeded') { load(); emit('changed') }
   }
 })
 onMounted(load)
@@ -46,7 +45,7 @@ async function submit(path: string, method = 'POST', body?: unknown) {
     const result = await api<Task>(path, method, body, key)
     key = ''; action.value = ''; selected.value = undefined; local.value = undefined; upload.value = undefined; if (input.value) input.value.value = ''
     if (method === 'DELETE') { notify('备份已删除'); await load() }
-    else { notify('备份任务已提交'); emit('changed', result); if (result.state === 'succeeded') { await load(); emit('changed') } }
+    else { emit('changed', result, '备份任务已提交'); if (result.state === 'succeeded') { await load(); emit('changed') } }
   } catch (e) { error.value = presentError(e) }
   finally { busy.value = false }
 }
@@ -81,7 +80,7 @@ function size(value: number) { return value < 1024 * 1024 ? `${(value / 1024).to
     <p v-if="loading && !items.length" class="empty">正在读取备份</p><p v-else-if="!items.length" class="empty">暂无备份</p>
     <div v-else class="backup-list"><article v-for="item in items" :key="item.id" class="backup-row"><div class="backup-info"><strong>{{ item.name }}</strong><span class="meta">{{ new Date(item.createdAt).toLocaleString() }} · {{ size(item.size) }}</span></div><div class="row"><a class="icon-button quiet action-link" :href="`/api/backups/${item.id}/download`" :download="item.name" title="下载压缩包"><Download :size="18"/></a><button class="icon-button quiet" title="恢复此备份" :disabled="disabled || !canRestore" @click="selected = item; action = 'restore'; error = ''"><RotateCcw :size="18"/></button><button class="icon-button quiet danger" title="删除此备份" :disabled="disabled" @click="selected = item; action = 'delete'; error = ''"><Trash2 :size="18"/></button></div></article></div>
   </div></section>
-  <section class="section"><div class="tool-frame"><h2>备份任务</h2><TaskList :tasks="backupTasks" :all-tasks="tasks" @changed="emit('changed', $event)"/></div></section>
+  <section class="section"><div class="tool-frame"><h2>备份任务</h2><TaskList :tasks="backupTasks" :all-tasks="tasks" @changed="(task, message) => emit('changed', task, message)"/></div></section>
   <BackupFilePicker v-if="picker" :initial="dataDir" @close="picker = false" @selected="selectLocal"/>
   <EditorDialog v-if="action" :title="dialogTitle" :busy="busy" @close="action = ''; error = ''">
     <p class="mono backup-filename">{{ selected?.name || upload?.name || local?.name }}</p>

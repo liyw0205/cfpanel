@@ -2,6 +2,8 @@
 
 CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，提供 Cloudflare 浏览器授权、隧道创建与配置、启动与停止、删除、已有 DNS 域名同步、配置备份恢复，以及 `cloudflared` 二进制的下载和更新。
 
+隧道与授权的操作记录集中在“日志”页，按类型区分，可搜索和筛选状态；任务取消、创建恢复与本地清理也在日志中处理。业务页面通过吐司提示操作结果，不显示原始任务 JSON。
+
 默认监听 `0.0.0.0:19119`。运行状态与凭据按系统保存在 Linux root 的 `/var/lib/cfpanel`、Linux 普通用户和 Termux 的 `${XDG_DATA_HOME:-$HOME/.local/share}/cfpanel`、Windows 的 `%LOCALAPPDATA%\CFPanel\data`；可通过 `--data-dir` 或 `CFPANEL_DATA_DIR` 覆盖。旧安装目录会继续使用，不会静默搬动隧道配置。首次打开面板时，直接设置并确认管理 Token；面板登录与 Cloudflare 授权相互独立。
 
 ## 安装
@@ -99,7 +101,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前版本为 `v0.5.0`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.5.0.md)。新增下载选择浮窗与批量测速、已有 DNS 域名只读同步和配置备份管理。恢复保留当前管理 Token、监听地址及运行环境，不操作远端资源，隧道恢复后保持停止并关闭自启。数据按系统与程序目录分离，Linux 面板自启独立管理；Windows/Termux 保持进程模式。安装器更新、卸载保留数据，历史版本保留原安装包和说明。
+当前版本为 `v0.5.1`，发布内容见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.5.1.md)。新增分类操作日志与终态吐司，保留下载选择浮窗与批量测速、已有 DNS 域名只读同步和配置备份管理。恢复保留当前管理 Token、监听地址及运行环境，不操作远端资源，隧道恢复后保持停止并关闭自启。数据按系统与程序目录分离，Linux 面板自启独立管理；Windows/Termux 保持进程模式。安装器更新、卸载保留数据，历史版本保留原安装包和说明。
 
 这是早期版本。Linux 系统级服务部署与已有隧道接管已有实机验证；Cloudflare 创建、DNS 写入和删除的完整生命周期，以及 Windows 和 Termux pkg 更新的实机流程尚未全部验收。备份恢复已通过隔离配置与浏览器测试，不会在运行中的部署上自动执行。默认使用 process 隧道模式，部署后按主机实际权限确认服务状态。
 
