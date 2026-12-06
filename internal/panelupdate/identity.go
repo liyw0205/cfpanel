@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
@@ -17,7 +18,8 @@ import (
 
 const maxCriticalFiles = 1024
 
-var criticalFiles = []string{"config.json", "control.key", "auth.json", "cloudflare/cert.pem"}
+var criticalFiles = []string{"config.json", "control.key", "auth.json", "cloudflare/cert.pem", "cloudflare/dns-token.json"}
+var accountProfileDirPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
 func persistentIdentity(s *store.Store) (map[string]string, error) {
 	return persistentIdentityContext(context.Background(), s)
@@ -35,6 +37,49 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 			return nil, err
 		}
 		paths = append(paths, name)
+	}
+	accountRoot := s.Path("cloudflare/accounts")
+	accountInfo, accountErr := os.Lstat(accountRoot)
+	if accountErr != nil && !errors.Is(accountErr, os.ErrNotExist) {
+		return nil, accountErr
+	}
+	if accountErr == nil {
+		if !accountInfo.IsDir() || accountInfo.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("unsafe critical Cloudflare account directory")
+		}
+		root, err := os.Open(accountRoot)
+		if err != nil {
+			return nil, err
+		}
+		entries, readErr := root.ReadDir(maxCriticalFiles + 1)
+		closeErr := root.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil || len(entries) > maxCriticalFiles {
+			return nil, errors.New("critical Cloudflare account directory exceeds entry limit")
+		}
+		for _, entry := range entries {
+			if entry.Type()&os.ModeSymlink != 0 {
+				return nil, errors.New("symbolic link in Cloudflare account directory")
+			}
+			if entry.Name() == "registry.json" {
+				if !entry.Type().IsRegular() {
+					return nil, errors.New("invalid Cloudflare account registry file")
+				}
+				paths = append(paths, "cloudflare/accounts/registry.json")
+				continue
+			}
+			if !entry.IsDir() || !accountProfileDirPattern.MatchString(entry.Name()) {
+				return nil, errors.New("invalid Cloudflare account profile directory")
+			}
+			for _, name := range []string{"cert.pem", "dns-token.json"} {
+				path := filepath.Join("cloudflare", "accounts", entry.Name(), name)
+				if _, err := s.Stat(path); errors.Is(err, os.ErrNotExist) {
+					continue
+				} else if err != nil {
+					return nil, err
+				}
+				paths = append(paths, path)
+			}
+		}
 	}
 	tunnelsRoot := s.Path("tunnels")
 	info, err := os.Lstat(tunnelsRoot)

@@ -32,6 +32,13 @@ var ErrNotFound = errors.New("backup not found")
 var ErrRecoveryRequired = errors.New("previous backup restore needs local recovery; restart CFPanel before changing configuration")
 var idPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$`)
 var tunnelPath = regexp.MustCompile(`^tunnels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(state.json|credentials.json)$`)
+var accountProfilePattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
+var accountPath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/(cert.pem|dns-token.json)$`)
+var accountCachePath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/remote.json$`)
+var accountZoneCachePath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/dns/zones.json$`)
+var accountRecordCachePath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/dns/records.json$`)
+var legacyZoneCachePath = regexp.MustCompile(`^cloudflare/dns/zones.json$`)
+var legacyRecordCachePath = regexp.MustCompile(`^cloudflare/dns/records.json$`)
 
 type Item struct {
 	ID        string    `json:"id"`
@@ -53,10 +60,10 @@ type Manager struct {
 func New(s *store.Store) *Manager { return &Manager{Store: s} }
 
 func allowed(name string) bool {
-	return name == "config.json" || name == "cloudflare/cert.pem" || tunnelPath.MatchString(name)
+	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/dns-token.json" || name == "cloudflare/accounts/registry.json" || accountPath.MatchString(name) || tunnelPath.MatchString(name)
 }
 func transactionPath(name string) bool {
-	if allowed(name) || name == "cloudflare/remote.json" || name == "cloudflare/dns.json" {
+	if allowed(name) || name == "cloudflare/remote.json" || name == "cloudflare/dns.json" || accountCachePath.MatchString(name) || accountZoneCachePath.MatchString(name) || accountRecordCachePath.MatchString(name) || legacyZoneCachePath.MatchString(name) || legacyRecordCachePath.MatchString(name) {
 		return true
 	}
 	return strings.HasSuffix(name, "/config.yml") && allowed(strings.TrimSuffix(name, "config.yml")+"state.json") || strings.HasSuffix(name, "/runtime.yml") && allowed(strings.TrimSuffix(name, "runtime.yml")+"state.json")
@@ -80,6 +87,78 @@ func CheckPending(s *store.Store) error {
 func Collect(s *store.Store) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	names := []string{"config.json", "cloudflare/cert.pem"}
+	if _, err := s.Stat("cloudflare/dns-token.json"); err == nil {
+		names = append(names, "cloudflare/dns-token.json")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if _, err := s.Stat("cloudflare/accounts/registry.json"); err == nil {
+		names = append(names, "cloudflare/accounts/registry.json")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	accountIDs := map[string]bool{}
+	registryPresent := false
+	var registryData []byte
+	if _, err := s.Stat("cloudflare/accounts/registry.json"); err == nil {
+		registryPresent = true
+		registryData, err = s.Read("cloudflare/accounts/registry.json", MaxFileSize)
+		if err != nil {
+			return nil, ErrInvalid
+		}
+	}
+	if _, err := s.Stat("cloudflare/accounts"); err == nil {
+		root, err := os.Open(s.Path("cloudflare/accounts"))
+		if err != nil {
+			return nil, err
+		}
+		entries, readErr := root.ReadDir(maxFiles + 1)
+		closeErr := root.Close()
+		if readErr != nil && !errors.Is(readErr, io.EOF) || closeErr != nil || len(entries) > maxFiles {
+			return nil, ErrInvalid
+		}
+		for _, entry := range entries {
+			if entry.Name() == "registry.json" {
+				if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
+					return nil, ErrInvalid
+				}
+				continue
+			}
+			if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() || !accountProfilePattern.MatchString(entry.Name()) {
+				return nil, ErrInvalid
+			}
+			accountIDs[entry.Name()] = true
+			profileRoot := "cloudflare/accounts/" + entry.Name() + "/"
+			for _, credential := range []string{"cert.pem", "dns-token.json"} {
+				path := profileRoot + credential
+				if _, err := s.Stat(path); err == nil {
+					names = append(names, path)
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return nil, err
+				}
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if len(accountIDs) > 0 || registryPresent {
+		var saved struct {
+			Schema   int `json:"schema"`
+			Profiles []struct {
+				ID string `json:"id"`
+			} `json:"profiles"`
+		}
+		if !registryPresent || json.Unmarshal(registryData, &saved) != nil || saved.Schema != 1 || len(saved.Profiles) != len(accountIDs) {
+			return nil, ErrInvalid
+		}
+		seen := map[string]bool{}
+		for _, profile := range saved.Profiles {
+			if !accountIDs[profile.ID] || seen[profile.ID] {
+				return nil, ErrInvalid
+			}
+			seen[profile.ID] = true
+		}
+	}
 	if info, err := s.Stat("tunnels"); err == nil {
 		if !info.IsDir() {
 			return nil, ErrInvalid
@@ -130,7 +209,7 @@ func Pack(files map[string][]byte, version string) ([]byte, error) {
 	if files["config.json"] == nil || len(files) > maxFiles {
 		return nil, ErrInvalid
 	}
-	manifest := Manifest{Schema: 2, Version: version, CreatedAt: time.Now().UTC(), Files: map[string]string{}}
+	manifest := Manifest{Schema: 3, Version: version, CreatedAt: time.Now().UTC(), Files: map[string]string{}}
 	names := make([]string, 0, len(files))
 	var total int64
 	for name, data := range files {
@@ -204,7 +283,7 @@ func Parse(data []byte) (map[string][]byte, Manifest, error) {
 		}
 		files[file.Name] = b
 	}
-	if json.Unmarshal(files["backup.json"], &manifest) != nil || (manifest.Schema != 1 && manifest.Schema != 2) || manifest.CreatedAt.IsZero() || files["config.json"] == nil || len(manifest.Files) != len(files)-1 {
+	if json.Unmarshal(files["backup.json"], &manifest) != nil || (manifest.Schema < 1 || manifest.Schema > 3) || manifest.CreatedAt.IsZero() || files["config.json"] == nil || len(manifest.Files) != len(files)-1 {
 		return nil, manifest, ErrInvalid
 	}
 	delete(files, "backup.json")

@@ -144,6 +144,10 @@ func TestFolderUploadAPIRoundTripVerifiesRemoteAndPreservesStoppedState(t *testi
 	if task.State != "succeeded" {
 		t.Fatalf("import did not succeed: %s", task.Error)
 	}
+	profile, ok := a.Accounts.Profile(cloudflared.LegacyAccountID)
+	if !ok || profile.AccountID != strings.Repeat("a", 32) {
+		t.Fatalf("migration did not persist the verified legacy account identity: %+v", profile)
+	}
 	item, err := a.Tunnels.Get(tunnelID)
 	if err != nil || item.Ownership != "managed" || !item.CredentialsPresent || item.RuntimeState != "stopped" || item.AutoStart || item.OriginURL != "http://localhost:8080" {
 		t.Fatal("round-trip import changed unsafe state")

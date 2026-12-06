@@ -119,7 +119,7 @@ func (m *Manager) CleanupDeleted(ctx context.Context, run *tasks.Run, manager *t
 	return result, nil
 }
 
-func (m *Manager) waitRemoteDrain(ctx context.Context, id string) (*cloudflared.RemoteTunnel, error) {
+func (m *Manager) waitRemoteDrain(ctx context.Context, account *cloudflared.Account, id string) (*cloudflared.RemoteTunnel, error) {
 	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
 			timer := time.NewTimer(m.drainInterval)
@@ -130,7 +130,7 @@ func (m *Manager) waitRemoteDrain(ctx context.Context, id string) (*cloudflared.
 			case <-timer.C:
 			}
 		}
-		snapshot, err := m.account.Refresh(ctx)
+		snapshot, err := account.Refresh(ctx)
 		if err != nil {
 			return nil, err
 		}

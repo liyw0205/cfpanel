@@ -191,6 +191,11 @@ func TestAccountCLIArgumentContracts(t *testing.T) {
 	for _, operation := range []string{"list", "create", "delete", "dns", "dns-overwrite"} {
 		t.Run(operation, func(t *testing.T) {
 			a, _ := accountFixture(t)
+			certData, _ := json.Marshal(OriginCert{ZoneID: "fixture-zone", AccountID: strings.Repeat("a", 32), APIToken: "fixture-token"})
+			certFileData := pem.EncodeToMemory(&pem.Block{Type: "ARGO TUNNEL TOKEN", Bytes: certData})
+			if err := a.Store.Write("cloudflare/cert.pem", certFileData); err != nil {
+				t.Fatal(err)
+			}
 			credentialPath := a.Store.Path("tmp/create/credentials.json")
 			cert := a.Store.Path("cloudflare/cert.pem")
 			prefix := []string{"--no-autoupdate", "tunnel", "--config", a.Store.Path("cloudflare/home/empty.yml"), "--origincert", cert}

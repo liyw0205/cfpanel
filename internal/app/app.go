@@ -25,6 +25,7 @@ type App struct {
 	Backups              *backup.Manager
 	Tasks                *tasks.Manager
 	Cloudflared          *cloudflared.Manager
+	Accounts             *cloudflared.AccountRegistry
 	Cloudflare           *cloudflared.Account
 	Tunnels              *tunnel.Manager
 	Updater              *panelupdate.Manager
@@ -95,16 +96,18 @@ func Open(dir, version string) (a *App, err error) {
 		return nil, err
 	}
 	a.Cloudflared = cf
-	a.Cloudflare, err = cloudflared.NewAccount(s, cf)
+	a.Accounts, err = cloudflared.NewAccountRegistry(s, cf)
 	if err != nil {
 		tm.Close()
 		return nil, err
 	}
+	a.Cloudflare = a.Accounts.Legacy()
 	a.Tunnels, err = tunnel.New(s, a.Cloudflare, cf, a.Config)
 	if err != nil {
 		tm.Close()
 		return nil, err
 	}
+	a.Tunnels.SetAccountRegistry(a.Accounts)
 	a.Tunnels.SetIngressSchemaUpgrade(a.UpgradeIngressSchema)
 	cf.RequiresIngress = a.Tunnels.HasIngressRouting
 	cf.SwitchRuntime = a.Tunnels.SwitchBinary

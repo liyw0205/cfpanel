@@ -86,6 +86,7 @@ func AuthorizationURL(line string) string {
 type RemoteTunnel struct {
 	ID          string    `json:"id"`
 	Name        string    `json:"name"`
+	AccountID   string    `json:"accountProfileId,omitempty"`
 	CreatedAt   time.Time `json:"createdAt"`
 	Connections int       `json:"connections"`
 	RemoteState string    `json:"remoteState"`
@@ -115,18 +116,28 @@ type TunnelCredentials struct {
 type Account struct {
 	Store      *store.Store
 	Binary     *Manager
+	Root       string
 	Execute    ExecuteFunc
 	DNSClient  *http.Client
 	DNSAPIBase string
 	dns        dnsSnapshot
 	mu         sync.RWMutex
 	operation  sync.Mutex
+	dnsTokenMu sync.Mutex
 	snapshot   RemoteSnapshot
 }
 
 func NewAccount(s *store.Store, binary *Manager) (*Account, error) {
-	a := &Account{Store: s, Binary: binary, Execute: Execute, snapshot: RemoteSnapshot{Items: []RemoteTunnel{}, Stale: true}}
-	if err := s.ReadJSON("cloudflare/remote.json", &a.snapshot); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return NewAccountAt(s, binary, "cloudflare")
+}
+
+func NewAccountAt(s *store.Store, binary *Manager, root string) (*Account, error) {
+	root = filepath.Clean(root)
+	if root == "." || filepath.IsAbs(root) || root == ".." || strings.HasPrefix(root, ".."+string(filepath.Separator)) {
+		return nil, errors.New("invalid Cloudflare account storage path")
+	}
+	a := &Account{Store: s, Binary: binary, Root: root, Execute: Execute, snapshot: RemoteSnapshot{Items: []RemoteTunnel{}, Stale: true}}
+	if err := s.ReadJSON(a.path("remote.json"), &a.snapshot); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if a.snapshot.Items == nil {
@@ -135,9 +146,12 @@ func NewAccount(s *store.Store, binary *Manager) (*Account, error) {
 	return a, nil
 }
 
+func (a *Account) path(name string) string { return filepath.Join(a.Root, name) }
+func (a *Account) file(name string) string { return a.Store.Path(a.path(name)) }
+
 func (a *Account) ReloadSnapshot() error {
 	var snapshot RemoteSnapshot
-	if err := a.Store.ReadJSON("cloudflare/remote.json", &snapshot); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := a.Store.ReadJSON(a.path("remote.json"), &snapshot); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	if snapshot.Items == nil {
@@ -157,7 +171,7 @@ func (a *Account) Snapshot() RemoteSnapshot {
 	s.Items = append([]RemoteTunnel{}, s.Items...)
 	s.Stale = s.Stale || s.CheckedAt.IsZero() || time.Since(s.CheckedAt) > time.Minute
 	if s.CertificateHash != "" {
-		data, err := a.Store.Read("cloudflare/cert.pem", CredentialLimit)
+		data, err := a.Store.Read(a.path("cert.pem"), CredentialLimit)
 		if err != nil || certificateHash(data) != s.CertificateHash {
 			s.Items = []RemoteTunnel{}
 			s.CheckedAt = time.Time{}
@@ -172,7 +186,7 @@ func (a *Account) Status() AuthorizationStatus {
 	s := a.Snapshot()
 	// Remote statistics age independently of the last successful authorization check.
 	result := AuthorizationStatus{State: "missing", CheckedAt: s.CheckedAt, Stale: s.CheckedAt.IsZero() || s.Error != "", Error: s.Error}
-	data, err := a.Store.Read("cloudflare/cert.pem", CredentialLimit)
+	data, err := a.Store.Read(a.path("cert.pem"), CredentialLimit)
 	if errors.Is(err, os.ErrNotExist) {
 		return result
 	}
@@ -251,7 +265,7 @@ func (a *Account) CreateRemote(ctx context.Context, name, credentialPath string)
 	if _, err := a.Store.Mkdir(filepath.Dir(credentialName)); err != nil {
 		return RemoteTunnel{}, nil, err
 	}
-	_, commandErr := a.command(ctx, a.Store.Path("cloudflare/cert.pem"), "create", "--output", "json", "--credentials-file", credentialPath, name)
+	_, commandErr := a.command(ctx, a.file("cert.pem"), "create", "--output", "json", "--credentials-file", credentialPath, name)
 	data, readErr := a.Store.Read(credentialName, CredentialLimit)
 	if readErr != nil {
 		data = nil
@@ -259,9 +273,16 @@ func (a *Account) CreateRemote(ctx context.Context, name, credentialPath string)
 		return RemoteTunnel{}, nil, err
 	}
 	credentials, credentialErr := ParseTunnelCredentials(data, "")
+	if credentialErr == nil {
+		if certData, certReadErr := a.Store.Read(a.path("cert.pem"), CredentialLimit); certReadErr != nil {
+			credentialErr = ErrInvalidCredentials
+		} else if cert, certErr := ParseOriginCert(certData); certErr != nil || cert.AccountID != "" && !strings.EqualFold(cert.AccountID, credentials.AccountTag) {
+			credentialErr = ErrInvalidCredentials
+		}
+	}
 	verifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	items, err := a.readRemote(verifyCtx, a.Store.Path("cloudflare/cert.pem"))
+	items, err := a.readRemote(verifyCtx, a.file("cert.pem"))
 	if err != nil {
 		return RemoteTunnel{ID: credentials.TunnelID, Name: name, RemoteState: "unknown"}, data, errors.New("creation result is uncertain; refresh the account before retrying")
 	}
@@ -284,7 +305,7 @@ func (a *Account) DeleteRemote(ctx context.Context, id string) error {
 	if !ValidUUID(id) {
 		return errors.New("invalid tunnel UUID")
 	}
-	items, err := a.readRemote(ctx, a.Store.Path("cloudflare/cert.pem"))
+	items, err := a.readRemote(ctx, a.file("cert.pem"))
 	if err != nil {
 		return err
 	}
@@ -301,7 +322,7 @@ func (a *Account) DeleteRemote(ctx context.Context, id string) error {
 	if found.Connections > 0 {
 		return errors.New("active_remote_connections: remote connectors are still active")
 	}
-	_, err = a.command(ctx, a.Store.Path("cloudflare/cert.pem"), "delete", id)
+	_, err = a.command(ctx, a.file("cert.pem"), "delete", id)
 	return err
 }
 func (a *Account) RouteDNS(ctx context.Context, id, domain string, overwrite bool) error {
@@ -313,7 +334,7 @@ func (a *Account) RouteDNS(ctx context.Context, id, domain string, overwrite boo
 	if len(domain) > 253 || strings.ContainsAny(domain, "\r\n\t /\\") || !strings.Contains(domain, ".") {
 		return errors.New("invalid DNS hostname")
 	}
-	items, err := a.readRemote(ctx, a.Store.Path("cloudflare/cert.pem"))
+	items, err := a.readRemote(ctx, a.file("cert.pem"))
 	if err != nil {
 		return err
 	}
@@ -332,13 +353,13 @@ func (a *Account) RouteDNS(ctx context.Context, id, domain string, overwrite boo
 		args = append(args, "-f")
 	}
 	args = append(args, id, domain)
-	_, err = a.command(ctx, a.Store.Path("cloudflare/cert.pem"), args...)
+	_, err = a.command(ctx, a.file("cert.pem"), args...)
 	return err
 }
 func certificateHash(data []byte) string { h := sha256.Sum256(data); return hex.EncodeToString(h[:]) }
 func (a *Account) saveSnapshot(items []RemoteTunnel, data []byte) error {
 	s := RemoteSnapshot{Items: items, CheckedAt: time.Now().UTC(), CertificateHash: certificateHash(data)}
-	if err := a.Store.WriteJSON("cloudflare/remote.json", s); err != nil {
+	if err := a.Store.WriteJSON(a.path("remote.json"), s); err != nil {
 		return errLocalState
 	}
 	a.mu.Lock()
@@ -349,14 +370,14 @@ func (a *Account) saveSnapshot(items []RemoteTunnel, data []byte) error {
 func (a *Account) Refresh(ctx context.Context) (RemoteSnapshot, error) {
 	a.operation.Lock()
 	defer a.operation.Unlock()
-	b, err := a.Store.Read("cloudflare/cert.pem", CredentialLimit)
+	b, err := a.Store.Read(a.path("cert.pem"), CredentialLimit)
 	if err != nil {
 		return a.Snapshot(), ErrNotAuthorized
 	}
 	if _, err := ParseOriginCert(b); err != nil {
 		return a.Snapshot(), ErrNotAuthorized
 	}
-	items, err := a.readRemote(ctx, a.Store.Path("cloudflare/cert.pem"))
+	items, err := a.readRemote(ctx, a.file("cert.pem"))
 	if err == nil {
 		err = a.saveSnapshot(items, b)
 	}
@@ -369,32 +390,32 @@ func (a *Account) Refresh(ctx context.Context) (RemoteSnapshot, error) {
 	return a.Snapshot(), err
 }
 func (a *Account) commitCert(data []byte, items []RemoteTunnel) error {
-	old, readErr := a.Store.Read("cloudflare/cert.pem", CredentialLimit)
+	old, readErr := a.Store.Read(a.path("cert.pem"), CredentialLimit)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		return readErr
 	}
 	if readErr == nil {
-		if err := a.Store.Write("cloudflare/cert.previous.pem", old); err != nil {
+		if err := a.Store.Write(a.path("cert.previous.pem"), old); err != nil {
 			return err
 		}
 	}
-	if err := a.Store.Write("cloudflare/cert.pem", data); err != nil {
+	if err := a.Store.Write(a.path("cert.pem"), data); err != nil {
 		if readErr == nil {
-			if restoreErr := a.Store.Write("cloudflare/cert.pem", old); restoreErr != nil {
+			if restoreErr := a.Store.Write(a.path("cert.pem"), old); restoreErr != nil {
 				return errors.New("certificate commit and restore failed; previous certificate is backed up")
 			}
 		} else {
-			_ = a.Store.Remove("cloudflare/cert.pem")
+			_ = a.Store.Remove(a.path("cert.pem"))
 		}
 		return err
 	}
 	if err := a.saveSnapshot(items, data); err != nil {
 		if readErr == nil {
-			if restoreErr := a.Store.Write("cloudflare/cert.pem", old); restoreErr != nil {
+			if restoreErr := a.Store.Write(a.path("cert.pem"), old); restoreErr != nil {
 				return errors.New("snapshot save and certificate restore failed; previous certificate is backed up")
 			}
 		} else {
-			if restoreErr := a.Store.Remove("cloudflare/cert.pem"); restoreErr != nil {
+			if restoreErr := a.Store.Remove(a.path("cert.pem")); restoreErr != nil {
 				return restoreErr
 			}
 		}
@@ -403,26 +424,42 @@ func (a *Account) commitCert(data []byte, items []RemoteTunnel) error {
 	return nil
 }
 func (a *Account) Login(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+	data, items, err := a.loginCandidate(ctx, run)
+	if err != nil {
+		return nil, err
+	}
+	if err := run.Phase("saving_authorization", false); err != nil {
+		return nil, err
+	}
+	a.operation.Lock()
+	defer a.operation.Unlock()
+	if err := a.commitCert(data, items); err != nil {
+		return nil, err
+	}
+	return map[string]any{"authorized": true, "tunnels": len(items)}, nil
+}
+
+func (a *Account) loginCandidate(ctx context.Context, run *tasks.Run) ([]byte, []RemoteTunnel, error) {
 	if !a.Binary.Status(ctx).Usable {
-		return nil, ErrUnavailable
+		return nil, nil, ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	if err := run.Deadline(deadline); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	name := "tmp/login-" + run.ID()
 	home, err := a.Store.Mkdir(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer a.Store.RemoveTree(name)
 	if err := a.Store.Write(name+"/empty.yml", []byte("{}\n")); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := run.Phase("authorizing", true); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var callbackMu sync.Mutex
 	var callbackErr error
@@ -442,26 +479,33 @@ func (a *Account) Login(ctx context.Context, run *tasks.Run) (map[string]any, er
 	cbErr := callbackErr
 	callbackMu.Unlock()
 	if cbErr != nil {
-		return nil, cbErr
+		return nil, nil, cbErr
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	certName := name + "/.cloudflared/cert.pem"
 	data, err := a.Store.Read(certName, CredentialLimit)
 	if err != nil {
-		return nil, ErrInvalidCredentials
+		return nil, nil, ErrInvalidCredentials
 	}
 	if _, err := ParseOriginCert(data); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := run.Phase("verifying_authorization", true); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	items, err := a.readRemote(ctx, a.Store.Path(certName))
+	if err != nil {
+		return nil, nil, err
+	}
+	return data, items, nil
+}
+func (a *Account) Import(ctx context.Context, run *tasks.Run, data []byte) (map[string]any, error) {
+	items, err := a.importCandidate(ctx, run, data)
 	if err != nil {
 		return nil, err
 	}
@@ -473,9 +517,10 @@ func (a *Account) Login(ctx context.Context, run *tasks.Run) (map[string]any, er
 	if err := a.commitCert(data, items); err != nil {
 		return nil, err
 	}
-	return map[string]any{"authorized": true, "tunnels": len(items)}, nil
+	return map[string]any{"authorized": true}, nil
 }
-func (a *Account) Import(ctx context.Context, run *tasks.Run, data []byte) (map[string]any, error) {
+
+func (a *Account) importCandidate(ctx context.Context, run *tasks.Run, data []byte) ([]RemoteTunnel, error) {
 	if _, err := ParseOriginCert(data); err != nil {
 		return nil, err
 	}
@@ -494,26 +539,18 @@ func (a *Account) Import(ctx context.Context, run *tasks.Run, data []byte) (map[
 	if err != nil {
 		return nil, err
 	}
-	if err := run.Phase("saving_authorization", false); err != nil {
-		return nil, err
-	}
-	a.operation.Lock()
-	defer a.operation.Unlock()
-	if err := a.commitCert(data, items); err != nil {
-		return nil, err
-	}
-	return map[string]any{"authorized": true}, nil
+	return items, nil
 }
 func (a *Account) Clear() error {
 	a.operation.Lock()
 	defer a.operation.Unlock()
-	if err := a.Store.Remove("cloudflare/cert.pem"); err != nil {
+	if err := a.Store.Remove(a.path("cert.pem")); err != nil {
 		return err
 	}
-	if err := a.Store.Remove("cloudflare/cert.previous.pem"); err != nil {
+	if err := a.Store.Remove(a.path("cert.previous.pem")); err != nil {
 		return err
 	}
-	if err := a.Store.Remove("cloudflare/remote.json"); err != nil {
+	if err := a.Store.Remove(a.path("remote.json")); err != nil {
 		return err
 	}
 	a.mu.Lock()

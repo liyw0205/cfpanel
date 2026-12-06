@@ -61,14 +61,81 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 	for name, b := range files {
 		result[name] = b
 	}
-	var cert cloudflared.OriginCert
+	accountIDs := map[string]string{cloudflared.LegacyAccountID: ""}
+	legacyIdentity := ""
+	savedProfiles := []cloudflared.AccountProfile{}
 	if b := files["cloudflare/cert.pem"]; b != nil {
-		var err error
-		cert, err = cloudflared.ParseOriginCert(b)
+		cert, err := cloudflared.ParseOriginCert(b)
 		if err != nil {
 			return nil, err
 		}
+		legacyIdentity = strings.ToLower(cert.AccountID)
+		if legacyIdentity != "" && len(legacyIdentity) != 32 {
+			return nil, cloudflared.ErrInvalidCredentials
+		}
 	}
+	if data := files["cloudflare/accounts/registry.json"]; data != nil {
+		profiles, registryLegacyID, err := cloudflared.ParseAccountRegistry(data)
+		if err != nil {
+			return nil, err
+		}
+		savedProfiles = profiles
+		if registryLegacyID != "" && legacyIdentity != "" && !strings.EqualFold(registryLegacyID, legacyIdentity) {
+			return nil, cloudflared.ErrInvalidCredentials
+		}
+		if registryLegacyID != "" {
+			legacyIdentity = registryLegacyID
+		}
+		for _, profile := range profiles {
+			accountIDs[profile.ID] = strings.ToLower(profile.AccountID)
+		}
+	}
+	accountIDs[cloudflared.LegacyAccountID] = legacyIdentity
+	for id, identity := range accountIDs {
+		if id != cloudflared.LegacyAccountID && identity != "" && accountIDs[cloudflared.LegacyAccountID] != "" && strings.EqualFold(identity, accountIDs[cloudflared.LegacyAccountID]) {
+			return nil, ErrInvalidInput
+		}
+	}
+	for name, data := range files {
+		if !strings.HasPrefix(name, "cloudflare/accounts/") || !strings.HasSuffix(name, "/cert.pem") {
+			continue
+		}
+		profileID := strings.TrimSuffix(strings.TrimPrefix(name, "cloudflare/accounts/"), "/cert.pem")
+		if len(profileID) != 32 || accountIDs[profileID] == "" && !containsAccountProfile(savedProfiles, profileID) {
+			return nil, ErrInvalidInput
+		}
+		cert, err := cloudflared.ParseOriginCert(data)
+		if err != nil || cert.AccountID == "" {
+			return nil, cloudflared.ErrInvalidCredentials
+		}
+		identity := strings.ToLower(cert.AccountID)
+		if accountIDs[profileID] != "" && !strings.EqualFold(accountIDs[profileID], identity) {
+			return nil, cloudflared.ErrInvalidCredentials
+		}
+		for otherID, otherIdentity := range accountIDs {
+			if otherID != profileID && otherIdentity != "" && strings.EqualFold(otherIdentity, identity) {
+				return nil, ErrInvalidInput
+			}
+		}
+		accountIDs[profileID] = identity
+		for i := range savedProfiles {
+			if savedProfiles[i].ID == profileID {
+				savedProfiles[i].AccountID = identity
+			}
+		}
+	}
+	registry, err := json.Marshal(struct {
+		Schema          int                          `json:"schema"`
+		LegacyAccountID string                       `json:"legacyAccountId,omitempty"`
+		Profiles        []cloudflared.AccountProfile `json:"profiles"`
+	}{Schema: 1, LegacyAccountID: legacyIdentity, Profiles: savedProfiles})
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := cloudflared.ParseAccountRegistry(registry); err != nil {
+		return nil, err
+	}
+	result["cloudflare/accounts/registry.json"] = registry
 	count := 0
 	for name, b := range files {
 		if !strings.HasSuffix(name, "/state.json") {
@@ -81,6 +148,13 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 		if json.Unmarshal(b, &state) != nil || !cloudflared.ValidUUID(id) || state.ID != id || state.Ownership != "managed" || !safeBackupName(state.Name) || state.Revision < 1 || state.Revision == math.MaxInt64 || !validProtocol(state.Protocol) {
 			return nil, ErrInvalidInput
 		}
+		accountID := stateAccountID(state)
+		if accountID != cloudflared.LegacyAccountID {
+			if len(accountID) != 32 || !containsAccountProfile(savedProfiles, accountID) {
+				return nil, ErrInvalidInput
+			}
+		}
+		state.AccountID = accountID
 		routing, err := stateRouting(state)
 		if err != nil {
 			return nil, err
@@ -99,7 +173,8 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 		}
 		if credential := files[root+"credentials.json"]; credential != nil {
 			parsed, err := cloudflared.ParseTunnelCredentials(credential, id)
-			if err != nil || cert.AccountID != "" && cert.AccountID != parsed.AccountTag {
+			accountIdentity := accountIDs[accountID]
+			if err != nil || accountID != cloudflared.LegacyAccountID && accountIdentity == "" || accountIdentity != "" && !strings.EqualFold(accountIdentity, parsed.AccountTag) {
 				return nil, cloudflared.ErrInvalidCredentials
 			}
 		}
@@ -130,6 +205,16 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 	}
 	return result, nil
 }
+
+func containsAccountProfile(profiles []cloudflared.AccountProfile, id string) bool {
+	for _, profile := range profiles {
+		if profile.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func safeBackupName(name string) bool {
 	return namePattern.MatchString(name) && !cloudflared.ValidUUID(strings.ToLower(name))
 }

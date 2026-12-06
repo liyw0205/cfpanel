@@ -76,16 +76,16 @@ func (a *Account) command(ctx context.Context, cert string, args ...string) ([]b
 	if !a.Binary.Status(ctx).Usable {
 		return nil, ErrUnavailable
 	}
-	home, err := a.Store.Mkdir("cloudflare/home")
+	home, err := a.Store.Mkdir(a.path("home"))
 	if err != nil {
 		return nil, errLocalState
 	}
-	if err := a.Store.Write("cloudflare/home/empty.yml", []byte("{}\n")); err != nil {
+	if err := a.Store.Write(a.path("home/empty.yml"), []byte("{}\n")); err != nil {
 		return nil, errLocalState
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	argv := []string{"--no-autoupdate", "tunnel", "--config", a.Store.Path("cloudflare/home/empty.yml"), "--origincert", cert}
+	argv := []string{"--no-autoupdate", "tunnel", "--config", a.file("home/empty.yml"), "--origincert", cert}
 	argv = append(argv, args...)
 	return a.Execute(ctx, a.Binary.Binary(), home, argv, nil)
 }

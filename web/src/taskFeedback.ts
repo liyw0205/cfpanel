@@ -2,9 +2,10 @@ import { presentError } from './errors.ts'
 import type { Task } from './types.ts'
 
 export const activeTaskStates = ['queued', 'running', 'waiting_user', 'cancelling']
-export const taskCategories = { tunnel: '隧道', authorization: '授权', binary: 'cloudflared', backup: '备份', other: '其他' }
+export const taskCategories = { tunnel: '隧道', authorization: '授权', dns: 'DNS', binary: 'cloudflared', backup: '备份', other: '其他' }
 export type TaskCategory = keyof typeof taskCategories
 export function taskCategory(kind: string): TaskCategory {
+  if (kind.startsWith('cloudflare.dns-token.') || kind.startsWith('cloudflare.zones.') || kind.startsWith('cloudflare.records.')) return 'dns'
   if (kind.startsWith('tunnel.') || ['cloudflare.refresh', 'cloudflare.dns'].includes(kind)) return 'tunnel'
   if (kind.startsWith('cloudflare.')) return 'authorization'
   if (kind.startsWith('cloudflared.')) return 'binary'
@@ -14,6 +15,8 @@ export function taskCategory(kind: string): TaskCategory {
 
 export const taskNames: Record<string, string> = {
   'cloudflared.install': 'cloudflared 安装 / 更新', 'cloudflare.login': 'Cloudflare 授权',
+  'cloudflare.dns-token.set': '验证 DNS Token', 'cloudflare.dns-token.clear': '清除 DNS Token',
+  'cloudflare.zones.refresh': '刷新可访问区域', 'cloudflare.records.refresh': '刷新 DNS 记录',
   'cloudflare.import': '导入授权证书', 'cloudflare.clear': '清除本机授权',
   'cloudflare.refresh': '刷新隧道', 'cloudflare.dns': '同步已有域名',
   'tunnel.create': '创建隧道', 'tunnel.create.recover': '恢复隧道创建', 'tunnel.configure': '保存隧道配置',
@@ -25,6 +28,8 @@ export const taskNames: Record<string, string> = {
 }
 const successMessages: Record<string, string> = {
   'cloudflare.refresh': '刷新成功', 'cloudflare.dns': '域名同步成功', 'cloudflare.login': 'Cloudflare 授权成功',
+  'cloudflare.dns-token.set': 'DNS Token 验证成功并保存', 'cloudflare.dns-token.clear': 'DNS Token 清除成功',
+  'cloudflare.zones.refresh': '区域刷新成功', 'cloudflare.records.refresh': 'DNS 记录刷新成功',
   'cloudflare.import': '授权证书导入成功', 'cloudflare.clear': '本机授权已清除',
   'tunnel.credentials': '隧道凭据导入成功', 'tunnel.migrate': '隧道配置导入成功',
   'tunnel.ingress.validate': 'ingress 校验成功', 'tunnel.ingress.import.preview': 'ingress 导入预览成功', 'tunnel.configure': '隧道配置保存成功',

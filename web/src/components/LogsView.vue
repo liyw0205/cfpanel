@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Archive, Cloud, CloudDownload, FileText, List, Network, Search } from '@lucide/vue'
+import { Archive, Cloud, CloudDownload, FileText, Globe, List, Network, Search } from '@lucide/vue'
 import type { Task } from '../types'
 import { taskCategories, taskCategory, taskNames, activeTaskStates } from '../taskFeedback'
 import TaskList from './TaskList.vue'
@@ -10,7 +10,7 @@ const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string] }>()
 const category = ref('all'), state = ref('all'), query = ref('')
 const tabs = computed(() => [
   { id: 'all', name: '全部', icon: List }, { id: 'tunnel', name: '隧道', icon: Network },
-  { id: 'authorization', name: '授权', icon: Cloud }, { id: 'binary', name: 'cloudflared', icon: CloudDownload },
+  { id: 'authorization', name: '授权', icon: Cloud }, { id: 'dns', name: 'DNS', icon: Globe }, { id: 'binary', name: 'cloudflared', icon: CloudDownload },
   { id: 'backup', name: '备份', icon: Archive },
   ...(props.tasks.some(task => taskCategory(task.kind) === 'other') ? [{ id: 'other', name: '其他', icon: FileText }] : []),
 ])

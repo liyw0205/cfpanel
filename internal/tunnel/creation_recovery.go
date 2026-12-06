@@ -172,6 +172,13 @@ func (m *Manager) recoverCreateFiles(intent createIntent, remote cloudflared.Rem
 	if err != nil {
 		return State{}, err
 	}
+	accountID := intent.Input.AccountID
+	if accountID == "" {
+		accountID = cloudflared.LegacyAccountID
+	}
+	if !m.credentialsMatchAccount(accountID, remote.ID, stagedCredentials) {
+		return State{}, cloudflared.ErrInvalidCredentials
+	}
 	base := filepath.Join("tunnels", remote.ID)
 	credentialPath := filepath.Join(base, "credentials.json")
 	if existing, err := m.store.Read(credentialPath, cloudflared.CredentialLimit); err == nil {
@@ -203,12 +210,12 @@ func (m *Manager) recoverCreateFiles(intent createIntent, remote cloudflared.Rem
 	} else if err := m.store.Write(configPath, wantConfig); err != nil {
 		return State{}, err
 	}
-	state := State{ID: remote.ID, Name: remote.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, Protocol: intent.Input.Protocol, Revision: 1,
+	state := State{ID: remote.ID, AccountID: accountID, Name: remote.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, Protocol: intent.Input.Protocol, Revision: 1,
 		Ownership: "managed", ConfigState: "valid", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped",
 		AutoStart: intent.Input.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections,
 		CredentialsPresent: true, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
 	if existing, err := readState(m.store, remote.ID); err == nil {
-		if existing.Ownership != "managed" || existing.Name != remote.Name || existing.OriginURL != state.OriginURL || existing.ConfigMode != state.ConfigMode || !reflect.DeepEqual(existing.Ingress, state.Ingress) || existing.Protocol != state.Protocol || existing.AutoStart != state.AutoStart || existing.RuntimeMode != state.RuntimeMode {
+		if existing.Ownership != "managed" || stateAccountID(existing) != state.AccountID || existing.Name != remote.Name || existing.OriginURL != state.OriginURL || existing.ConfigMode != state.ConfigMode || !reflect.DeepEqual(existing.Ingress, state.Ingress) || existing.Protocol != state.Protocol || existing.AutoStart != state.AutoStart || existing.RuntimeMode != state.RuntimeMode {
 			return State{}, errors.New("local tunnel state conflicts with recovered creation")
 		}
 		state = existing
@@ -244,7 +251,12 @@ func (m *Manager) recoverCreation(ctx context.Context, tm *tasks.Manager, task t
 	if intent.Phase == "completed" && task.State == "partial" && task.Result["recoveryRequired"] != true {
 		return false, nil
 	}
-	snapshot, err := m.account.Refresh(ctx)
+	account := m.accountFor(intent.Input.AccountID)
+	if account == nil {
+		result["recoveryRequired"] = true
+		return finish("partial", "the account profile required to verify creation is unavailable", result, false)
+	}
+	snapshot, err := account.Refresh(ctx)
 	if err != nil {
 		result["creationUncertain"], result["recoveryRequired"] = true, true
 		return finish("partial", "cannot verify the remote creation yet; retry after Cloudflare is reachable", result, false)
@@ -288,7 +300,7 @@ func (m *Manager) recoverCreation(ctx context.Context, tm *tasks.Manager, task t
 			result["recoveryRequired"] = true
 			return finish("partial", "local configuration recovered; DNS intent could not be persisted", result, false)
 		}
-		if err := m.account.RouteDNS(ctx, remote.ID, intent.Input.Domain, intent.Input.OverwriteDNS); err != nil {
+		if err := account.RouteDNS(ctx, remote.ID, intent.Input.Domain, intent.Input.OverwriteDNS); err != nil {
 			result["dnsOutcome"] = "unknown"
 			return finish("partial", "local configuration recovered; DNS result needs inspection", result, false)
 		}
@@ -413,7 +425,7 @@ func (m *Manager) CanResumeCreation(task tasks.Task) bool {
 	}
 	stage := m.createStage(task.ID)
 	intent, err := m.validCreateIntent(stage, task.ID)
-	if err != nil || task.TargetID != "tunnel:create:"+strings.ToLower(intent.Input.Name) || intent.Phase == "prepared" ||
+	if err != nil || task.TargetID != CreateTarget(intent.Input) || intent.Phase == "prepared" ||
 		intent.RemoteID != "" && task.Result["id"] != nil && task.Result["id"] != intent.RemoteID {
 		return false
 	}

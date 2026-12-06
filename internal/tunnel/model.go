@@ -1,9 +1,13 @@
 package tunnel
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type State struct {
 	ID                 string    `json:"id"`
+	AccountID          string    `json:"accountId,omitempty"`
 	Name               string    `json:"name"`
 	DisplayName        string    `json:"displayName,omitempty"`
 	OriginURL          string    `json:"originUrl"`
@@ -29,6 +33,7 @@ type State struct {
 }
 
 type Input struct {
+	AccountID           string   `json:"accountId,omitempty"`
 	Name                string   `json:"name"`
 	OriginURL           string   `json:"originUrl"`
 	ConfigMode          string   `json:"configMode,omitempty"`
@@ -54,4 +59,11 @@ type Patch struct {
 type View struct {
 	State
 	RemoteCreatedAt time.Time `json:"remoteCreatedAt"`
+}
+
+func CreateTarget(input Input) string {
+	if input.AccountID == "" || input.AccountID == "legacy" {
+		return "tunnel:create:" + strings.ToLower(input.Name)
+	}
+	return "tunnel:create:" + input.AccountID + ":" + strings.ToLower(input.Name)
 }

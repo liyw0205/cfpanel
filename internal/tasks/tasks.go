@@ -355,6 +355,9 @@ func resourceConflict(a, b string) bool {
 	if a == "tunnel.create.recover" && strings.HasPrefix(b, "tunnel.") || b == "tunnel.create.recover" && strings.HasPrefix(a, "tunnel.") {
 		return true
 	}
+	if a == "cloudflared.install" && b == "tunnel.configure" || b == "cloudflared.install" && a == "tunnel.configure" {
+		return false
+	}
 	usesTunnelCLI := func(kind string) bool {
 		switch kind {
 		case "tunnel.create", "tunnel.create.recover", "tunnel.configure", "tunnel.ingress.validate", "tunnel.ingress.import.preview", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh", "cloudflare.dns":

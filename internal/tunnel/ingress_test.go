@@ -27,6 +27,9 @@ func ingressFixture() Routing {
 
 func TestHasIngressRoutingFailsClosedOnUnreadableTunnelDirectory(t *testing.T) {
 	f := newFixture(t)
+	if err := os.RemoveAll(f.store.Path("tunnels")); err != nil {
+		t.Fatal(err)
+	}
 	if f.manager.HasIngressRouting() {
 		t.Fatal("missing tunnel directory must not require ingress")
 	}

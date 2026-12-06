@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.5.1` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.7.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -95,6 +95,31 @@ const overview = await response.json();
 授权状态为 `missing`、`invalid`、`unverified`、`authorized`、`unknown`。读取状态不触发远端核验。导入会校验文件并核验账户，成功才替换本机证书；失败保留旧授权。网络超时与授权无效不是同一回事，不能仅凭任务错误判定证书已失效。Cloudflare logout 只清除本机账户证书，保留隧道凭据与远端隧道，不撤销云端授权。
 
 授权 `checkedAt` 是最近成功验证时间，不是证书到期时间；授权 `stale` 不受远端列表一分钟缓存 TTL 影响，只表示缺少验证或存在真实错误。远端列表仍独立标记 `stale`，证书变化会清空原证书的远端观察，不能复用旧授权状态。
+
+## Cloudflare 账号与 DNS 只读管理
+
+`GET /api/cloudflare/accounts` 返回 `items`。每项包含本地 profile `id`、`name`、固定 Cloudflare `accountId`、授权状态和 `dnsToken` 状态；不会返回证书或 Token 明文。内置旧账号 ID 为 `legacy`，新 profile ID 为 32 位十六进制字符串。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `POST /api/cloudflare/accounts` | `{ "name": "备用账号" }`；创建本地资料，不创建 Cloudflare 账号 |
+| `PATCH /api/cloudflare/accounts/{accountId}` | `{ "name": "新名称", "revision": 1 }`；按 revision 重命名 |
+| `DELETE /api/cloudflare/accounts/{accountId}` | `{ "confirm": true, "revision": 1 }`；仅移除本机资料，有本地隧道绑定或活动任务时返回冲突 |
+| `GET /api/cloudflare/accounts/{accountId}/status` | 该 profile 的证书状态与固定 Cloudflare Account ID |
+| `POST /api/cloudflare/accounts/{accountId}/login` | 启动该账号的官方浏览器授权任务，返回 `202 Task` |
+| `POST /api/cloudflare/accounts/{accountId}/cert/import` | 单文件 multipart `file`，最多 64 KiB；验证账号身份后返回 `202 Task` |
+| `POST /api/cloudflare/accounts/{accountId}/logout` | `{ "confirm": true, "revision": 1 }`；只清除本地证书，不调用远端 revoke |
+| `GET /api/cloudflare/accounts/{accountId}/dns-token` | 返回 `configured`、`state`、`revision`、`checkedAt`，不返回 Token |
+| `PUT /api/cloudflare/accounts/{accountId}/dns-token` | `{ "token": "...", "revision": 0 }`；验证 Token 及区域账号归属后返回 `202 Task` |
+| `DELETE /api/cloudflare/accounts/{accountId}/dns-token` | `{ "confirm": true, "revision": 1 }`；仅清除本地 Token 和 DNS 缓存，返回 `202 Task` |
+| `GET /api/cloudflare/accounts/{accountId}/zones?page=1&search=example.com` | 返回本地缓存的可访问区域分页；search 是完整区域名 |
+| `POST /api/cloudflare/accounts/{accountId}/zones/refresh` | `{ "page": 1, "search": "" }`；只读取当前区域页，返回 `202 Task` |
+| `GET /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records?page=1&type=A&search=www.example.com` | 返回本地缓存的 DNS 记录分页；筛选条件按当前 zone 校验 |
+| `POST /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records/refresh` | `{ "page": 1, "search": "", "type": "" }`；只读取当前记录页，返回 `202 Task` |
+
+账号 ID 必须属于 Token 所在的已核验 Cloudflare 账号。区域列表只表示该 Token 可访问的区域，不代表账号拥有的全部区域。DNS Token 与隧道 cert 分离；最低读取权限为目标区域的 `Zone Read` 和 `DNS Read`。区域、记录查询需先配置并验证 DNS Token，缓存按账号、Token 指纹/修订号、区域及分页筛选隔离。状态中的 `stale` 表示需要刷新缓存，不表示授权过期。
+
+`cloudflare.dns-token.*`、`cloudflare.zones.refresh` 与 `cloudflare.records.refresh` 任务进入日志页的 DNS 分类。DNS 读取 API 不创建、编辑或删除记录；清除 Token 不会撤销 Cloudflare 上的 Token，也不影响隧道授权。
 
 ## 隧道
 

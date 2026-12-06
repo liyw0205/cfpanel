@@ -60,6 +60,10 @@ func (m *Manager) CheckMigrationRecovery() error {
 }
 
 func migrationPaths(id string) []string {
+	return append(migrationPathsV1(id), "cloudflare/accounts/registry.json")
+}
+
+func migrationPathsV1(id string) []string {
 	base := filepath.Join("tunnels", id)
 	return []string{
 		"cloudflare/cert.pem",
@@ -120,7 +124,7 @@ func (m *Manager) beginMigration(taskID, tunnelID string) (string, migrationReco
 	if _, err := m.store.Mkdir(stage); err != nil {
 		return "", migrationRecord{}, err
 	}
-	record := migrationRecord{Schema: 1, DataDir: m.store.Dir, TaskID: taskID, TunnelID: tunnelID, Phase: "prepared", StartedAt: time.Now().UTC()}
+	record := migrationRecord{Schema: 2, DataDir: m.store.Dir, TaskID: taskID, TunnelID: tunnelID, Phase: "prepared", StartedAt: time.Now().UTC()}
 	for i, path := range migrationPaths(tunnelID) {
 		entry := migrationFile{Path: path}
 		info, err := os.Lstat(m.store.Path(path))
@@ -190,7 +194,16 @@ func (m *Manager) readMigrationRecord(stage, taskID string) (migrationRecord, er
 	if err := json.Unmarshal(data, &record); err != nil {
 		return record, err
 	}
-	if record.Schema != 1 || record.DataDir != m.store.Dir || record.TaskID != taskID || !cloudflared.ValidUUID(record.TunnelID) || record.StartedAt.IsZero() || len(record.Files) != len(migrationPaths(record.TunnelID)) {
+	var want []string
+	switch record.Schema {
+	case 1:
+		want = migrationPathsV1(record.TunnelID)
+	case 2:
+		want = migrationPaths(record.TunnelID)
+	default:
+		return record, errors.New("invalid migration recovery record identity")
+	}
+	if record.DataDir != m.store.Dir || record.TaskID != taskID || !cloudflared.ValidUUID(record.TunnelID) || record.StartedAt.IsZero() || len(record.Files) != len(want) {
 		return record, errors.New("invalid migration recovery record identity")
 	}
 	switch record.Phase {
@@ -198,7 +211,6 @@ func (m *Manager) readMigrationRecord(stage, taskID string) (migrationRecord, er
 	default:
 		return record, errors.New("invalid migration recovery phase")
 	}
-	want := migrationPaths(record.TunnelID)
 	for i, file := range record.Files {
 		if file.Path != want[i] {
 			return record, errors.New("migration recovery file list does not match its tunnel identity")
@@ -295,7 +307,11 @@ func (m *Manager) restoreMigration(stage string, record *migrationRecord) error 
 			restoreErrs = append(restoreErrs, err)
 		}
 	}
-	if err := m.account.ReloadSnapshot(); err != nil {
+	if m.accounts != nil {
+		if err := m.accounts.Reload(); err != nil {
+			restoreErrs = append(restoreErrs, err)
+		}
+	} else if err := m.account.ReloadSnapshot(); err != nil {
 		restoreErrs = append(restoreErrs, err)
 	}
 	if err := errors.Join(restoreErrs...); err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/tasks"
@@ -55,7 +56,11 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 		if err := run.Phase("verifying_tunnel_credentials", true); err != nil {
 			return nil, err
 		}
-		snapshot, err := m.account.Refresh(ctx)
+		accountContext := m.accountFor(item.AccountID)
+		if accountContext == nil {
+			return nil, os.ErrNotExist
+		}
+		snapshot, err := accountContext.Refresh(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -69,10 +74,23 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 		if !found {
 			return nil, os.ErrNotExist
 		}
-		if account := m.account.Status().AccountID; account != "" && account != credentials.AccountTag {
+		if account := accountContext.Status().AccountID; account != "" && !strings.EqualFold(account, credentials.AccountTag) {
 			return nil, cloudflared.ErrInvalidCredentials
 		}
 	}
+	profileAccount := m.accountFor(item.AccountID)
+	if profileAccount == nil {
+		return nil, os.ErrNotExist
+	}
+	if m.accounts != nil {
+		profile, ok := m.accounts.Profile(item.AccountID)
+		if !ok || profile.AccountID == "" || !strings.EqualFold(profile.AccountID, credentials.AccountTag) {
+			return nil, cloudflared.ErrInvalidCredentials
+		}
+	} else if identity := profileAccount.Status().AccountID; identity == "" || !strings.EqualFold(identity, credentials.AccountTag) {
+		return nil, cloudflared.ErrInvalidCredentials
+	}
+	state.AccountID = item.AccountID
 	if err := run.Phase("saving_tunnel_credentials", false); err != nil {
 		return nil, err
 	}

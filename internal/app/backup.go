@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 
 	"github.com/liyw0205/cfpanel/internal/backup"
+	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
 )
 
@@ -18,6 +20,13 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	var cfg config.Config
 	if json.Unmarshal(files["config.json"], &cfg) != nil {
 		return nil, backup.ErrInvalid
+	}
+	for name, data := range files {
+		if name == "cloudflare/dns-token.json" || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/dns-token.json") {
+			if _, err := cloudflared.ParseDNSTokenCredential(data); err != nil {
+				return nil, backup.ErrInvalid
+			}
+		}
 	}
 	// Host paths are deliberately not imported, including an external binary path.
 	cfg.Cloudflared.ExternalPath = a.Config().Cloudflared.ExternalPath
@@ -59,11 +68,24 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 		if err != nil {
 			return err
 		}
-		remove := []string{}
+		remove := []string{"cloudflare/dns/zones.json", "cloudflare/dns/records.json"}
+		for _, account := range a.Accounts.All() {
+			remove = append(remove,
+				filepath.Join(account.Account.Root, "dns", "zones.json"),
+				filepath.Join(account.Account.Root, "dns", "records.json"),
+			)
+		}
 		if cert := files["cloudflare/cert.pem"]; cert != nil && !bytes.Equal(cert, old["cloudflare/cert.pem"]) {
 			remove = append(remove, "cloudflare/remote.json", "cloudflare/dns.json")
 		}
 		for name := range old {
+			if files["cloudflare/accounts/registry.json"] != nil && strings.HasPrefix(name, "cloudflare/accounts/") && files[name] == nil {
+				remove = append(remove, name)
+			}
+			if strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/cert.pem") && files[name] != nil && !bytes.Equal(files[name], old[name]) {
+				root := strings.TrimSuffix(name, "cert.pem")
+				remove = append(remove, root+"remote.json")
+			}
 			if strings.HasPrefix(name, "tunnels/") {
 				remove = append(remove, name)
 			}
@@ -78,6 +100,9 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 		a.config = cfg
 		a.Updater.SetChannel(cfg.Update.Channel)
 		a.Cloudflared.Invalidate()
+		if err := a.Accounts.Reload(); err != nil {
+			return err
+		}
 		return a.Cloudflare.ReloadSnapshot()
 	})
 }

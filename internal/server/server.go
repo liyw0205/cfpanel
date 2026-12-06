@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -96,6 +97,31 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, config.ErrRevision):
 		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, cloudflared.ErrAccountRevision):
+		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, cloudflared.ErrAccountConflict):
+		status, code, message = 409, "account_conflict", err.Error()
+	case errors.Is(err, cloudflared.ErrDNSRevision):
+		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, cloudflared.ErrDNSZoneNotFound):
+		status, code, message = 404, "not_found", "请先刷新此账号可访问的区域列表，再打开该区域"
+	case errors.Is(err, cloudflared.ErrDNSIdentity):
+		status, code, message = 422, "account_identity_unverified", "请先验证此 Cloudflare 账号的固定身份"
+	case errors.Is(err, cloudflared.ErrDNSNotConfigured):
+		status, code, message = 422, "dns_token_required", "请先配置并验证 DNS API Token"
+	case errors.Is(err, cloudflared.ErrDNSUnauthorized):
+		status, code, message = 422, "dns_token_invalid", "DNS API Token 无效、已过期或未通过 Cloudflare 核验"
+	case errors.Is(err, cloudflared.ErrDNSForbidden):
+		status, code, message = 403, "dns_forbidden", "DNS API Token 无权读取此 Cloudflare 账号的区域"
+	case errors.Is(err, cloudflared.ErrDNSInvalidSearch):
+		status, code, message = 400, "invalid_input", "区域搜索需要有效的完整域名"
+	case errors.Is(err, cloudflared.ErrDNSRateLimited):
+		status, code, message = 429, "cloudflare_rate_limited", "Cloudflare DNS API 请求过于频繁，请稍后重试"
+		w.Header().Set("Retry-After", "60")
+	case errors.Is(err, cloudflared.ErrDNSUnavailable):
+		status, code, message = 504, "upstream_timeout", "DNS API 请求超时或暂时无法连接 Cloudflare"
+	case errors.Is(err, cloudflared.ErrDNSUpstream), errors.Is(err, cloudflared.ErrDNSInvalidResponse):
+		status, code, message = 502, "upstream_failed", "Cloudflare DNS API 暂时不可用或返回了无效响应"
 	case errors.Is(err, panelupdate.ErrChannelChanged):
 		status, code, message = 409, "update_channel_changed", err.Error()
 	case errors.Is(err, tasks.ErrBusy), errors.Is(err, tasks.ErrIdempotency), errors.Is(err, tasks.ErrCannotCancel):
@@ -104,6 +130,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "resume_unavailable", err.Error()
 	case errors.Is(err, tasks.ErrNotFound):
 		status, code, message = 404, "not_found", err.Error()
+	case errors.Is(err, os.ErrNotExist):
+		status, code, message = 404, "not_found", "requested resource does not exist"
 	case errors.Is(err, tunnel.ErrCleanupUnavailable):
 		status, code, message = 409, "cleanup_unavailable", err.Error()
 	case errors.Is(err, cloudflared.ErrNoRelease):
@@ -609,15 +637,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		snapshot := s.App.Cloudflare.Snapshot()
-		_, dnsError := s.App.Cloudflare.DNSRoutes()
-		tunnels := map[string]any{"items": s.App.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error, "dnsError": dnsError}
-		b, err := json.Marshal(map[string]any{"tasks": s.publicTasks(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "tunnels": tunnels})
+		tunnels := s.tunnelSnapshotData()
+		payload, err := json.Marshal(map[string]any{"tasks": s.publicTasks(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "accounts": s.App.Accounts.Profiles(), "tunnels": tunnels})
 		if err != nil {
 			return
 		}
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", b); err != nil {
+		if _, err := fmt.Fprintf(w, "event: snapshot\ndata: %s\n\n", payload); err != nil {
 			return
 		}
 		f.Flush()

@@ -51,6 +51,7 @@ func validDataPath(name string) bool {
 func volatileData(name string) bool {
 	parts := strings.Split(name, string(filepath.Separator))
 	return len(parts) >= 2 && parts[0] == "cloudflare" && parts[1] == "home" ||
+		len(parts) >= 4 && parts[0] == "cloudflare" && parts[1] == "accounts" && (parts[3] == "home" || parts[3] == "remote.json" || parts[3] == "dns.json" || parts[3] == "dns") ||
 		len(parts) >= 3 && parts[0] == "tunnels" && (parts[2] == "logs" || len(parts) == 3 && parts[2] == "runtime.json")
 }
 

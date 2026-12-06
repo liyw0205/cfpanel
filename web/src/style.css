@@ -59,6 +59,8 @@ p { line-height: 24px; margin: 12px 0; overflow-wrap: anywhere; }
 .release-notes h3 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .release-notes pre { max-height: 320px; overflow: auto; margin: 8px 0 0; padding: 12px; background: var(--subtle); border-radius: 4px; }
 .section-title { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+.section-title > .row { flex-wrap: wrap; }
+.section-title > .row select { width: auto; min-width: 120px; max-width: min(50vw, 260px); }
 .section-title h2 { margin: 0; }
 .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0 0 24px; }
 .summary > div { min-height: 96px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
@@ -158,6 +160,16 @@ td .badge { margin-left: 0; }
 .tunnel-table td:first-child { min-width: 0; }
 .tunnel-table td { padding: 12px 8px; }
 .tunnel-actions { display: flex; gap: 4px; width: 128px; }
+.dns-token-form { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.dns-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; margin: 16px 0; }
+.dns-record-search { grid-template-columns: minmax(0, 1fr) minmax(130px, 180px) auto; }
+.dns-toolbar select { width: min(100%, 240px); }
+.dns-page-footer { margin: 12px 0 0; }
+.dns-table td:first-child { min-width: 160px; }
+.dns-table .dns-content { min-width: 240px; max-width: 520px; }
+.dns-zone-button { min-height: 0; padding: 4px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--accent-ink); text-align: left; overflow-wrap: anywhere; }
+.dns-zone-button:hover { background: transparent; text-decoration: underline; }
+.dns-selected-row { background: var(--accent-soft); }
 .tunnel-modes { display: flex; flex-wrap: wrap; gap: 4px; margin: 16px 0 24px; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .tunnel-modes button { box-shadow: none; border-color: transparent; background: transparent; }
 .tunnel-modes button.selected { background: var(--accent-soft); border-color: #f3d0af; color: var(--accent-ink); }
@@ -200,6 +212,9 @@ td .badge { margin-left: 0; }
   .tool-frame { padding: 16px; }
   .table-tools { grid-template-columns: minmax(0, 1fr); }
   .log-filters { grid-template-columns: minmax(0, 1fr); }
+  .dns-search, .dns-record-search { grid-template-columns: minmax(0, 1fr); }
+  .dns-toolbar { width: 100%; }
+  .dns-toolbar select { flex: 1; width: auto; max-width: none; }
   .form-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .download-choices { grid-template-columns: minmax(0, 1fr); }
   .ingress-rule-grid { grid-template-columns: minmax(0, 1fr); }

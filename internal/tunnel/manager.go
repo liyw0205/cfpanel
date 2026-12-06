@@ -31,6 +31,7 @@ var (
 type Manager struct {
 	store         *store.Store
 	account       *cloudflared.Account
+	accounts      *cloudflared.AccountRegistry
 	binary        *cloudflared.Manager
 	runtime       *Runtime
 	systemd       *systemdDriver
@@ -49,6 +50,33 @@ func New(s *store.Store, account *cloudflared.Account, binary *cloudflared.Manag
 		return nil, err
 	}
 	return &Manager{store: s, account: account, binary: binary, runtime: r, systemd: newSystemdDriver(s, cfg), config: cfg, locks: map[string]*sync.Mutex{}, drainInterval: 2 * time.Second}, nil
+}
+
+func (m *Manager) SetAccountRegistry(registry *cloudflared.AccountRegistry) { m.accounts = registry }
+
+func (m *Manager) accountFor(id string) *cloudflared.Account {
+	if m.accounts != nil {
+		if account := m.accounts.Account(id); account != nil {
+			profile, ok := m.accounts.Profile(id)
+			status := account.Status()
+			if !ok || profile.AccountID != "" && status.CertificatePresent && !strings.EqualFold(profile.AccountID, status.AccountID) {
+				return nil
+			}
+			return account
+		}
+		return nil
+	}
+	if id == "" || id == cloudflared.LegacyAccountID {
+		return m.account
+	}
+	return nil
+}
+
+func stateAccountID(state State) string {
+	if state.AccountID == "" {
+		return cloudflared.LegacyAccountID
+	}
+	return state.AccountID
 }
 func (m *Manager) tunnelLock(id string) func() {
 	m.maintenance.RLock()
@@ -83,6 +111,9 @@ func ValidDomain(domain string) bool { return validDomain(domain) }
 func ValidateInput(in Input) error {
 	if !namePattern.MatchString(in.Name) || cloudflared.ValidUUID(strings.ToLower(in.Name)) {
 		return errors.New("invalid tunnel name")
+	}
+	if in.AccountID != "" && in.AccountID != cloudflared.LegacyAccountID && !regexp.MustCompile(`^[a-f0-9]{32}$`).MatchString(in.AccountID) {
+		return ErrInvalidInput
 	}
 	mode := routingMode(in.ConfigMode)
 	if mode != RoutingSimple && mode != RoutingIngress {
@@ -257,10 +288,34 @@ func (m *Manager) localConfigState(st State) string {
 	if err != nil || string(b) != string(want) {
 		return "invalid"
 	}
-	if !credentialMatchesFile(m.store, st.ID) {
+	data, err := m.store.Read(filepath.Join("tunnels", st.ID, "credentials.json"), cloudflared.CredentialLimit)
+	if err != nil || !m.credentialsMatchAccount(st.AccountID, st.ID, data) {
 		return "missing_credentials"
 	}
 	return "valid"
+}
+
+func (m *Manager) credentialsMatchAccount(accountID, tunnelID string, data []byte) bool {
+	credentials, err := cloudflared.ParseTunnelCredentials(data, tunnelID)
+	if err != nil {
+		return false
+	}
+	if m.accounts != nil {
+		profile, ok := m.accounts.Profile(accountID)
+		if !ok {
+			return false
+		}
+		if profile.AccountID == "" {
+			return accountID == cloudflared.LegacyAccountID
+		}
+		return strings.EqualFold(profile.AccountID, credentials.AccountTag)
+	}
+	account := m.accountFor(accountID)
+	identity := ""
+	if account != nil {
+		identity = account.Status().AccountID
+	}
+	return identity == "" || strings.EqualFold(identity, credentials.AccountTag)
 }
 
 func stateRouting(st State) (Routing, error) {
@@ -274,7 +329,9 @@ func (m *Manager) configYAMLFor(id, protocol string, routing Routing) ([]byte, e
 
 func (m *Manager) stateFor(remote cloudflared.RemoteTunnel, st State) View {
 	if st.ID == "" {
-		st = State{ID: remote.ID, Name: remote.Name, Revision: 1, Ownership: "remote_only", ConfigState: "missing_credentials", RuntimeMode: "none", AutoStart: false}
+		st = State{ID: remote.ID, AccountID: remote.AccountID, Name: remote.Name, Revision: 1, Ownership: "remote_only", ConfigState: "missing_credentials", RuntimeMode: "none", AutoStart: false}
+	} else {
+		st.AccountID = stateAccountID(st)
 	}
 	if remote.ID != "" {
 		st.Name = remote.Name
@@ -307,7 +364,7 @@ func (m *Manager) stateFor(remote cloudflared.RemoteTunnel, st State) View {
 		st.LastError = lastErr
 	}
 	if data, err := m.store.Read(filepath.Join("tunnels", st.ID, "credentials.json"), cloudflared.CredentialLimit); err == nil {
-		st.CredentialsPresent = credentialMatches(data, st.ID)
+		st.CredentialsPresent = m.credentialsMatchAccount(st.AccountID, st.ID, data)
 		if !st.CredentialsPresent {
 			st.ConfigState = "invalid_credentials"
 		}
@@ -348,10 +405,28 @@ func (m *Manager) HasManagedTunnels() bool {
 }
 
 func (m *Manager) List() []View {
-	dns, _ := m.account.DNSRoutes()
 	byID := map[string]cloudflared.RemoteTunnel{}
-	for _, item := range m.account.Snapshot().Items {
-		byID[item.ID] = item
+	conflicted := map[string]bool{}
+	accounts := []cloudflared.AccountContext{{ID: cloudflared.LegacyAccountID, Account: m.account}}
+	if m.accounts != nil {
+		accounts = m.accounts.All()
+	}
+	for _, entry := range accounts {
+		if entry.Account == nil {
+			continue
+		}
+		for _, item := range entry.Account.Snapshot().Items {
+			item.AccountID = entry.ID
+			if conflicted[item.ID] {
+				continue
+			}
+			if previous, exists := byID[item.ID]; exists && previous.AccountID != entry.ID {
+				delete(byID, item.ID)
+				conflicted[item.ID] = true
+				continue
+			}
+			byID[item.ID] = item
+		}
 	}
 	entries, _ := os.ReadDir(m.store.Path("tunnels"))
 	for _, entry := range entries {
@@ -362,8 +437,9 @@ func (m *Manager) List() []View {
 		if err != nil {
 			continue
 		}
-		if _, ok := byID[state.ID]; !ok {
-			byID[state.ID] = cloudflared.RemoteTunnel{ID: state.ID, Name: state.Name, RemoteState: "unknown"}
+		accountID := stateAccountID(state)
+		if remote, ok := byID[state.ID]; !ok || remote.AccountID != accountID {
+			byID[state.ID] = cloudflared.RemoteTunnel{ID: state.ID, AccountID: accountID, Name: state.Name, RemoteState: "unknown"}
 		}
 	}
 	items := make([]View, 0, len(byID))
@@ -371,15 +447,45 @@ func (m *Manager) List() []View {
 		state, _ := readState(m.store, remote.ID)
 		view := m.stateFor(remote, state)
 		view.DNSRoutes = slices.Clone(view.DNSRoutes)
-		for _, domain := range dns[remote.ID] {
-			if !slices.Contains(view.DNSRoutes, domain) {
-				view.DNSRoutes = append(view.DNSRoutes, domain)
+		account := m.accountFor(view.AccountID)
+		if account != nil {
+			dns, _ := account.DNSRoutes()
+			for _, domain := range dns[remote.ID] {
+				if !slices.Contains(view.DNSRoutes, domain) {
+					view.DNSRoutes = append(view.DNSRoutes, domain)
+				}
 			}
 		}
 		items = append(items, view)
 	}
 	sortViews(items)
 	return items
+}
+
+func (m *Manager) HasPersistentAccountBinding(accountID string) (bool, error) {
+	entries, err := os.ReadDir(m.store.Path("tunnels"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !cloudflared.ValidUUID(entry.Name()) {
+			continue
+		}
+		state, err := readState(m.store, entry.Name())
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return true, err
+		}
+		if stateAccountID(state) == accountID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 func (m *Manager) Get(id string) (View, error) {
 	if !cloudflared.ValidUUID(id) {
@@ -395,6 +501,13 @@ func (m *Manager) Get(id string) (View, error) {
 func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[string]any, error) {
 	if err := ValidateInput(in); err != nil {
 		return nil, err
+	}
+	if in.AccountID == "" {
+		in.AccountID = cloudflared.LegacyAccountID
+	}
+	account := m.accountFor(in.AccountID)
+	if account == nil {
+		return nil, os.ErrNotExist
 	}
 	unlock := m.tunnelLock("create:" + strings.ToLower(in.Name))
 	defer unlock()
@@ -422,7 +535,7 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if err := run.Phase("checking_remote_name", true); err != nil {
 		return nil, err
 	}
-	snapshot, err := m.account.Refresh(ctx)
+	snapshot, err := account.Refresh(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +568,7 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if err := run.Phase("creating_remote_tunnel", false); err != nil {
 		return nil, err
 	}
-	remote, credentials, createErr := m.account.CreateRemote(ctx, in.Name, credPath)
+	remote, credentials, createErr := account.CreateRemote(ctx, in.Name, credPath)
 	result := map[string]any{"id": remote.ID, "name": in.Name, "tunnelCreated": createErr == nil, "configReady": false, "dnsConfigured": false, "started": false, "autoStart": in.AutoStart, "stagingTaskId": run.ID()}
 	partial := func(cause error) (map[string]any, error) { return result, tasks.Partial(cause, result) }
 	var phaseErr error
@@ -489,7 +602,7 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if _, err := m.store.Mkdir(base); err != nil {
 		return partial(err)
 	}
-	state := State{ID: remote.ID, Name: remote.Name, OriginURL: in.OriginURL, ConfigMode: routing.ConfigMode, Ingress: in.Ingress, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
+	state := State{ID: remote.ID, AccountID: in.AccountID, Name: remote.Name, OriginURL: in.OriginURL, ConfigMode: routing.ConfigMode, Ingress: in.Ingress, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
 	if err := writeState(m.store, state); err != nil {
 		return partial(err)
 	}
@@ -535,7 +648,7 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 		if err := run.Phase("configuring_dns", false); err != nil {
 			return partial(err)
 		}
-		if err := m.account.RouteDNS(ctx, remote.ID, in.Domain, in.OverwriteDNS); err != nil {
+		if err := account.RouteDNS(ctx, remote.ID, in.Domain, in.OverwriteDNS); err != nil {
 			return partial(fmt.Errorf("tunnel created but DNS configuration failed: %w", err))
 		}
 		result["dnsConfigured"] = true
@@ -567,7 +680,7 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	}
 	m.reportCreateStageCleanup(run, pendingDir)
 	delete(result, "stagingTaskId")
-	_, _ = m.account.Refresh(context.WithoutCancel(ctx))
+	_, _ = account.Refresh(context.WithoutCancel(ctx))
 	return result, nil
 }
 func (m *Manager) start(ctx context.Context, id string) error {
@@ -902,8 +1015,13 @@ func (m *Manager) Patch(ctx context.Context, run *tasks.Run, id string, p Patch)
 func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revision int64, confirmName string) (map[string]any, error) {
 	unlock := m.tunnelLock(id)
 	defer unlock()
-	if _, err := m.checkRevision(id, revision); err != nil {
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
 		return nil, err
+	}
+	account := m.accountFor(item.AccountID)
+	if account == nil {
+		return nil, os.ErrNotExist
 	}
 	if err := run.Phase("checking_tunnel", true); err != nil {
 		return nil, err
@@ -912,7 +1030,7 @@ func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revisio
 	if stateErr != nil && !errors.Is(stateErr, os.ErrNotExist) {
 		return nil, stateErr
 	}
-	snapshot, refreshErr := m.account.Refresh(ctx)
+	snapshot, refreshErr := account.Refresh(ctx)
 	if refreshErr != nil {
 		return nil, refreshErr
 	}
@@ -967,7 +1085,7 @@ func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revisio
 			if err := run.Phase("waiting_remote_disconnect", false); err != nil {
 				return result, tasks.Partial(err, result)
 			}
-			drained, err := m.waitRemoteDrain(deleteCtx, id)
+			drained, err := m.waitRemoteDrain(deleteCtx, account, id)
 			if err != nil {
 				return result, tasks.Partial(err, result)
 			}
@@ -981,7 +1099,7 @@ func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revisio
 		if err := run.Phase("deleting_remote_tunnel", false); err != nil {
 			return result, err
 		}
-		if err := m.account.DeleteRemote(deleteCtx, id); err != nil {
+		if err := account.DeleteRemote(deleteCtx, id); err != nil {
 			if wasRunning {
 				return result, tasks.Partial(err, result)
 			}
@@ -1007,7 +1125,7 @@ func (m *Manager) Delete(ctx context.Context, run *tasks.Run, id string, revisio
 		result["localCleaned"] = true
 		delete(result, "cleanupPending")
 	}
-	if _, err := m.account.Refresh(deleteCtx); err != nil {
+	if _, err := account.Refresh(deleteCtx); err != nil {
 		return result, tasks.Partial(err, result)
 	}
 	return result, nil
@@ -1019,13 +1137,17 @@ func (m *Manager) DNS(ctx context.Context, run *tasks.Run, id string, revision i
 	if err != nil {
 		return nil, err
 	}
+	account := m.accountFor(item.AccountID)
+	if account == nil {
+		return nil, os.ErrNotExist
+	}
 	if !validDomain(domain) {
 		return nil, errors.New("invalid DNS hostname")
 	}
 	if err := run.Phase("configuring_dns", false); err != nil {
 		return nil, err
 	}
-	if err := m.account.RouteDNS(ctx, id, domain, overwrite); err != nil {
+	if err := account.RouteDNS(ctx, id, domain, overwrite); err != nil {
 		return nil, err
 	}
 	state, err := readState(m.store, id)

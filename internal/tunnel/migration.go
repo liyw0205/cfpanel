@@ -500,8 +500,14 @@ func (m *Manager) importLegacy(ctx context.Context, run *tasks.Run, rawDir, id, 
 		if err := m.setMigrationPhase(stage, &record, "importing_certificate"); err != nil {
 			return abort(err)
 		}
-		if _, err := m.account.Import(ctx, run, certificate); err != nil {
-			return abort(err)
+		var importErr error
+		if m.accounts != nil {
+			_, importErr = m.accounts.Import(ctx, run, cloudflared.LegacyAccountID, certificate)
+		} else {
+			_, importErr = m.account.Import(ctx, run, certificate)
+		}
+		if importErr != nil {
+			return abort(importErr)
 		}
 	}
 	if err := m.setMigrationPhase(stage, &record, "checking_account"); err != nil {

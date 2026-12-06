@@ -57,6 +57,93 @@ func TestAdoptionRechecksRemoteExistence(t *testing.T) {
 	}
 }
 
+func TestDuplicateRemoteUUIDStaysConflictedAcrossThreeAccounts(t *testing.T) {
+	f := newFixture(t)
+	registry, err := cloudflared.NewAccountRegistry(f.store, f.manager.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles := []string{cloudflared.LegacyAccountID}
+	for _, name := range []string{"Second", "Third"} {
+		profile, err := registry.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		profiles = append(profiles, profile.ID)
+	}
+	identities := []string{strings.Repeat("a", 32), strings.Repeat("b", 32), strings.Repeat("c", 32)}
+	for i, id := range profiles {
+		if i > 0 {
+			if err := registry.SetIdentity(id, identities[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		root := "cloudflare"
+		if i > 0 {
+			root += "/accounts/" + id
+		}
+		if err := f.store.WriteJSON(filepath.Join(root, "remote.json"), cloudflared.RemoteSnapshot{Items: []cloudflared.RemoteTunnel{{ID: testID, Name: "same-uuid", RemoteState: "connected"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := registry.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	f.manager.SetAccountRegistry(registry)
+	if items := f.manager.List(); len(items) != 0 {
+		t.Fatalf("a third account resurrected a conflicted tunnel UUID: %+v", items)
+	}
+}
+
+func TestAccountCredentialIdentityAndPersistentBinding(t *testing.T) {
+	f := newFixture(t)
+	registry, err := cloudflared.NewAccountRegistry(f.store, f.manager.binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile, err := registry.Create("Bound account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.SetIdentity(profile.ID, strings.Repeat("d", 32)); err != nil {
+		t.Fatal(err)
+	}
+	f.manager.SetAccountRegistry(registry)
+	matchingCredentials, _ := json.Marshal(cloudflared.TunnelCredentials{AccountTag: strings.Repeat("d", 32), TunnelID: testID, TunnelSecret: base64.StdEncoding.EncodeToString(make([]byte, 32))})
+	if !f.manager.credentialsMatchAccount(profile.ID, testID, matchingCredentials) {
+		t.Fatal("matching account credentials were rejected")
+	}
+	wrongAccountCredentials := func() []byte {
+		b, _ := json.Marshal(cloudflared.TunnelCredentials{AccountTag: strings.Repeat("b", 32), TunnelID: testID, TunnelSecret: base64.StdEncoding.EncodeToString(make([]byte, 32))})
+		return b
+	}()
+	if f.manager.credentialsMatchAccount(profile.ID, testID, wrongAccountCredentials) {
+		t.Fatal("credentials from another account were accepted")
+	}
+	state := State{ID: testID, AccountID: profile.ID, Name: "fixture", Revision: 1, Ownership: "remote_only"}
+	if err := writeState(f.store, state); err != nil {
+		t.Fatal(err)
+	}
+	if bound, err := f.manager.HasPersistentAccountBinding(profile.ID); err != nil || !bound {
+		t.Fatalf("persisted account binding was missed: bound=%v err=%v", bound, err)
+	}
+	if bound, err := f.manager.HasPersistentAccountBinding("another-profile"); err != nil || bound {
+		t.Fatalf("unrelated profile was bound: bound=%v err=%v", bound, err)
+	}
+}
+
+func TestNormalizeBackupAddsEmptyRegistryForLegacyArchive(t *testing.T) {
+	f := newFixture(t)
+	normalized, err := f.manager.NormalizeBackup(map[string][]byte{"config.json": []byte(`{}`)}, "process")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profiles, legacyID, err := cloudflared.ParseAccountRegistry(normalized["cloudflare/accounts/registry.json"])
+	if err != nil || len(profiles) != 0 || legacyID != "" {
+		t.Fatalf("legacy archive did not normalize to an empty account registry: profiles=%+v legacy=%q err=%v", profiles, legacyID, err)
+	}
+}
+
 func credentialFixture() []byte {
 	b, _ := json.Marshal(cloudflared.TunnelCredentials{AccountTag: strings.Repeat("a", 32), TunnelID: testID, TunnelSecret: base64.StdEncoding.EncodeToString(make([]byte, 32))})
 	return b

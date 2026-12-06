@@ -6,12 +6,14 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [安装与平台说明](installation.md)：一键脚本、Windows、Termux 及支持的架构。
 - [更新与卸载](installation.md#更新与卸载)：脚本更新、移除程序及保留数据。
 - [首次配置与登录](usage.md#首次配置与登录)：管理 Token 设置、登录和本地重置。
-- [Cloudflare 授权](usage.md#cloudflare-授权)：浏览器授权与证书导入。
+- [Cloudflare 授权](usage.md#cloudflare-授权)：多账号浏览器授权、证书导入与独立 DNS Token。
+- [DNS 管理](usage.md#dns-管理)：可访问区域和 DNS 记录的分页只读查看。
 - [备份管理](usage.md#备份管理)：最多 5 份 ZIP，创建、下载、上传保存、列表恢复与删除。
 - [隧道管理](usage.md#隧道管理)：创建、配置、启动、停止、日志和删除。
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
-- [API 文档](api.md)：认证、配置、授权、隧道、DNS 同步、备份、任务/SSE、日志与两套更新接口。
+- [API 文档](api.md)：认证、配置、多账号授权、DNS 只读管理、隧道、备份、任务/SSE、日志与两套更新接口。
+- [v0.7.0 更新日志](releases/v0.7.0.md)：多账号固定绑定、DNS Token 与区域/记录只读管理。
 - [v0.6.0 更新日志](releases/v0.6.0.md)：多规则 ingress、校验和 YAML 导入预览。
 - [v0.5.3 更新日志](releases/v0.5.3.md)：面板下载进度、下载源记忆与 10 秒重启重连。
 - [v0.5.2 更新日志](releases/v0.5.2.md)：任务统一归入日志、结果 JSON、授权状态修正与远端自动刷新。

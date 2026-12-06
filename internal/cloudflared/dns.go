@@ -26,9 +26,9 @@ func (a *Account) DNSRoutes() (map[string][]string, string) {
 	snapshot := a.dns
 	a.mu.RUnlock()
 	if snapshot.Routes == nil {
-		_ = a.Store.ReadJSON("cloudflare/dns.json", &snapshot)
+		_ = a.Store.ReadJSON(a.path("dns.json"), &snapshot)
 	}
-	cert, err := a.Store.Read("cloudflare/cert.pem", CredentialLimit)
+	cert, err := a.Store.Read(a.path("cert.pem"), CredentialLimit)
 	if err != nil || snapshot.CertificateHash != certificateHash(cert) {
 		return map[string][]string{}, ""
 	}
@@ -42,7 +42,7 @@ func (a *Account) DNSRoutes() (map[string][]string, string) {
 func (a *Account) RefreshDNS(ctx context.Context) error {
 	a.operation.Lock()
 	defer a.operation.Unlock()
-	data, err := a.Store.Read("cloudflare/cert.pem", CredentialLimit)
+	data, err := a.Store.Read(a.path("cert.pem"), CredentialLimit)
 	if err != nil {
 		return ErrNotAuthorized
 	}
@@ -58,7 +58,7 @@ func (a *Account) RefreshDNS(ctx context.Context) error {
 	if queryErr != nil {
 		snapshot.Routes, snapshot.Error = old, queryErr.Error()
 	}
-	if err := a.Store.WriteJSON("cloudflare/dns.json", snapshot); err != nil {
+	if err := a.Store.WriteJSON(a.path("dns.json"), snapshot); err != nil {
 		return errLocalState
 	}
 	a.mu.Lock()

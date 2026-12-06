@@ -29,6 +29,10 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request, kind, target 
 }
 func (s *Server) cloudflareAPI(w http.ResponseWriter, r *http.Request) {
 	a := s.App
+	if strings.HasPrefix(r.URL.Path, "/api/cloudflare/accounts") {
+		s.cloudflareAccountsAPI(w, r)
+		return
+	}
 	switch {
 	case r.URL.Path == "/api/cloudflare/status" && r.Method == "GET":
 		respond(w, 200, a.Cloudflare.Status())
@@ -37,7 +41,9 @@ func (s *Server) cloudflareAPI(w http.ResponseWriter, r *http.Request) {
 			errorResponse(w, cloudflared.ErrUnavailable)
 			return
 		}
-		s.startTask(w, r, "cloudflare.login", "cloudflare", nil, a.Cloudflare.Login)
+		s.startTask(w, r, "cloudflare.login", "cloudflare", nil, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return a.Accounts.Login(ctx, run, cloudflared.LegacyAccountID)
+		})
 	case strings.HasPrefix(r.URL.Path, "/api/cloudflare/login/") && r.Method == "GET":
 		t, err := a.Tasks.Get(strings.TrimPrefix(r.URL.Path, "/api/cloudflare/login/"))
 		if err != nil || t.Kind != "cloudflare.login" {
@@ -76,11 +82,391 @@ func (s *Server) cloudflareAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		h := sha256.Sum256(data)
 		s.startTask(w, r, "cloudflare.import", "cloudflare", hex.EncodeToString(h[:]), func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-			return a.Cloudflare.Import(ctx, run, data)
+			return a.Accounts.Import(ctx, run, cloudflared.LegacyAccountID, data)
 		})
 	default:
 		fail(w, 404, "not_found", "Cloudflare endpoint not found")
 	}
+}
+
+func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
+	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/cloudflare/accounts"), "/")
+	parts := []string{}
+	if path != "" {
+		parts = strings.Split(path, "/")
+	}
+	registry := s.App.Accounts
+	if registry == nil {
+		fail(w, 503, "accounts_unavailable", "Cloudflare account registry is unavailable")
+		return
+	}
+	if len(parts) == 0 {
+		switch r.Method {
+		case http.MethodGet:
+			respond(w, 200, map[string]any{"items": registry.Profiles()})
+		case http.MethodPost:
+			var body struct {
+				Name string `json:"name"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			profile, err := registry.Create(body.Name)
+			if err != nil {
+				errorResponse(w, err)
+				return
+			}
+			respond(w, 201, profile)
+		default:
+			fail(w, 405, "method_not_allowed", "method not allowed")
+		}
+		return
+	}
+	id := parts[0]
+	account := registry.Account(id)
+	if account == nil {
+		errorResponse(w, tasks.ErrNotFound)
+		return
+	}
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			profile, _ := registry.Profile(id)
+			status := registry.Status(id)
+			respond(w, 200, map[string]any{"id": profile.ID, "name": profile.Name, "accountId": status.AccountID, "status": status})
+		case http.MethodPatch:
+			var body struct {
+				Name     string `json:"name"`
+				Revision int64  `json:"revision"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			profile, err := registry.RenameAt(id, body.Name, body.Revision)
+			if err != nil {
+				errorResponse(w, err)
+				return
+			}
+			respond(w, 200, profile)
+		case http.MethodDelete:
+			var body struct {
+				Confirm  bool  `json:"confirm"`
+				Revision int64 `json:"revision"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			if !body.Confirm {
+				fail(w, 400, "invalid_input", "explicit confirmation required")
+				return
+			}
+			profile, ok := registry.Profile(id)
+			if !ok {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			if body.Revision != profile.Revision {
+				errorResponse(w, cloudflared.ErrAccountRevision)
+				return
+			}
+			bound, err := s.App.Tunnels.HasPersistentAccountBinding(id)
+			if err != nil {
+				errorResponse(w, err)
+				return
+			}
+			if bound {
+				fail(w, 409, "account_in_use", "account is bound to a locally stored tunnel")
+				return
+			}
+			if s.accountHasActiveTasks(id, account) {
+				fail(w, 409, "account_in_use", "account has active tasks")
+				return
+			}
+			if err := registry.DeleteAt(id, body.Revision); err != nil {
+				errorResponse(w, err)
+				return
+			}
+			respond(w, 200, map[string]any{"deleted": true})
+		default:
+			fail(w, 405, "method_not_allowed", "method not allowed")
+		}
+		return
+	}
+	if len(parts) == 2 && parts[1] == "status" && r.Method == http.MethodGet {
+		respond(w, 200, registry.Status(id))
+		return
+	}
+	if len(parts) == 2 && parts[1] == "dns-token" {
+		switch r.Method {
+		case http.MethodGet:
+			respond(w, 200, account.DNSTokenStatus())
+		case http.MethodPut:
+			var body struct {
+				Token    string `json:"token"`
+				Revision int64  `json:"revision"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			if body.Revision < 0 || len(body.Token) > 8192 || strings.TrimSpace(body.Token) != body.Token || strings.ContainsAny(body.Token, "\r\n\t \x00") {
+				fail(w, 400, "invalid_input", "invalid DNS API token or revision")
+				return
+			}
+			hash := sha256.Sum256([]byte(body.Token))
+			params := map[string]any{"accountId": id, "revision": body.Revision, "tokenHash": hex.EncodeToString(hash[:])}
+			s.startTask(w, r, "cloudflare.dns-token.set", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return registry.ConfigureDNSToken(ctx, run, id, body.Token, body.Revision)
+			})
+		case http.MethodDelete:
+			var body struct {
+				Confirm  bool  `json:"confirm"`
+				Revision int64 `json:"revision"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			if !body.Confirm {
+				fail(w, 400, "invalid_input", "explicit confirmation required")
+				return
+			}
+			if body.Revision < 0 || account.DNSTokenStatus().Revision != body.Revision {
+				errorResponse(w, cloudflared.ErrDNSRevision)
+				return
+			}
+			s.startTask(w, r, "cloudflare.dns-token.clear", "account:"+id, map[string]any{"accountId": id, "revision": body.Revision}, func(_ context.Context, run *tasks.Run) (map[string]any, error) {
+				return registry.ClearDNSToken(run, id, body.Revision)
+			})
+		default:
+			fail(w, 405, "method_not_allowed", "method not allowed")
+		}
+		return
+	}
+	if len(parts) == 2 && parts[1] == "zones" && r.Method == http.MethodGet {
+		page, err := parseZonePage(r.URL.Query().Get("page"))
+		if err != nil {
+			fail(w, 400, "invalid_input", "page must be between 1 and 50")
+			return
+		}
+		search := r.URL.Query().Get("search")
+		if _, err := cloudflared.NormalizeZoneSearch(search); err != nil {
+			fail(w, 400, "invalid_input", "search must be a valid exact zone name")
+			return
+		}
+		result, err := registry.CachedZones(id, page, search)
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, result)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "zones" && parts[2] == "refresh" && r.Method == http.MethodPost {
+		var body struct {
+			Page   int    `json:"page"`
+			Search string `json:"search"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Page < 1 || body.Page > cloudflared.DNSZonePageLimit {
+			fail(w, 400, "invalid_input", "page must be between 1 and 50")
+			return
+		}
+		if _, err := cloudflared.NormalizeZoneSearch(body.Search); err != nil {
+			fail(w, 400, "invalid_input", "search must be a valid exact zone name")
+			return
+		}
+		params := map[string]any{"accountId": id, "page": body.Page, "search": strings.ToLower(strings.TrimSpace(body.Search))}
+		s.startTask(w, r, "cloudflare.zones.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			result, err := registry.RefreshZones(ctx, run, id, body.Page, body.Search)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"accountId": id, "page": result}, nil
+		})
+		return
+	}
+	if len(parts) == 4 && parts[1] == "zones" && parts[3] == "records" && r.Method == http.MethodGet {
+		page, err := parseRecordPage(r.URL.Query().Get("page"))
+		if err != nil {
+			fail(w, 400, "invalid_input", "page must be between 1 and 100")
+			return
+		}
+		result, err := registry.CachedRecords(id, strings.ToLower(parts[2]), page, r.URL.Query().Get("search"), r.URL.Query().Get("type"))
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, result)
+		return
+	}
+	if len(parts) == 5 && parts[1] == "zones" && parts[3] == "records" && parts[4] == "refresh" && r.Method == http.MethodPost {
+		var body struct {
+			Page   int    `json:"page"`
+			Search string `json:"search"`
+			Type   string `json:"type"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Page < 1 || body.Page > cloudflared.DNSRecordPageLimit {
+			fail(w, 400, "invalid_input", "page must be between 1 and 100")
+			return
+		}
+		zoneID := strings.ToLower(parts[2])
+		cached, err := registry.CachedRecords(id, zoneID, 1, "", "")
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		if _, err := cloudflared.NormalizeDNSRecordSearch(body.Search, cached.ZoneName); err != nil {
+			fail(w, 400, "invalid_input", "search must be a valid DNS name within this zone")
+			return
+		}
+		recordType, err := cloudflared.NormalizeDNSRecordType(body.Type)
+		if err != nil {
+			fail(w, 400, "invalid_input", "unsupported DNS record type")
+			return
+		}
+		search, _ := cloudflared.NormalizeDNSRecordSearch(body.Search, cached.ZoneName)
+		params := map[string]any{"accountId": id, "zoneId": zoneID, "page": body.Page, "search": search, "type": recordType}
+		s.startTask(w, r, "cloudflare.records.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			result, err := registry.RefreshRecords(ctx, run, id, zoneID, body.Page, search, recordType)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"accountId": id, "zoneId": zoneID, "page": result.Page, "count": len(result.Items), "totalCount": result.TotalCount, "totalPages": result.TotalPages, "checkedAt": result.CheckedAt, "readOnly": true}, nil
+		})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "login" && r.Method == http.MethodPost {
+		if !s.App.Cloudflared.Status(r.Context()).Usable {
+			errorResponse(w, cloudflared.ErrUnavailable)
+			return
+		}
+		s.startTask(w, r, "cloudflare.login", "account:"+id, map[string]string{"accountId": id}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return registry.Login(ctx, run, id)
+		})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "refresh" && r.Method == http.MethodPost {
+		s.startTask(w, r, "cloudflare.refresh", "account:"+id, map[string]string{"accountId": id}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			if err := run.Phase("reading_remote_tunnels", true); err != nil {
+				return nil, err
+			}
+			snapshot, err := account.Refresh(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if err := run.Phase("reading_dns_routes", true); err != nil {
+				return nil, err
+			}
+			dnsErr := account.RefreshDNS(ctx)
+			result := map[string]any{"accountId": id, "count": len(snapshot.Items), "stale": snapshot.Stale, "readOnly": true}
+			if dnsErr != nil {
+				result["dnsError"] = dnsErr.Error()
+			}
+			return result, nil
+		})
+		return
+	}
+	if len(parts) == 3 && parts[1] == "login" && r.Method == http.MethodGet {
+		task, err := s.App.Tasks.Get(parts[2])
+		if err != nil || task.Kind != "cloudflare.login" || task.TargetID != "account:"+id {
+			errorResponse(w, tasks.ErrNotFound)
+			return
+		}
+		respond(w, 200, task)
+		return
+	}
+	if len(parts) == 3 && parts[1] == "cert" && parts[2] == "import" && r.Method == http.MethodPost {
+		data, ok := credentialUpload(w, r)
+		if !ok {
+			return
+		}
+		if _, err := cloudflared.ParseOriginCert(data); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		h := sha256.Sum256(data)
+		s.startTask(w, r, "cloudflare.import", "account:"+id, map[string]any{"accountId": id, "sha256": hex.EncodeToString(h[:])}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return registry.Import(ctx, run, id, data)
+		})
+		return
+	}
+	if len(parts) == 2 && parts[1] == "logout" && r.Method == http.MethodPost {
+		var body struct {
+			Confirm  bool  `json:"confirm"`
+			Revision int64 `json:"revision"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if !body.Confirm {
+			fail(w, 400, "invalid_input", "explicit confirmation required")
+			return
+		}
+		profile, ok := registry.Profile(id)
+		if !ok {
+			errorResponse(w, tasks.ErrNotFound)
+			return
+		}
+		if body.Revision != profile.Revision {
+			errorResponse(w, cloudflared.ErrAccountRevision)
+			return
+		}
+		s.startTask(w, r, "cloudflare.clear", "account:"+id, map[string]any{"accountId": id, "revision": body.Revision}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			if err := run.Phase("clearing_local_authorization", false); err != nil {
+				return nil, err
+			}
+			if err := registry.ClearAt(id, body.Revision); err != nil {
+				return nil, err
+			}
+			return map[string]any{"cleared": true, "tunnelCredentialsPreserved": true}, nil
+		})
+		return
+	}
+	fail(w, 404, "not_found", "Cloudflare account endpoint not found")
+}
+
+func parseZonePage(raw string) (int, error) {
+	if raw == "" {
+		return 1, nil
+	}
+	page, err := strconv.Atoi(raw)
+	if err != nil || page < 1 || page > cloudflared.DNSZonePageLimit {
+		return 0, errors.New("invalid zone page")
+	}
+	return page, nil
+}
+
+func parseRecordPage(raw string) (int, error) {
+	if raw == "" {
+		return 1, nil
+	}
+	page, err := strconv.Atoi(raw)
+	if err != nil || page < 1 || page > cloudflared.DNSRecordPageLimit {
+		return 0, errors.New("invalid DNS record page")
+	}
+	return page, nil
+}
+
+func (s *Server) accountHasActiveTasks(id string, account *cloudflared.Account) bool {
+	tunnelIDs := make(map[string]bool)
+	if account != nil {
+		for _, item := range account.Snapshot().Items {
+			tunnelIDs[item.ID] = true
+		}
+	}
+	for _, task := range s.App.Tasks.List() {
+		if task.State != "queued" && task.State != "running" && task.State != "waiting_user" && task.State != "cancelling" {
+			continue
+		}
+		if task.TargetID == "account:"+id || strings.HasPrefix(task.TargetID, "tunnel:create:"+id+":") || strings.HasPrefix(task.Kind, "tunnel.") && tunnelIDs[task.TargetID] {
+			return true
+		}
+	}
+	return false
 }
 
 func singleFileUpload(w http.ResponseWriter, r *http.Request, limit int64, label string) ([]byte, bool) {
@@ -162,9 +548,7 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/tunnels" && r.Method == "GET" {
-		snapshot := a.Cloudflare.Snapshot()
-		_, dnsError := a.Cloudflare.DNSRoutes()
-		respond(w, 200, map[string]any{"items": a.Tunnels.List(), "checkedAt": snapshot.CheckedAt, "stale": snapshot.Stale, "error": snapshot.Error, "dnsError": dnsError})
+		respond(w, 200, s.tunnelSnapshotData())
 		return
 	}
 	if r.URL.Path == "/api/tunnels" && r.Method == "POST" {
@@ -172,11 +556,18 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
+		if input.AccountID == "" && a.Accounts.RequiresExplicitAccount() {
+			fail(w, 400, "account_required", "select a Cloudflare account for this tunnel")
+			return
+		}
 		if err := tunnel.ValidateInput(input); err != nil {
 			fail(w, 400, "invalid_input", err.Error())
 			return
 		}
-		s.startTask(w, r, "tunnel.create", "tunnel:create:"+strings.ToLower(input.Name), input, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+		if input.AccountID == "" {
+			input.AccountID = cloudflared.LegacyAccountID
+		}
+		s.startTask(w, r, "tunnel.create", tunnel.CreateTarget(input), input, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 			return a.Tunnels.Create(ctx, run, input)
 		})
 		return
@@ -465,6 +856,33 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	fail(w, 404, "not_found", "tunnel endpoint not found")
 }
 
+func (s *Server) tunnelSnapshotData() map[string]any {
+	var checkedAt time.Time
+	stale := false
+	var refreshErrors, dnsErrors []string
+	for _, entry := range s.App.Accounts.All() {
+		if entry.Account == nil {
+			continue
+		}
+		profile, _ := s.App.Accounts.Profile(entry.ID)
+		status := entry.Account.Status()
+		snapshot := entry.Account.Snapshot()
+		if status.CertificatePresent {
+			stale = stale || snapshot.Stale
+			if snapshot.CheckedAt.After(checkedAt) {
+				checkedAt = snapshot.CheckedAt
+			}
+			if snapshot.Error != "" {
+				refreshErrors = append(refreshErrors, profile.Name+": "+snapshot.Error)
+			}
+		}
+		if _, message := entry.Account.DNSRoutes(); message != "" {
+			dnsErrors = append(dnsErrors, profile.Name+": "+message)
+		}
+	}
+	return map[string]any{"items": s.App.Tunnels.List(), "checkedAt": checkedAt, "stale": stale, "error": strings.Join(refreshErrors, "; "), "dnsError": strings.Join(dnsErrors, "; ")}
+}
+
 func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) {
 	s.remoteRefreshMu.Lock()
 	defer s.remoteRefreshMu.Unlock()
@@ -475,8 +893,16 @@ func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) 
 		skip(delay)
 		return
 	}
-	status := s.App.Cloudflare.Status()
-	if !s.App.Cloudflare.Snapshot().Stale || !status.CertificatePresent || status.State == "invalid" {
+	var selected *cloudflared.Account
+	selectedID := ""
+	for _, entry := range s.App.Accounts.All() {
+		status := entry.Account.Status()
+		if status.CertificatePresent && status.State != "invalid" && entry.Account.Snapshot().Stale {
+			selected, selectedID = entry.Account, entry.ID
+			break
+		}
+	}
+	if selected == nil {
 		skip(time.Minute)
 		return
 	}
@@ -484,11 +910,15 @@ func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) 
 		skip(time.Minute)
 		return
 	}
-	task, err := s.App.Tasks.StartAutomatic("cloudflare.refresh", "cloudflare", func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+	target := "account:" + selectedID
+	if selectedID == cloudflared.LegacyAccountID {
+		target = "cloudflare"
+	}
+	task, err := s.App.Tasks.StartAutomatic("cloudflare.refresh", target, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 		err := run.Phase("reading_remote_tunnels", true)
 		var snapshot cloudflared.RemoteSnapshot
 		if err == nil {
-			snapshot, err = s.App.Cloudflare.Refresh(ctx)
+			snapshot, err = selected.Refresh(ctx)
 		}
 		s.remoteRefreshMu.Lock()
 		if err == nil {
@@ -498,7 +928,7 @@ func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) 
 		}
 		s.remoteRefreshAfter = time.Now().Add(s.remoteRetryDelay)
 		s.remoteRefreshMu.Unlock()
-		return map[string]any{"count": len(snapshot.Items), "readOnly": true}, err
+		return map[string]any{"accountId": selectedID, "count": len(snapshot.Items), "readOnly": true}, err
 	})
 	if errors.Is(err, tasks.ErrBusy) {
 		skip(10 * time.Second)

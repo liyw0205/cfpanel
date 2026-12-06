@@ -115,9 +115,9 @@ func TestPersistentIdentityCapsProtectedFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if i == 339 {
+		if i == 338 {
 			files, err := persistentIdentity(s)
-			if err != nil || len(files) != 1024 {
+			if err != nil || len(files) != 1022 {
 				t.Fatalf("full identity capacity: %d %v", len(files), err)
 			}
 		}
@@ -176,5 +176,46 @@ func TestPersistentIdentityHonorsCancelledHealthContext(t *testing.T) {
 	}
 	if err := criticalMatchesContext(ctx, nil, s); !errors.Is(err, context.Canceled) {
 		t.Fatalf("identity comparison ignored cancelled health context: %v", err)
+	}
+}
+
+func TestPersistentIdentityProtectsAllAccountCredentialsAndExcludesCaches(t *testing.T) {
+	s := identityStore(t)
+	id := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	root := filepath.Join("cloudflare", "accounts", id)
+	if _, err := s.Mkdir(filepath.Join(root, "home")); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{
+		"cloudflare/accounts/registry.json":       []byte(`{"schema":1,"profiles":[]}`),
+		filepath.Join(root, "cert.pem"):           []byte("account-certificate"),
+		filepath.Join(root, "dns-token.json"):     []byte("dns-token"),
+		filepath.Join(root, "remote.json"):        []byte("remote-cache"),
+		filepath.Join(root, "home", "state.json"): []byte("volatile-cli-state"),
+	}
+	for name, data := range files {
+		if err := s.Write(name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := persistentIdentity(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cloudflare/accounts/registry.json", filepath.Join(root, "cert.pem"), filepath.Join(root, "dns-token.json")} {
+		if before[name] == "" {
+			t.Fatalf("account identity file was not protected: %s", name)
+		}
+	}
+	for _, name := range []string{filepath.Join(root, "remote.json"), filepath.Join(root, "home", "state.json")} {
+		if _, ok := before[name]; ok {
+			t.Fatalf("volatile account data entered the identity set: %s", name)
+		}
+	}
+	if err := s.Write(filepath.Join(root, "dns-token.json"), []byte("changed-token")); err != nil {
+		t.Fatal(err)
+	}
+	if err := criticalMatches(before, s); err == nil {
+		t.Fatal("updater accepted a changed account DNS token")
 	}
 }

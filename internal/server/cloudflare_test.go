@@ -8,12 +8,14 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/tasks"
+	"github.com/liyw0205/cfpanel/internal/tunnel"
 )
 
 func TestAuthorizationTaskPrivacyAndCancellation(t *testing.T) {
@@ -123,4 +125,131 @@ func TestCredentialUploadLimits(t *testing.T) {
 	if len(a.Tasks.List()) != 0 {
 		t.Fatal("invalid upload created a task")
 	}
+}
+
+func TestAccountDeleteRequiresConfirmationAndOnlyBlocksPersistentBindings(t *testing.T) {
+	a, s, cookie, csrf := testServer(t)
+	profile, err := a.Accounts.Create("Remote only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteID := "11111111-2222-4333-8444-555555555555"
+	if err := a.Store.WriteJSON("cloudflare/accounts/"+profile.ID+"/remote.json", cloudflared.RemoteSnapshot{Items: []cloudflared.RemoteTunnel{{ID: remoteID, Name: "remote-only"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Accounts.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/cloudflare/accounts/" + profile.ID
+	if w := call(s, "DELETE", path, `{}`, cookie, csrf, "http://panel.test"); w.Code != 400 {
+		t.Fatalf("account removal did not require confirmation: %d %s", w.Code, w.Body)
+	}
+	body, _ := json.Marshal(map[string]any{"confirm": true, "revision": profile.Revision + 1})
+	if w := call(s, "DELETE", path, string(body), cookie, csrf, "http://panel.test"); w.Code != 409 {
+		t.Fatalf("stale account revision accepted: %d %s", w.Code, w.Body)
+	}
+	body, _ = json.Marshal(map[string]any{"confirm": true, "revision": profile.Revision})
+	if w := call(s, "DELETE", path, string(body), cookie, csrf, "http://panel.test"); w.Code != 200 {
+		t.Fatalf("unbound remote tunnel incorrectly blocked local profile removal: %d %s", w.Code, w.Body)
+	}
+
+	bound, err := a.Accounts.Create("Locally bound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := tunnel.State{ID: remoteID, AccountID: bound.ID, Name: "managed", Revision: 1, Ownership: "managed"}
+	if err := a.Store.WriteJSON("tunnels/"+remoteID+"/state.json", state); err != nil {
+		t.Fatal(err)
+	}
+	body, _ = json.Marshal(map[string]any{"confirm": true, "revision": bound.Revision})
+	if w := call(s, "DELETE", "/api/cloudflare/accounts/"+bound.ID, string(body), cookie, csrf, "http://panel.test"); w.Code != 409 || !strings.Contains(w.Body.String(), "account_in_use") {
+		t.Fatalf("persistent tunnel binding did not block removal: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestDNSAccountAPIKeepsTokensAndRecordValuesOutOfTaskLogs(t *testing.T) {
+	a, s, cookie, csrf := testServer(t)
+	accountID := strings.Repeat("a", 32)
+	zoneID := strings.Repeat("b", 32)
+	recordID := strings.Repeat("c", 32)
+	if err := a.Accounts.SetIdentity(cloudflared.LegacyAccountID, accountID); err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/client/v4/user/tokens/verify":
+			_, _ = w.Write([]byte(`{"success":true,"result":{"status":"active"}}`))
+		case "/client/v4/zones":
+			if r.URL.Query().Get("account.id") != accountID {
+				http.Error(w, "zone query was not scoped", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"` + zoneID + `","name":"example.com","status":"active","account":{"id":"` + accountID + `"}}],"result_info":{"page":1,"per_page":20,"total_pages":1,"total_count":1}}`))
+		case "/client/v4/zones/" + zoneID + "/dns_records":
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"` + recordID + `","type":"TXT","name":"secret.example.com","content":"fixture-record-secret","ttl":1,"proxied":false}],"result_info":{"page":1,"per_page":50,"total_pages":1,"total_count":1}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+	a.Cloudflare.DNSAPIBase = upstream.URL + "/client/v4"
+
+	response := call(s, "PUT", "/api/cloudflare/accounts/legacy/dns-token", `{"token":"fixture-dns-token","revision":0}`, cookie, csrf, "http://panel.test")
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("configure DNS token: %d %s", response.Code, response.Body)
+	}
+	var tokenTask tasks.Task
+	if err := json.Unmarshal(response.Body.Bytes(), &tokenTask); err != nil {
+		t.Fatal(err)
+	}
+	if task := waitForTask(t, a.Tasks, tokenTask.ID); task.State != "succeeded" {
+		t.Fatalf("token verification task: %+v", task)
+	}
+	status := call(s, "GET", "/api/cloudflare/accounts/legacy/dns-token", "", cookie, "", "")
+	if status.Code != http.StatusOK || strings.Contains(status.Body.String(), "fixture-dns-token") {
+		t.Fatalf("public DNS token status leaked the token: %d %s", status.Code, status.Body)
+	}
+	zones := call(s, "GET", "/api/cloudflare/accounts/legacy/zones", "", cookie, "", "")
+	if zones.Code != http.StatusOK || !strings.Contains(zones.Body.String(), zoneID) {
+		t.Fatalf("cached zones unavailable: %d %s", zones.Code, zones.Body)
+	}
+	response = call(s, "POST", "/api/cloudflare/accounts/legacy/zones/"+zoneID+"/records/refresh", `{"page":1,"type":"TXT"}`, cookie, csrf, "http://panel.test")
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("refresh DNS records: %d %s", response.Code, response.Body)
+	}
+	var recordTask tasks.Task
+	if err := json.Unmarshal(response.Body.Bytes(), &recordTask); err != nil {
+		t.Fatal(err)
+	}
+	if task := waitForTask(t, a.Tasks, recordTask.ID); task.State != "succeeded" {
+		t.Fatalf("record refresh task: %+v", task)
+	}
+	for _, task := range a.Tasks.List() {
+		data, err := json.Marshal(task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "fixture-dns-token") || strings.Contains(string(data), "fixture-record-secret") {
+			t.Fatalf("secret data escaped into task %s", task.ID)
+		}
+	}
+	records := call(s, "GET", "/api/cloudflare/accounts/legacy/zones/"+zoneID+"/records?type=TXT", "", cookie, "", "")
+	if records.Code != http.StatusOK || !strings.Contains(records.Body.String(), "fixture-record-secret") {
+		t.Fatalf("cached DNS records unavailable: %d %s", records.Code, records.Body)
+	}
+}
+
+func waitForTask(t *testing.T, manager *tasks.Manager, id string) tasks.Task {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		item, err := manager.Get(id)
+		if err == nil && !slices.Contains([]string{"queued", "running", "waiting_user", "cancelling"}, item.State) {
+			return item
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("task %s did not finish", id)
+	return tasks.Task{}
 }
