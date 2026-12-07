@@ -31,9 +31,10 @@ type WorkerBindingChange struct {
 }
 
 type WorkerUpdateInput struct {
-	Source   *string               `json:"source,omitempty"`
-	Bundle   *WorkerBundle         `json:"bundle,omitempty"`
-	Bindings []WorkerBindingChange `json:"bindings"`
+	Source    *string                `json:"source,omitempty"`
+	Bundle    *WorkerBundle          `json:"bundle,omitempty"`
+	Bindings  []WorkerBindingChange  `json:"bindings"`
+	Resources []WorkerResourceChange `json:"resources,omitempty"`
 }
 
 type WorkerEditState struct {
@@ -61,7 +62,7 @@ type WorkerUpdatePlan struct {
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 || len(input.Bindings) > 100 {
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 || len(input.Bindings)+len(input.Resources) > 100 {
 		return errors.New("请填写要更新的代码或变量")
 	}
 	if input.Bundle != nil && (input.Source != nil || ValidateWorkerBundle(*input.Bundle) != nil) {
@@ -89,6 +90,24 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 			return errors.New("变量操作必须是设置或删除")
 		}
 	}
+	for _, change := range input.Resources {
+		if !ValidWorkerBindingName(change.Name) || seen[change.Name] || !IsWorkerResource(change.Type) {
+			return ErrWorkerResource
+		}
+		seen[change.Name] = true
+		switch change.Action {
+		case "set":
+			if !ValidResourceReference(change.Type, change.Resource, change.Jurisdiction) {
+				return ErrWorkerResource
+			}
+		case "delete":
+			if change.Resource != "" || change.Jurisdiction != "" {
+				return ErrWorkerResource
+			}
+		default:
+			return ErrWorkerResource
+		}
+	}
 	return nil
 }
 
@@ -106,6 +125,10 @@ func workerDigest(value any) string {
 // Use the complete settings for drift checks. Secret text is not readable and is
 // excluded even if an upstream unexpectedly returns it; bindings are order-independent.
 func workerSettingsDigest(settings json.RawMessage) (string, error) {
+	return workerSettingsDigestWithAliases(settings, true)
+}
+
+func workerSettingsDigestWithAliases(settings json.RawMessage, normalize bool) (string, error) {
 	var value map[string]json.RawMessage
 	if json.Unmarshal(settings, &value) != nil || value == nil {
 		return "", ErrWorkerUpdateUnsupported
@@ -123,6 +146,11 @@ func workerSettingsDigest(settings json.RawMessage) (string, error) {
 			delete(binding, "text")
 			delete(binding, "value")
 			delete(binding, "key_base64")
+		}
+		if normalize {
+			if err := normalizeResourceBinding(binding); err != nil {
+				return "", err
+			}
 		}
 		bindings[name], _ = json.Marshal(binding)
 	}
@@ -281,6 +309,19 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		}
 		changes[change.Name] = change
 	}
+	resourceChanges := map[string]WorkerResourceChange{}
+	for _, change := range input.Resources {
+		if previous := bindings[change.Name]; previous != nil {
+			var item struct{ Type string }
+			_ = json.Unmarshal(previous, &item)
+			if item.Type != change.Type || !editableResourceBinding(previous) {
+				return WorkerUpdatePlan{}, ErrWorkerResource
+			}
+		} else if change.Action == "delete" {
+			return WorkerUpdatePlan{}, ErrWorkerUpdateChanged
+		}
+		resourceChanges[change.Name] = change
+	}
 	bundle := state.Bundle
 	if len(bundle.Modules) == 0 {
 		bundle = SingleWorkerBundle(state.ModuleName, state.Source)
@@ -311,9 +352,21 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			names = append(names, name)
 		}
 	}
+	for name := range resourceChanges {
+		if bindings[name] == nil {
+			names = append(names, name)
+		}
+	}
 	slices.Sort(names)
 	for _, name := range names {
-		if change, ok := changes[name]; ok {
+		if change, ok := resourceChanges[name]; ok {
+			if change.Action == "delete" {
+				continue
+			}
+			binding := uploadBindingMetadata(UploadBinding{Name: name, Type: change.Type, Resource: change.Resource, Jurisdiction: change.Jurisdiction})
+			uploadBindings = append(uploadBindings, binding)
+			expectedBindings[name], _ = json.Marshal(binding)
+		} else if change, ok := changes[name]; ok {
 			if change.Action == "delete" {
 				continue
 			}
@@ -367,5 +420,13 @@ func (c *Client) UploadWorkerUpdate(ctx context.Context, token, accountID, name 
 
 func WorkerUpdateMatches(state WorkerEditState, sourceSHA256, settingsSHA256 string) bool {
 	digest, err := workerSettingsDigest(state.Worker.Settings)
-	return err == nil && digest == settingsSHA256 && fmt.Sprintf("%x", sha256.Sum256([]byte(state.Source))) == sourceSHA256
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256([]byte(state.Source))) != sourceSHA256 {
+		return false
+	}
+	if digest == settingsSHA256 {
+		return true
+	}
+	// Pending records from releases before resource editing used raw D1/R2 field names.
+	legacy, err := workerSettingsDigestWithAliases(state.Worker.Settings, false)
+	return err == nil && legacy == settingsSHA256
 }

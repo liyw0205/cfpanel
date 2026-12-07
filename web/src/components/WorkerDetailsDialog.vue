@@ -100,7 +100,7 @@ onMounted(async () => { await load(); await start('refresh') })
   <EditorDialog :title="`Worker：${workerName}`" :busy="busy" wide @close="emit('close')">
     <div class="tunnel-modes" role="tablist" aria-label="Worker 详情">
       <button role="tab" :aria-selected="tab === 'configuration'" :class="{ selected: tab === 'configuration' }" :disabled="busy" @click="tab = 'configuration'">配置</button>
-      <button role="tab" :aria-selected="tab === 'update'" :class="{ selected: tab === 'update' }" :disabled="busy || snapshot?.record?.status !== 'ready' || !!snapshot?.record?.domainIntent" @click="editorOpen = true; tab = 'update'">代码与变量</button>
+      <button role="tab" :aria-selected="tab === 'update'" :class="{ selected: tab === 'update' }" :disabled="busy || snapshot?.record?.status !== 'ready' || !!snapshot?.record?.domainIntent" @click="editorOpen = true; tab = 'update'">代码与配置</button>
       <button role="tab" :aria-selected="tab === 'domains'" :class="{ selected: tab === 'domains' }" :disabled="busy" @click="tab = 'domains'">域名</button>
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
@@ -124,7 +124,7 @@ onMounted(async () => { await load(); await start('refresh') })
       </dl>
       <h3 class="subsection-title">配置与资源绑定</h3>
       <div class="table-scroll"><table class="worker-binding-table"><thead><tr><th>名称</th><th>类型</th><th>值 / 状态</th></tr></thead><tbody>
-        <tr v-for="binding in snapshot.worker.bindings" :key="binding.name"><td class="mono">{{ binding.name }}</td><td>{{ binding.type }}</td><td><code v-if="binding.text !== undefined">{{ binding.text }}</code><span v-else-if="binding.resource">{{ binding.resource }}</span><span v-else>{{ binding.sensitive ? '已配置，值不回读' : '未提供值' }}</span></td></tr>
+        <tr v-for="binding in snapshot.worker.bindings" :key="binding.name"><td class="mono">{{ binding.name }}</td><td>{{ binding.type }}</td><td><code v-if="binding.text !== undefined">{{ binding.text }}</code><span v-else-if="binding.resource">{{ binding.resource }}{{ binding.jurisdiction ? ` · ${binding.jurisdiction}` : '' }}</span><span v-else>{{ binding.sensitive ? '已配置，值不回读' : '未提供值' }}</span></td></tr>
         <tr v-if="!snapshot.worker.bindings.length"><td colspan="3" class="meta">没有配置项或资源绑定</td></tr>
       </tbody></table></div>
       <form v-if="!snapshot.record || snapshot.record.status !== 'ready'" class="worker-adopt-form" @submit.prevent="start('adopt')">

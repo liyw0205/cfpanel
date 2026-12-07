@@ -28,12 +28,14 @@ func ValidWorkerName(name string) bool        { return workerNamePattern.MatchSt
 func ValidWorkerBindingName(name string) bool { return workerBindingNamePattern.MatchString(name) }
 
 type WorkerBinding struct {
-	Name      string          `json:"name"`
-	Type      string          `json:"type"`
-	Text      *string         `json:"text,omitempty"`
-	Value     json.RawMessage `json:"value,omitempty"`
-	Resource  string          `json:"resource,omitempty"`
-	Sensitive bool            `json:"sensitive"`
+	Name             string          `json:"name"`
+	Type             string          `json:"type"`
+	Text             *string         `json:"text,omitempty"`
+	Value            json.RawMessage `json:"value,omitempty"`
+	Resource         string          `json:"resource,omitempty"`
+	Jurisdiction     string          `json:"jurisdiction,omitempty"`
+	ResourceEditable bool            `json:"resourceEditable,omitempty"`
+	Sensitive        bool            `json:"sensitive"`
 }
 
 type Worker struct {
@@ -51,9 +53,11 @@ type Worker struct {
 }
 
 type UploadBinding struct {
-	Name  string `json:"name"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Value        string `json:"value"`
+	Resource     string `json:"resource,omitempty"`
+	Jurisdiction string `json:"jurisdiction,omitempty"`
 }
 
 const MaxWorkerSourceSize = 16 << 20
@@ -67,7 +71,7 @@ func ValidateWorkerUpload(name, source, compatibilityDate string, flags []string
 	}
 	seen := make(map[string]bool, len(bindings))
 	for _, binding := range bindings {
-		if !workerBindingNamePattern.MatchString(binding.Name) || seen[binding.Name] || (binding.Type != "plain_text" && binding.Type != "secret_text") || len(binding.Value) > 16<<10 {
+		if !workerBindingNamePattern.MatchString(binding.Name) || seen[binding.Name] || !validUploadBinding(binding) {
 			return errors.New("invalid Worker binding")
 		}
 		seen[binding.Name] = true
@@ -100,7 +104,7 @@ func (c *Client) CreateWorkerBundle(ctx context.Context, token, accountID, name 
 	metadataBindings := make([]map[string]string, 0, len(bindings))
 	for _, binding := range bindings {
 		// The upload protocol accepts secret_text bindings in the same atomic deployment.
-		metadataBindings = append(metadataBindings, map[string]string{"name": binding.Name, "type": binding.Type, "text": binding.Value})
+		metadataBindings = append(metadataBindings, uploadBindingMetadata(binding))
 	}
 	metadata := struct {
 		MainModule         string              `json:"main_module"`
@@ -205,13 +209,15 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 	seen := map[string]bool{}
 	for _, raw := range settings.Bindings {
 		var binding struct {
-			Name        string          `json:"name"`
-			Type        string          `json:"type"`
-			Text        *string         `json:"text"`
-			Value       json.RawMessage `json:"json"`
-			NamespaceID string          `json:"namespace_id"`
-			DatabaseID  string          `json:"id"`
-			BucketName  string          `json:"bucket_name"`
+			Name          string          `json:"name"`
+			Type          string          `json:"type"`
+			Text          *string         `json:"text"`
+			Value         json.RawMessage `json:"json"`
+			NamespaceID   string          `json:"namespace_id"`
+			DatabaseID    string          `json:"id"`
+			DatabaseIDNew string          `json:"database_id"`
+			BucketName    string          `json:"bucket_name"`
+			Jurisdiction  string          `json:"jurisdiction"`
 		}
 		if json.Unmarshal(raw, &binding) != nil || binding.Name == "" || binding.Type == "" || seen[binding.Name] {
 			return Worker{}, &Error{Status: 200}
@@ -232,15 +238,29 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 			view.Resource = binding.NamespaceID
 			fingerprintBinding["namespace_id"] = binding.NamespaceID
 		case "d1":
+			if binding.DatabaseIDNew != "" {
+				if binding.DatabaseID != "" && binding.DatabaseID != binding.DatabaseIDNew {
+					return Worker{}, ErrWorkerResource
+				}
+				binding.DatabaseID = binding.DatabaseIDNew
+			}
 			view.Resource = binding.DatabaseID
 			fingerprintBinding["id"] = binding.DatabaseID
 		case "r2_bucket":
 			view.Resource = binding.BucketName
+			view.Jurisdiction = binding.Jurisdiction
+			if view.Jurisdiction == "default" {
+				view.Jurisdiction = ""
+			}
 			fingerprintBinding["bucket_name"] = binding.BucketName
+			if view.Jurisdiction != "" {
+				fingerprintBinding["jurisdiction"] = view.Jurisdiction
+			}
 		default:
 			// Unknown bindings can contain credentials; show only their name and type.
 			view.Sensitive = true
 		}
+		view.ResourceEditable = editableResourceBinding(raw)
 		worker.Bindings = append(worker.Bindings, view)
 		fingerprintBindings = append(fingerprintBindings, fingerprintBinding)
 	}

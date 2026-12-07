@@ -20,21 +20,25 @@ type WorkerVersionSnapshot struct {
 }
 
 type WorkerUpdateState struct {
-	Before             WorkerVersionSnapshot `json:"before"`
-	ModuleName         string                `json:"moduleName"`
-	SourceSHA256       string                `json:"sourceSha256"`
-	SettingsSHA256     string                `json:"settingsSha256"`
-	BundleSHA256       string                `json:"bundleSha256,omitempty"`
-	HadAssets          bool                  `json:"hadAssets"`
-	NeedsAcceptance    bool                  `json:"needsAcceptance"`
-	UploadAccepted     bool                  `json:"uploadAccepted"`
-	ResultVersionID    string                `json:"resultVersionId,omitempty"`
-	ResultDeploymentID string                `json:"resultDeploymentId,omitempty"`
-	ResolvedBy         string                `json:"resolvedBy,omitempty"`
-	StartedAt          time.Time             `json:"startedAt"`
+	Before             WorkerVersionSnapshot                `json:"before"`
+	ModuleName         string                               `json:"moduleName"`
+	SourceSHA256       string                               `json:"sourceSha256"`
+	SettingsSHA256     string                               `json:"settingsSha256"`
+	BundleSHA256       string                               `json:"bundleSha256,omitempty"`
+	HadAssets          bool                                 `json:"hadAssets"`
+	NeedsAcceptance    bool                                 `json:"needsAcceptance"`
+	UploadAccepted     bool                                 `json:"uploadAccepted"`
+	ResultVersionID    string                               `json:"resultVersionId,omitempty"`
+	ResultDeploymentID string                               `json:"resultDeploymentId,omitempty"`
+	ResolvedBy         string                               `json:"resolvedBy,omitempty"`
+	StartedAt          time.Time                            `json:"startedAt"`
+	Resources          []cloudflareapi.WorkerResourceChange `json:"resources,omitempty"`
 }
 
 func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if len(update.Resources) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{Resources: update.Resources}) != nil {
+		return false
+	}
 	if update.BundleSHA256 != "" && (!ValidFingerprint(update.BundleSHA256) || !ValidFingerprint(update.Before.BundleSHA256)) || update.Before.BundleSHA256 != "" && update.BundleSHA256 == "" {
 		return false
 	}
@@ -131,6 +135,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := run.Phase("checking_worker_update", true); err != nil {
 		return *record, err
 	}
+	if err := m.Client.VerifyWorkerResources(ctx, credential.Token, profile.AccountID, resourceUploads(request.Resources)); err != nil {
+		return *record, err
+	}
 	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
 	if err != nil {
 		return *record, err
@@ -145,11 +152,15 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := run.Phase("updating_worker", false); err != nil {
 		return *record, err
 	}
-	record.Schema, record.Status, record.TaskID = 4, "deploying", run.ID()
+	record.Schema, record.Status, record.TaskID = max(record.Schema, 4), "deploying", run.ID()
+	if len(request.Resources) > 0 {
+		record.Schema = 5
+	}
 	record.Update = &WorkerUpdateState{
 		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256, BundleSHA256: state.BundleSHA256},
 		ModuleName: plan.MainModule, SourceSHA256: plan.SourceSHA256, SettingsSHA256: plan.SettingsSHA256, BundleSHA256: plan.BundleSHA256,
 		HadAssets: state.Worker.HasAssets, NeedsAcceptance: plan.NeedsAcceptance, StartedAt: time.Now().UTC(),
+		Resources: request.Resources,
 	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
 		return *record, err

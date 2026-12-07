@@ -52,10 +52,11 @@ func (e *Error) Error() string {
 }
 
 type PageInfo struct {
-	Page       int `json:"page"`
-	PerPage    int `json:"per_page"`
-	TotalPages int `json:"total_pages"`
-	TotalCount int `json:"total_count"`
+	Cursor     string `json:"cursor"`
+	Page       int    `json:"page"`
+	PerPage    int    `json:"per_page"`
+	TotalPages int    `json:"total_pages"`
+	TotalCount int    `json:"total_count"`
 }
 
 type Client struct {

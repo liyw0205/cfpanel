@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.17.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.18.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -170,9 +170,10 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/refresh` | `{ "provider": "workers", "automatic": false }`；读取所选平台的完整列表并更新缓存，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建 ES Module Worker，支持用下述 `bundle` 替代 `source`，可使用 `plain_text`、`secret_text` 绑定，返回 `202 Task` |
 | `POST /api/apps/worker-bundle/preview` | 已登录且通过 CSRF 的单文件 multipart，字段 `file`，最多 20 MiB ZIP；只在内存解析并返回 `WorkerBundle`，不保存文件或访问 Cloudflare |
+| `GET /api/apps/accounts/{id}/resources?type=kv_namespace` | 实时读取当前应用有效 Token 可访问的资源，type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`，省略为默认。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`；不读取资源内容，不返回部分分页结果 |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
-| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变更数组；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
+| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组及可选 `resources` 资源绑定变更数组；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
 | `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
@@ -196,9 +197,13 @@ URI 请求示例：
 
 更新数组中的设置项为 `{ "name": "MODE", "action": "set", "type": "plain_text", "value": "production" }`，类型支持 `plain_text`/`secret_text`，允许空字符串。删除项为 `{ "name": "OLD_KEY", "action": "delete" }`，不能再携带类型或值。未列出的绑定按名称继承，资源/JSON/未知类型不能由变量接口替换或删除。省略 `source` 和 `bundle` 保留当前产物；仅传 `source` 替换入口代码并保留辅助文件；传 `bundle` 替换完整产物，可改变入口并新增或移除模块。代码与变量一次上传，保留兼容配置和静态资源。编辑指纹覆盖完整设置摘要、所有模块和部署身份，与只读详情指纹不同。
 
+新建的 `bindings` 也支持 `{ "name": "DB", "type": "d1", "resource": "数据库 UUID" }`、`kv_namespace` 的 namespace ID、`r2_bucket` 的 bucket 名称及可选 `jurisdiction`，不得同时携带变量值。更新通过独立 `resources` 数组表达意图：添加/更换为 `{ "name": "DB", "type": "d1", "action": "set", "resource": "数据库 UUID" }`，解除为 `{ "name": "DB", "type": "d1", "action": "delete" }`，解除时不得携带 resource 或 jurisdiction。类型必须与已有绑定相同，名称不能与本次变量操作重复，不能覆盖其他类型或带未知扩展设置的绑定。新建时绑定总数、更新时变更总数均最多 100。
+
+详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
+
 编辑和更新要求最近上传版本正以 100% 流量部署；草稿、分流或不支持的代码/设置返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或此版本的 Worker 更新为 schema 7 / record 4。兼容读取旧 schema 6 / record 3 更新记录；备份包含记录，恢复只改变本地状态。资源绑定修改、路由、远端删除和 Pages 写入尚未开放。
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。使用资源绑定创建/更新时为 schema 8 / record 5，记录包含引用与修改意图；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除、路由、远端 Worker 删除和 Pages 写入尚未开放。
 
 ## 隧道
 

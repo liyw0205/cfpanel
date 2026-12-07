@@ -13,6 +13,22 @@ import (
 func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/apps/"), "/"), "/")
 	manager := s.App.Apps
+	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "resources" && r.Method == http.MethodGet {
+		kind, jurisdiction := r.URL.Query().Get("type"), r.URL.Query().Get("jurisdiction")
+		if !cloudflareapi.ValidResourceScope(kind, jurisdiction) {
+			fail(w, 400, "invalid_input", cloudflareapi.ErrWorkerResource.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		result, err := manager.ListWorkerResources(ctx, parts[1], kind, jurisdiction)
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, result)
+		return
+	}
 	if len(parts) == 2 && parts[0] == "worker-bundle" && parts[1] == "preview" && r.Method == http.MethodPost {
 		s.workerBundlePreview(w, r)
 		return

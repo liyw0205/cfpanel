@@ -45,7 +45,7 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 	bindingsForLog := make([]map[string]string, 0, len(body.Bindings))
 	for _, binding := range body.Bindings {
 		valueHash := sha256.Sum256([]byte(binding.Value))
-		bindingsForLog = append(bindingsForLog, map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:])})
+		bindingsForLog = append(bindingsForLog, map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:]), "resource": binding.Resource, "jurisdiction": binding.Jurisdiction})
 	}
 	params := map[string]any{"name": body.Name, "sourceSha256": hex.EncodeToString(sourceHash[:]), "compatibilityDate": body.CompatibilityDate, "compatibilityFlags": body.CompatibilityFlags, "bindings": bindingsForLog}
 	if body.Bundle != nil {

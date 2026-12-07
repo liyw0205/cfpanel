@@ -7,7 +7,8 @@ import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
-import type { WorkerBundle } from '../appTypes'
+import type { WorkerBundle, WorkerResourceRow } from '../appTypes'
+import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import { validateBundle } from '../workerBundle.mjs'
 
 type BindingInput = { name: string; type: 'plain_text' | 'secret_text'; value: string }
@@ -20,6 +21,7 @@ const fileInput = ref<HTMLInputElement>()
 const pending = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source'), bundleBusy = ref(false)
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] })
+const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
 const sourceValid = computed(() => sourceMode.value === 'source' ? !!source.value.trim() : !validateBundle(bundle.value))
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value)
@@ -39,7 +41,7 @@ function addBinding() { bindings.value.push({ name: '', type: 'plain_text', valu
 function close() { if (!busy.value) emit('close') }
 
 async function submit() {
-  if (busy.value) return
+  if (busy.value || !resourcesValid.value) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -47,7 +49,7 @@ async function submit() {
     ...(sourceMode.value === 'bundle' ? { bundle: bundle.value } : { source: source.value }),
     compatibilityDate: compatibilityDate.value,
     compatibilityFlags: flags.value.split(',').map(value => value.trim()).filter(Boolean),
-    bindings: bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })),
+    bindings: [...bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })), ...resources.value.map(row=>({name:row.name.trim(),type:row.type,resource:row.resource,jurisdiction:row.jurisdiction}))],
   }
   try {
     if ('source' in body && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
@@ -112,7 +114,8 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; re
         <button class="icon-button quiet danger" type="button" title="移除变量" :aria-label="`移除第 ${index + 1} 个变量`" @click="bindings.splice(index, 1)"><Trash2 :size="18"/></button>
       </div>
       <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
-      <div class="form-actions"><button class="primary" :disabled="busy || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
+      <WorkerResourceBindings v-model="resources" :account-id="accountId" :disabled="busy" @valid="resourcesValid = $event"/>
+      <div class="form-actions"><button class="primary" :disabled="busy || !resourcesValid || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
     </fieldset></form>
   </EditorDialog>
 </template>
