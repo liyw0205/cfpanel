@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.14.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.15.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -173,6 +173,13 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
 | `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
+| `GET /api/apps/accounts/{id}/worker-zones` | 返回应用有效 Token 的区域缓存 `{ "items": [...], "checkedAt": "...", "cacheMiss": false, "stale": false }` |
+| `POST /api/apps/accounts/{id}/worker-zones/refresh` | `{ "automatic": false }`；读取此账号下可访问的区域，返回 `202 Task` |
+| `GET /api/apps/accounts/{id}/workers/{name}/domains` | 返回域名缓存、当前本机 `record`、`checkedAt`、`cacheMiss`、`stale` |
+| `POST /api/apps/accounts/{id}/workers/{name}/domains/refresh` | `{ "automatic": false }`；完整列举域名并核验未确定操作，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/domains/attach` | `{ "confirmName": "worker-name", "revision": 1, "hostname": "app.example.com", "zoneId": "..." }`；确认区域身份与冲突后绑定并回读核验，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/domains/detach` | `confirmName`、当前记录 `revision`、`hostname`、`zoneId`、`domainId`、当前域名 `fingerprint`；核对绑定身份后解除并回读，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/domains/acknowledge` | `{ "confirmName": "worker-name", "revision": 1 }`；重新读取远端后接受当前状态，结束待核验记录，不重放原操作，返回 `202 Task` |
 
 账号项的 `revision` 对应应用单独配置，未配置为 0；`global.revision` 独立用于全局配置。DNS Token 接口中的 revision 对应当前有效凭据。配置失败不替换原 Token，revision 冲突需重读后再提交。全局 Token 的 `accountId` 表示最近验证账号，不限制其他已绑定账号使用；各账号是否可访问仍由 Cloudflare 权限决定。
 
@@ -180,7 +187,9 @@ URI 请求示例：
 
 应用列表项包含 `name`、`provider` 及可选 `createdAt`、`modifiedAt`、`domains`、`url`、`deployment`、`source` 和 Workers 的 `etag`、`tag`、模块/资源标记。读取失败保留已有列表，不能把部分分页当完整成功。Worker 详情包含兼容配置、普通 `plain_text` 变量和已识别资源 ID；Secret、JSON 与未知绑定只返回名称/类型及敏感标记。配置指纹排除 Secret/JSON 原值，供接管时检测远端变化。单文件新建限 16 MiB UTF-8 JavaScript，实际部署还受 Cloudflare 套餐限制。普通变量与 Secret 随代码一次上传；创建前核对同名应用，创建后回读列表、设置和代码摘要，成功结果包含 `sourceVerified: true`。写入结果不确定时保留本机待核验记录并阻止重复部署。含 Secret 且未收到上传成功响应的任务不能仅靠回读自动确认，须明确接受当前远端配置并接管。此接口不支持覆盖已有 Worker。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；创建或接管 Worker 记录时本地配置升级为 schema 4，备份包含记录，恢复只改变本地状态。Worker 创建是新建单模块流程，不覆盖已有 Worker；代码更新、配置修改、资源绑定、域名、删除和 Pages 写入尚未开放。
+域名返回 `id`、`hostname`、`service`、`environment`、`zone_id`、`zone_name`、可选 `cert_id`、`enabled`、`previews_enabled` 和 `fingerprint`。写入只允许已管理且部署核验完成的 Worker；域名操作使用应用有效 Token，不读取 DNS 单独 Token。新绑定拒绝占用域名和已有 DNS 记录；解除不删除 Worker、数据资源或关联证书。成功结果 `verified: true` 仅证明远端关联符合操作目标，不能等同公网访问或证书签发成功。未知结果返回 `partial` 与 `verifyRequired: true`，`record.domainIntent` 持久保存并阻止重放；刷新或明确接受当前状态后才解除限制。
+
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；创建或接管 Worker 记录时本地配置升级为 schema 4，域名变更升级为 schema 5，备份包含记录，恢复只改变本地状态。Worker 创建是新建单模块流程，不覆盖已有 Worker；代码更新、已有配置修改、资源绑定、路由、远端删除和 Pages 写入尚未开放。
 
 ## 隧道
 

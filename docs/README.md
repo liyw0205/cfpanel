@@ -8,13 +8,14 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [首次配置与登录](usage.md#首次配置与登录)：管理 Token 设置、登录和本地重置。
 - [Cloudflare 授权](usage.md#cloudflare-授权)：多账号浏览器授权、证书导入与独立 DNS Token。
 - [DNS 管理](usage.md#dns-管理)：可访问区域和 DNS 记录的分页查看与管理。
-- [应用管理](usage.md#应用管理)：全局/单独 API Token、Workers/Pages 发现、Worker 创建、配置查看与明确接管。
+- [应用管理](usage.md#应用管理)：全局/单独 API Token、Workers/Pages 发现、Worker 创建、配置查看、接管及自定义域名。
 - [备份管理](usage.md#备份管理)：最多 5 份 ZIP，创建、下载、上传保存、列表恢复与删除。
 - [隧道管理](usage.md#隧道管理)：创建、配置、启动、停止、日志和删除。
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
 - [v0.12.4 更新日志](releases/v0.12.4.md)：修复 DNS 页面刷新 404，自动加载区域、记录和面板更新说明。
+- [v0.15.0 更新日志](releases/v0.15.0.md)：Worker 自定义域名、区域选择、冲突检查及待核验记录。
 - [v0.14.0 更新日志](releases/v0.14.0.md)：查看 Worker 配置、确认接管、单文件部署及 schema 4 本地记录保护。
 - [v0.13.0 更新日志](releases/v0.13.0.md)：全局 API Token、账号覆盖、API-only 账号与 Workers/Pages 发现。
 - [v0.12.3 更新日志](releases/v0.12.3.md)：Token 获取入口、面板自动检测更新提醒与浏览器结果缓存。

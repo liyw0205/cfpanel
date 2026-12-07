@@ -170,6 +170,12 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 .worker-source { min-height: 240px; tab-size: 2; white-space: pre; overflow: auto; }
 .worker-binding-editor { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(120px, .8fr) minmax(160px, 1.4fr) 40px; gap: 8px; align-items: end; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .worker-binding-editor .icon-button { margin-bottom: 2px; }
+.worker-domain-list { list-style: none; padding: 0; margin: 0; }
+.worker-domain-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.worker-domain-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.worker-domain-list .icon-button { flex-shrink: 0; }
+.worker-domain-list .action-link { overflow-wrap: anywhere; }
+.worker-zone-picker { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 8px; align-items: end; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: 12px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
 th { color: var(--muted); font-size: 12px; font-weight: 600; }

@@ -7,6 +7,7 @@ import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import type { WorkerSnapshot } from '../appTypes'
 import EditorDialog from './EditorDialog.vue'
+import WorkerDomainsPane from './WorkerDomainsPane.vue'
 
 const props = defineProps<{
   accountId: string
@@ -17,6 +18,8 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
 
 const snapshot = ref<WorkerSnapshot>()
+const tab = ref<'configuration' | 'domains'>('configuration')
+const domainBusy = ref(false)
 const confirmName = ref('')
 const releaseName = ref('')
 const release = ref(false)
@@ -27,7 +30,7 @@ const pending = ref(false)
 const error = ref('')
 const handled = ref('')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value)
 const drifted = computed(() => snapshot.value?.worker && snapshot.value.record?.status === 'ready' && snapshot.value.record.fingerprint !== snapshot.value.worker.fingerprint)
 const recordLabel = computed(() => {
   const record = snapshot.value?.record
@@ -92,6 +95,12 @@ onMounted(async () => { await load(); await start('refresh') })
 
 <template>
   <EditorDialog :title="`Worker：${workerName}`" :busy="busy" wide @close="emit('close')">
+    <div class="tunnel-modes" role="tablist" aria-label="Worker 详情">
+      <button role="tab" :aria-selected="tab === 'configuration'" :class="{ selected: tab === 'configuration' }" :disabled="busy" @click="tab = 'configuration'">配置</button>
+      <button role="tab" :aria-selected="tab === 'domains'" :class="{ selected: tab === 'domains' }" :disabled="busy" @click="tab = 'domains'">域名</button>
+    </div>
+    <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
+    <template v-else>
     <div class="worker-detail-toolbar">
       <div>
         <p class="meta">{{ drifted ? '检测到远端配置变化' : recordLabel }}</p>
@@ -128,5 +137,6 @@ onMounted(async () => { await load(); await start('refresh') })
         <button class="quiet danger" type="submit" :disabled="busy || releaseName !== workerName"><Unlink :size="18"/>确认解除本机管理</button>
       </form>
     </div>
+    </template>
   </EditorDialog>
 </template>

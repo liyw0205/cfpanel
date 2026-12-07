@@ -52,9 +52,12 @@ type Manager struct {
 	BeforeWrite       func() error
 	BeforeGlobalWrite func() error
 	BeforeRecordWrite func() error
+	BeforeDomainWrite func() error
 	mu                sync.Mutex
 	cache             map[string]Snapshot
 	workers           map[string]WorkerSnapshot
+	domains           map[string]WorkerDomainsSnapshot
+	zones             map[string]WorkerZonesSnapshot
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {
@@ -315,6 +318,8 @@ func (m *Manager) Invalidate() {
 	defer m.mu.Unlock()
 	m.cache = map[string]Snapshot{}
 	m.workers = map[string]WorkerSnapshot{}
+	m.domains = nil
+	m.zones = nil
 }
 
 func (m *Manager) Cached(id, provider string) (Snapshot, error) {

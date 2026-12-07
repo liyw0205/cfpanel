@@ -64,6 +64,10 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, parts []strin
 		fail(w, 404, "not_found", "应用或账号不存在")
 		return
 	}
+	if len(parts) >= 5 && parts[4] == "domains" {
+		s.workerDomainsAPI(w, r, parts)
+		return
+	}
 	if len(parts) == 4 && r.Method == http.MethodGet {
 		result, err := s.App.Apps.CachedWorker(id, name)
 		if err != nil {

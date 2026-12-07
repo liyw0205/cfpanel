@@ -100,6 +100,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "revision_conflict", err.Error()
 	case errors.Is(err, apps.ErrWorkerExists), errors.Is(err, apps.ErrWorkerPending):
 		status, code, message = 409, "worker_conflict", err.Error()
+	case errors.Is(err, apps.ErrDomainPending), errors.Is(err, apps.ErrWorkerUnmanaged), errors.Is(err, cloudflareapi.ErrDomainConflict):
+		status, code, message = 409, "worker_domain_conflict", err.Error()
 	case errors.Is(err, cloudflareapi.ErrWorkerMissing):
 		status, code, message = 404, "not_found", err.Error()
 	case errors.Is(err, apps.ErrRevision):

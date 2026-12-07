@@ -32,6 +32,7 @@ const items = computed(() => {
 })
 function statusLabel(record?: WorkerRecord) {
   if (!record) return ''
+  if (record.domainIntent) return '域名待核验'
   if (record.status === 'unknown' || record.status === 'deploying') return '待核验'
   if (record.status === 'failed') return '部署失败'
   return record.ownership === 'created' ? '面板创建' : '已接管'
