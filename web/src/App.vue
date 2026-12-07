@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Archive, ArrowRight, Cloud, CloudDownload, Eye, EyeOff, FileText, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
+import { Archive, ArrowRight, ArrowUpCircle, Cloud, CloudDownload, Eye, EyeOff, FileText, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
 import { ApiError, api, setCSRF } from './api'
 import { notify, reportError } from './feedback'
 import { presentError } from './errors'
 import ToastHost from './components/ToastHost.vue'
 import LogsView from './components/LogsView.vue'
 import { activeTaskStates, createTaskFeedbackTracker } from './taskFeedback'
+import { createPanelReleaseCheck, type PanelReleaseInfo } from './panelReleaseCheck'
 import CloudflareView from './components/CloudflareView.vue'
 import TunnelsView from './components/TunnelsView.vue'
 import EditorDialog from './components/EditorDialog.vue'
@@ -25,6 +26,23 @@ const auth = reactive({ token: '', tokenConfirm: '' })
 const tokenChange = reactive({ oldToken: '', newToken: '', newTokenConfirm: '' })
 const authError = ref(''), updateError = ref('')
 const config = ref<Config>(), status = ref<Status>(), binary = ref<BinaryStatus>()
+const panelChecks = createPanelReleaseCheck({
+  request: async (version, signal) => {
+    const [info, current] = await Promise.all([
+      api<PanelReleaseInfo>(`panel-update${version ? `?version=${encodeURIComponent(version)}` : ''}`, 'GET', undefined, undefined, signal),
+      api<Status>('status', 'GET', undefined, undefined, signal),
+    ])
+    return { info, status: current }
+  },
+  onStatus: current => { status.value = current },
+})
+const panelLatest = panelChecks.latest
+watch([state, () => status.value?.instanceId, () => status.value?.version, () => config.value?.update.channel, () => config.value?.update.checkIntervalHours], () => {
+  const ready = state.value === 'ready' && !!status.value?.version
+  panelChecks.configure(ready ? { instanceId: status.value?.instanceId || '', version: status.value!.version, channel: config.value?.update.channel || 'auto', intervalHours: config.value?.update.checkIntervalHours || 24 } : undefined)
+  panelChecks.setEnabled(ready && document.visibilityState === 'visible')
+  if (ready) panelChecks.refresh(false, '')
+})
 const cloudflare = ref<AuthorizationStatus>(), tunnelSnapshot = ref<RemoteSnapshot>()
 const accountProfiles = ref<AccountProfile[]>([])
 const tasks = ref<Task[]>([]), update = ref<UpdateInfo>(), sources = ref<{ id: string; name: string }[]>([])
@@ -149,7 +167,11 @@ function refreshLive(): Promise<void> {
   liveRequest = request
   return request
 }
-function syncVisible() { if (state.value === 'ready' && document.visibilityState === 'visible') { refreshLive().catch(() => {}); refreshRemoteWhenNeeded() } }
+function syncVisible() {
+  const visible = state.value === 'ready' && document.visibilityState === 'visible'
+  panelChecks.setEnabled(visible)
+  if (visible) { refreshLive().catch(() => {}); refreshRemoteWhenNeeded(); panelChecks.refresh(false, '') }
+}
 function acceptTask(task?: Task, acceptedMessage?: string) {
   if (task) {
     const current = tasks.value.find(item => item.taskId === task.taskId)
@@ -244,6 +266,10 @@ function connectEvents() {
   source.onerror = () => { if (events !== source) return; connected.value = false; refreshLive().catch(() => {}); api('auth/session').catch(e => { if (e instanceof ApiError && e.status === 401) unauthorized() }) }
   syncTimer = setInterval(() => {
     refreshRemoteWhenNeeded()
+    if (document.visibilityState === 'visible') {
+      panelChecks.refresh(false, '')
+      if (page.value === 'panel-update' && panelChecks.selection.value) panelChecks.refresh()
+    }
     if (document.visibilityState !== 'visible' || Date.now() - lastSnapshotAt < 3000) return
     connected.value = false
     refreshLive().catch(() => {})
@@ -252,7 +278,7 @@ function connectEvents() {
 }
 watch(state, value => { if (value === 'ready') connectEvents(); else stopSync() })
 onMounted(() => { restorePage(); window.addEventListener('popstate', restorePage); window.addEventListener('cfpanel-unauthorized', unauthorized); document.addEventListener('visibilitychange', syncVisible); initialize() })
-onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePage); window.removeEventListener('cfpanel-unauthorized', unauthorized); document.removeEventListener('visibilitychange', syncVisible) })
+onUnmounted(() => { stopSync(); panelChecks.setEnabled(false); window.removeEventListener('popstate', restorePage); window.removeEventListener('cfpanel-unauthorized', unauthorized); document.removeEventListener('visibilitychange', syncVisible) })
 </script>
 
 <template>
@@ -286,6 +312,7 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
     <div class="workspace">
       <header class="topbar"><div class="row"><button class="icon-button quiet mobile-only" title="打开导航" @click="mobileNav = true"><Menu :size="21"/></button><strong>CFPanel</strong></div><div class="row"><span class="connection" :class="{ connected: connected || polling }">{{ connected ? '已连接' : polling ? '轮询同步' : '重新连接中' }}</span><span class="mono">:{{ status?.port }}</span><button class="icon-button quiet" title="刷新" :disabled="busy" @click="refreshPage"><RefreshCw :size="18"/></button></div></header>
       <main id="main" class="content" tabindex="-1">
+        <div v-if="panelLatest?.available && panelLatest.latest && page !== 'panel-update'" class="update-notice" role="status"><span><ArrowUpCircle :size="18"/>CFPanel {{ panelLatest.latest }} 可更新</span><button class="quiet" @click="page = 'panel-update'; panelChecks.select('')">前往面板更新<ArrowRight :size="17"/></button></div>
         <div class="page-heading section-title"><h1>{{ title }}</h1><button v-if="page === 'overview'" class="primary" :disabled="createBlocked" @click="createTunnel"><Plus :size="18"/>创建隧道</button></div>
         <template v-if="page === 'overview'">
           <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>本机运行</span><strong>{{ locallyRunning }}</strong></div><div><span>远端隧道</span><strong>{{ remoteStatsKnown ? knownRemoteTunnels.length : '未知' }}</strong></div><div><span>远端连接</span><strong>{{ remoteStatsKnown ? remoteConnections : '未知' }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
@@ -298,7 +325,7 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
         <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :accounts="accountProfiles" :remote-notice="remoteNotice" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="anyAccountAuthorized" :maintenance="binaryMaintenance" :can-refresh="accountProfiles.some(account => account.certificatePresent) && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
         <BackupsView v-if="page === 'backups'" :tasks="tasks" :maintenance="busy || (!!running.length && !backupBusy)" :can-restore="canRestoreBackup" @changed="taskChanged"/>
         <LogsView v-if="page === 'logs'" :tasks="tasks" :refresh-key="refreshKey" @changed="taskChanged"/>
-        <PanelUpdateView v-if="page === 'panel-update'" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
+        <PanelUpdateView v-if="page === 'panel-update'" :checks="panelChecks" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
         <template v-if="page === 'cloudflared'">
           <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="!binarySyncPending && binary?.usable ? 'succeeded' : 'interrupted'">{{ binarySyncPending ? '状态待同步' : binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p><p v-if="binarySyncPending" class="notice" role="status">{{ binarySyncError || '正在重新检测本地版本' }}</p></section>
           <section class="section"><div class="tool-frame">

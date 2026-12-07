@@ -103,7 +103,15 @@ async function saveProfile() {
     <p class="meta">此 Token 独立于隧道证书，用于读取该账号可访问的区域与 DNS 记录。Token 仅在验证任务提交时使用，不会回传到页面。</p>
     <dl class="details"><div><dt>Token 状态</dt><dd>{{ selected?.dnsToken?.configured ? '已保存' : '未保存' }}</dd></div><div><dt>最近区域写入权限</dt><dd>{{ selected?.dnsToken?.writeState === 'verified' ? '已验证' : selected?.dnsToken?.writeState === 'forbidden' ? '缺少 DNS Edit' : '尚未核验' }}</dd></div><div v-if="selected?.dnsToken?.writeZoneId"><dt>最近写入区域</dt><dd class="mono">{{ selected.dnsToken.writeZoneId }}</dd></div><div v-if="selected?.dnsToken?.checkedAt && !selected.dnsToken.checkedAt.startsWith('0001')"><dt>最近验证</dt><dd>{{ new Date(selected.dnsToken.checkedAt).toLocaleString() }}</dd></div></dl>
     <ErrorNotice :error="selected?.dnsToken?.error"/>
-    <form class="dns-token-form" @submit.prevent="saveDnsToken"><label>Cloudflare API Token<input v-model="dnsToken" type="password" autocomplete="off" spellcheck="false" :disabled="disabled || !selected?.accountId" placeholder="读取需要 Zone Read 与 DNS Read；写入另需 DNS Edit"/></label><div class="form-actions"><button class="primary" :disabled="disabled || !selected?.accountId || !dnsToken"><ShieldCheck :size="18"/>验证并保存</button><button v-if="selected?.dnsToken?.configured" type="button" :disabled="disabled" @click="error = ''; confirmClearDns = true"><Trash2 :size="18"/>清除 DNS Token</button><button type="button" class="quiet" @click="emit('navigateDns')"><Globe :size="18"/>打开 DNS 管理</button></div></form>
+    <form class="dns-token-form" @submit.prevent="saveDnsToken">
+      <label>Cloudflare API Token<input v-model="dnsToken" type="password" autocomplete="off" spellcheck="false" :disabled="disabled || !selected?.accountId" placeholder="读取需要 Zone Read 与 DNS Read；写入另需 DNS Edit"/></label>
+      <div class="form-actions">
+        <button class="primary" :disabled="disabled || !selected?.accountId || !dnsToken"><ShieldCheck :size="18"/>验证并保存</button>
+        <a class="action-link" href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" title="打开 Cloudflare API Token 页面"><ExternalLink :size="18"/>获取 Token</a>
+        <button v-if="selected?.dnsToken?.configured" type="button" :disabled="disabled" @click="error = ''; confirmClearDns = true"><Trash2 :size="18"/>清除 DNS Token</button>
+        <button type="button" class="quiet" @click="emit('navigateDns')"><Globe :size="18"/>打开 DNS 管理</button>
+      </div>
+    </form>
     <p v-if="!selected?.accountId" class="notice">先导入并验证此账号的隧道证书，以固定 Cloudflare 账号身份。</p>
   </div></section>
   <section class="section"><div class="tool-frame"><h2>导入证书</h2><div class="form-stack narrow"><label>cert.pem<input ref="fileInput" type="file" accept=".pem" :disabled="disabled" @change="chooseFile"/></label><button :disabled="disabled || !usable || !selectedFile" @click="importCert"><FileUp :size="18"/>验证并导入</button></div></div></section>

@@ -101,13 +101,12 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
       check(await view.getByText('状态待同步', { exact: true }).isVisible() && await install.isDisabled(), 'Timed-out state was still presented as connected/installable');
       await timedOut.route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(timedOut.snapshot) });
       state = { ...state, phase: 'succeeded', error: undefined }; currentVersion = 'v0.3.0'; checkMode = 'failed'; statusFailures = 1;
-      const checksBeforeFinish = checkReads;
       const navigation = view.waitForEvent('framenavigated', frame => frame === view.mainFrame());
       response = view.waitForResponse(response => response.url().endsWith('/api/panel-update/state'));
       await view.clock.runFor(1000); await response;
       await view.clock.runFor(1000); await navigation;
       await view.getByText('空闲', { exact: true }).waitFor();
-      check((await view.locator('.section').first().innerText()).includes('v0.3.0') && checkReads === checksBeforeFinish && await install.isDisabled(), 'Completion depended on GitHub or retained old current/candidate');
+      check((await view.locator('.section').first().innerText()).includes('v0.3.0') && await install.isDisabled(), 'Completion depended on GitHub or retained old current/candidate');
       await view.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
       const readsBeforeHidden = stateReads;
       await view.clock.runFor(15000);
@@ -135,7 +134,8 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
     await view.getByText('v0.3.0', { exact: true }).waitFor();
     check(await install.isEnabled(), 'Fresh checked update cannot be installed');
     checkMode = 'failed'; await query.click();
-    await view.getByText('检查发布版本失败，请检查版本和网络。', { exact: true }).waitFor();
+    await view.getByText('暂时无法检查更新，保留上次结果，稍后自动重试。', { exact: true }).waitFor();
+    check(await view.getByText('v0.3.0', { exact: true }).isVisible(), 'Failed check erased the last successful result');
     check(await install.isDisabled(), 'Failed check retained previous installable candidate');
     for (const mode of ['stale', 'error', 'mismatch']) {
       checkMode = mode;

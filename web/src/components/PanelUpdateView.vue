@@ -7,16 +7,18 @@ import EditorDialog from './EditorDialog.vue'
 import DownloadPicker from './DownloadPicker.vue'
 import { pollRestart } from '../restartPolling'
 import { activePanelUpdatePhases, type PanelUpdateState as UpdateState } from '../panelUpdateLogs'
+import type { PanelReleaseCheck } from '../panelReleaseCheck'
 
-type UpdateInfo = { current: string; latest?: string; target: string; available: boolean; installable: boolean; reason?: string; error?: string; stale: boolean; checkedAt: string; url?: string }
 type Source = { id: string; name: string }
-const props = defineProps<{ currentVersion: string; platform: string; channel: string }>()
+const props = defineProps<{ currentVersion: string; platform: string; channel: string; checks: PanelReleaseCheck }>()
 const observedVersion = ref(props.currentVersion)
 watch(() => props.currentVersion, version => { if (version !== observedVersion.value) { observedVersion.value = version; invalidateCandidate() } })
-const info = ref<UpdateInfo>(), state = ref<UpdateState>({ phase: 'idle' }), sources = ref<Source[]>([]), releases = ref<{ tag_name: string; html_url?: string; body?: string; published_at?: string }[]>([])
-const selectedVersion = ref(''), selectedSource = ref('direct'), error = ref(''), busy = ref(false), dialogOpen = ref(false), acknowledged = ref(false)
+const info = props.checks.info, checkError = props.checks.error
+const checking = computed(() => props.checks.checking.value !== undefined)
+const selectedVersion = computed({ get: () => props.checks.selection.value, set: value => props.checks.select(value) })
+const state = ref<UpdateState>({ phase: 'idle' }), sources = ref<Source[]>([]), releases = ref<{ tag_name: string; html_url?: string; body?: string; published_at?: string }[]>([])
+const selectedSource = ref('direct'), error = ref(''), busy = ref(false), dialogOpen = ref(false), acknowledged = ref(false)
 let timer: ReturnType<typeof setInterval> | undefined
-let checkRequest = 0
 let disposed = false, stateEpoch = 0, lastStateAt = 0, versionSyncNeeded = true
 let stateRequest: Promise<void> | undefined, stateAbort: AbortController | undefined
 let completion: UpdateState | undefined
@@ -24,20 +26,19 @@ const requests = new Set<AbortController>()
 const stateReady = ref(false), syncError = ref('')
 const reconnecting = ref(false), restartError = ref('')
 let restartID = '', stopRestartPolling: (() => void) | undefined
-watch([selectedVersion, () => props.channel], () => { checkRequest++; info.value = undefined; error.value = ''; dialogOpen.value = false; acknowledged.value = false }, { flush: 'sync' })
+watch([selectedVersion, () => props.channel], () => { error.value = ''; dialogOpen.value = false; acknowledged.value = false; check(false) })
 const channelLabels: Record<string, string> = { auto: '自动', stable: '稳定版', prerelease: '预发布版' }
 const latestLabel = computed(() => props.channel === 'stable' ? '最新稳定版' : props.channel === 'prerelease' ? '最新预发布版' : '当前渠道最新版本')
 const selectedRelease = computed(() => releases.value.find(release => release.tag_name === selectedVersion.value) || (!selectedVersion.value ? releases.value[0] : undefined))
 const active = computed(() => activePanelUpdatePhases.includes(state.value.phase) || !!state.value.recoveryPending)
-const canInstall = computed(() => stateReady.value && !syncError.value && !restartError.value && !reconnecting.value && !active.value && !!info.value?.available && !!info.value?.installable && !info.value.stale && !info.value.error && info.value.current === observedVersion.value)
+const canInstall = computed(() => stateReady.value && !syncError.value && !restartError.value && !reconnecting.value && !checking.value && props.checks.verified.value && !active.value && !!info.value?.available && !!info.value?.installable && !info.value.stale && !info.value.error && info.value.current === observedVersion.value)
 const downloadBytes = computed(() => Math.max(0, state.value.bytes || 0))
 const downloadTotal = computed(() => Math.max(0, state.value.total || 0))
 const downloadPercent = computed(() => Math.min(100, Math.floor(downloadBytes.value / downloadTotal.value * 100)))
 const phaseLabels: Record<string, string> = { idle: '空闲', downloading: '下载更新包', verifying: '校验更新包', restarting: '正在重启并恢复隧道', rollback: '正在回滚', succeeded: '更新完成', failed: '更新失败', interrupted: '更新中断', rolled_back: '已回滚' }
 
 function invalidateCandidate() {
-  checkRequest++
-  info.value = undefined
+  props.checks.invalidate()
   dialogOpen.value = false; acknowledged.value = false
 }
 async function request<T>(path: string, method = 'GET', body?: unknown, controller = new AbortController()): Promise<T> {
@@ -54,18 +55,14 @@ async function load() {
   } catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : String(e) }
   finally { busy.value = false }
 }
-async function check() {
-  const generation = ++checkRequest
-  busy.value = true; error.value = ''; info.value = undefined
-  try {
-    const [result, current] = await Promise.all([request<UpdateInfo>(`panel-update${selectedVersion.value ? `?version=${encodeURIComponent(selectedVersion.value)}` : ''}`), request<{ version: string }>('status')])
-    if (generation === checkRequest && !disposed) { info.value = result; observedVersion.value = current.version }
-  }
-  catch (e) { if (generation === checkRequest && !disposed) error.value = e instanceof Error ? e.message : String(e) }
-  finally { busy.value = false }
+async function check(force = true) {
+  if (disposed || busy.value || active.value || reconnecting.value || restartError.value) return
+  error.value = ''
+  await props.checks.refresh(force || !props.checks.isVerified())
 }
 async function install() {
   if (busy.value || !canInstall.value || !acknowledged.value) return
+  if (!props.checks.isVerified()) { acknowledged.value = false; await check(); if (props.checks.isVerified()) notify('版本信息已刷新，请重新确认更新'); return }
   busy.value = true; error.value = ''
   stateEpoch++; stateAbort?.abort()
   try {
@@ -154,7 +151,7 @@ function beginRestartCheck(current: UpdateState, retry = false) {
   })
 }
 function syncVisible() {
-  if (document.visibilityState === 'visible') refreshState()
+  if (document.visibilityState === 'visible') { refreshState(); check(false) }
 }
 function beginPolling() {
   if (timer) return
@@ -162,8 +159,8 @@ function beginPolling() {
     if (document.visibilityState === 'visible' && (active.value || Date.now() - lastStateAt >= 5000)) refreshState()
   }, 1000)
 }
-onMounted(() => { load(); refreshState(); beginPolling(); document.addEventListener('visibilitychange', syncVisible) })
-onUnmounted(() => { disposed = true; stateEpoch++; checkRequest++; if (timer) clearInterval(timer); stopRestartPolling?.(); requests.forEach(controller => controller.abort()); document.removeEventListener('visibilitychange', syncVisible) })
+onMounted(() => { load().then(() => check(false)); refreshState(); beginPolling(); document.addEventListener('visibilitychange', syncVisible) })
+onUnmounted(() => { disposed = true; stateEpoch++; if (timer) clearInterval(timer); stopRestartPolling?.(); requests.forEach(controller => controller.abort()); document.removeEventListener('visibilitychange', syncVisible) })
 </script>
 
 <template>
@@ -180,12 +177,13 @@ onUnmounted(() => { disposed = true; stateEpoch++; checkRequest++; if (timer) cl
     <div v-if="restartError" class="form-actions"><button @click="beginRestartCheck(state, true)"><RefreshCw :size="18"/>重试连接</button></div>
   </section>
   <section class="section"><div class="tool-frame">
-    <div class="section-title"><h2>CFPanel 发布</h2><button class="quiet" :disabled="busy || active || reconnecting || !!restartError" @click="check"><RefreshCw :size="17"/>检查更新</button></div>
-    <DownloadPicker target="panel" v-model:version="selectedVersion" v-model:source="selectedSource" :sources="sources" :latest-label="latestLabel" :disabled="busy || active || reconnecting || !!restartError" :key="channel" @releases="releases = $event"/>
+    <div class="section-title"><h2>CFPanel 发布</h2><button class="quiet" :disabled="busy || checking || active || reconnecting || !!restartError" @click="check()"><RefreshCw :size="17"/>{{ checking ? '正在检查' : '检查更新' }}</button></div>
+    <DownloadPicker target="panel" v-model:version="selectedVersion" v-model:source="selectedSource" :sources="sources" :latest-label="latestLabel" :disabled="busy || checking || active || reconnecting || !!restartError" :key="channel" @releases="releases = $event"/>
     <section v-if="selectedRelease" class="release-notes" aria-live="polite"><div class="section-title"><h3>{{ selectedRelease.tag_name }} 更新说明</h3><a v-if="selectedRelease.html_url" :href="selectedRelease.html_url" target="_blank" rel="noreferrer">GitHub Release</a></div><p v-if="selectedRelease.published_at" class="meta">{{ new Date(selectedRelease.published_at).toLocaleString() }}</p><pre v-if="selectedRelease.body">{{ selectedRelease.body }}</pre><p v-else class="empty">此版本没有发布说明。</p></section>
-    <dl v-if="info" class="details"><div><dt>当前版本</dt><dd>{{ info.current }}</dd></div><div><dt>最新版本</dt><dd>{{ info.latest || '无可访问发布' }}</dd></div><div><dt>检查时间</dt><dd>{{ info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '未检查' }}<span v-if="info.stale" class="badge interrupted">已过期</span></dd></div><div v-if="info.url"><dt>发布页</dt><dd><a :href="info.url" target="_blank" rel="noreferrer">查看发布说明</a></dd></div></dl>
+    <dl v-if="info" class="details"><div><dt>当前版本</dt><dd>{{ info.current }}</dd></div><div><dt>{{ selectedVersion ? '所选版本' : '最新版本' }}</dt><dd>{{ info.latest || '无可访问发布' }}</dd></div><div><dt>检查时间</dt><dd>{{ info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '未检查' }}<span v-if="!checks.verified.value" class="badge interrupted">上次结果</span></dd></div><div v-if="info.url"><dt>发布页</dt><dd><a :href="info.url" target="_blank" rel="noreferrer">查看发布说明</a></dd></div></dl>
+    <p v-if="checkError" class="notice" role="status">{{ info ? '暂时无法检查更新，保留上次结果，稍后自动重试。' : '暂时无法检查更新，稍后自动重试。' }}</p>
     <p v-if="info?.reason" class="notice">{{ info.reason }}</p><p v-if="info?.error || error" class="error" role="alert">{{ info?.error || error }}</p>
-    <p v-if="info && !info.available && !info.reason && !info.error && !info.stale" class="notice">当前版本已是最新</p>
+    <p v-if="info && !info.available && !info.reason && !info.error && !info.stale" class="notice">{{ checks.verified.value ? '当前版本已是最新' : '上次检查未发现新版本' }}</p>
     <div class="form-actions"><button class="primary" :disabled="busy || !canInstall" @click="acknowledged = false; dialogOpen = true"><CloudDownload :size="18"/>更新 CFPanel</button></div>
   </div></section>
   <EditorDialog v-if="dialogOpen" title="更新 CFPanel" :busy="busy" @close="dialogOpen = false">
