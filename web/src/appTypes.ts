@@ -10,5 +10,9 @@ export type AppAccount = {
   checkedAt: string
 }
 export type AppAccounts = { items: AppAccount[]; global: AppAccount }
-export type CloudApplication = { name: string; provider: string; modifiedAt?: string; createdAt?: string; domains?: string[]; url?: string; deployment?: string; source?: string }
-export type AppSnapshot = { items: CloudApplication[]; checkedAt: string; stale: boolean; cacheMiss: boolean }
+export type CloudApplication = { name: string; provider: string; modifiedAt?: string; createdAt?: string; domains?: string[]; url?: string; deployment?: string; source?: string; etag?: string; tag?: string; hasModules?: boolean; hasAssets?: boolean }
+export type AppSnapshot = { items: CloudApplication[]; records?: WorkerRecord[]; checkedAt: string; stale: boolean; cacheMiss: boolean }
+export type WorkerBinding = { name: string; type: string; text?: string; value?: unknown; resource?: string; sensitive: boolean }
+export type WorkerDetails = { name: string; etag: string; tag: string; modifiedAt: string; hasModules: boolean; hasAssets: boolean; compatibilityDate: string; compatibilityFlags: string[]; bindings: WorkerBinding[]; fingerprint: string }
+export type WorkerRecord = { profileId: string; accountId: string; provider: string; name: string; ownership: string; status?: 'ready' | 'deploying' | 'unknown' | 'failed'; taskId?: string; revision: number; fingerprint: string; createdAt: string; updatedAt: string }
+export type WorkerSnapshot = { worker?: WorkerDetails; record?: WorkerRecord; checkedAt: string; cacheMiss: boolean; stale: boolean }

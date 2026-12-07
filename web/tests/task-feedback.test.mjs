@@ -69,6 +69,13 @@ test('failed, partial, interrupted and cancelled are never reported as success',
   }
 });
 
+test('uncertain application writes warn against replay and direct the user to verification', () => {
+  const result = createTaskFeedbackTracker().accept(task('partial', 'apps.worker.create', 'uncertain', { result: { verifyRequired: true } }));
+  assert.equal(result.kind, 'alert');
+  assert.match(result.message, /远端结果尚未核验/);
+  assert.match(result.message, /不要重复提交/);
+});
+
 test('DNS warnings stay visible even when the tunnel refresh succeeds', () => {
   const result = createTaskFeedbackTracker().accept(task('succeeded', 'cloudflare.refresh', 'dns-warning', { result: { dnsError: 'DNS query timed out or could not reach Cloudflare' } }));
   assert.equal(result.kind, 'alert');

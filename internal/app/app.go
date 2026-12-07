@@ -107,6 +107,8 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps = apps.New(s, a.Accounts)
 	a.Apps.BeforeWrite = a.UpgradeAppsSchema
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites
+	a.Apps.BeforeRecordWrite = a.UpgradeApplicationRecordsSchema
+	a.Accounts.BeforeDelete = a.Apps.CheckAccountUnused
 	a.Tunnels, err = tunnel.New(s, a.Cloudflare, cf, a.Config)
 	if err != nil {
 		tm.Close()
@@ -201,6 +203,14 @@ func (a *App) UpgradeIngressSchema() error {
 }
 
 func (a *App) UpgradeAppsSchema() error {
+	return a.upgradeSchema(3)
+}
+
+func (a *App) UpgradeApplicationRecordsSchema() error {
+	return a.upgradeSchema(4)
+}
+
+func (a *App) upgradeSchema(schema int) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := backup.CheckPending(a.Store); err != nil {
@@ -209,11 +219,11 @@ func (a *App) UpgradeAppsSchema() error {
 	if a.Updater != nil && a.Updater.Busy() {
 		return tasks.ErrBusy
 	}
-	if a.config.SchemaVersion >= 3 {
+	if a.config.SchemaVersion >= schema {
 		return nil
 	}
 	next := a.config
-	next.SchemaVersion = 3
+	next.SchemaVersion = schema
 	next.Revision++
 	if err := a.Store.WriteJSON("config.json", next); err != nil {
 		return err

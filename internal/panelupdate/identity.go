@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/store"
 )
@@ -117,6 +118,12 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 			}
 		}
 	}
+	applicationFiles, err := apps.RecordFiles(s, maxCriticalFiles)
+	if err != nil {
+		return nil, err
+	}
+	paths = append(paths, applicationFiles...)
+	if len(paths) > maxCriticalFiles { return nil, errors.New("critical persistence file count exceeds limit") }
 	result := make(map[string]string, len(paths))
 	for _, name := range paths {
 		if err := ctx.Err(); err != nil {

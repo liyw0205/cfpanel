@@ -18,6 +18,10 @@ type Application struct {
 	URL        string   `json:"url,omitempty"`
 	Deployment string   `json:"deployment,omitempty"`
 	Source     string   `json:"source,omitempty"`
+	ETag       string   `json:"etag,omitempty"`
+	Tag        string   `json:"tag,omitempty"`
+	HasModules bool     `json:"hasModules,omitempty"`
+	HasAssets  bool     `json:"hasAssets,omitempty"`
 }
 
 func ValidProvider(provider string) bool { return provider == "workers" || provider == "pages" }
@@ -37,12 +41,16 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 				ID       string `json:"id"`
 				Modified string `json:"modified_on"`
 				Created  string `json:"created_on"`
+				ETag     string `json:"etag"`
+				Tag      string `json:"tag"`
+				Modules  bool   `json:"has_modules"`
+				Assets   bool   `json:"has_assets"`
 			}
 			// Workers scripts currently returns a single page; accept pagination metadata if present.
 			endpoint := fmt.Sprintf("/accounts/%s/workers/scripts?page=%d&per_page=100", accountID, page)
 			info, err = c.JSON(ctx, token, http.MethodGet, endpoint, nil, &scripts)
 			for _, script := range scripts {
-				batch = append(batch, Application{Name: script.ID, Provider: provider, ModifiedAt: script.Modified, CreatedAt: script.Created})
+				batch = append(batch, Application{Name: script.ID, Provider: provider, ModifiedAt: script.Modified, CreatedAt: script.Created, ETag: script.ETag, Tag: script.Tag, HasModules: script.Modules, HasAssets: script.Assets})
 			}
 		} else {
 			var projects []struct {

@@ -138,7 +138,7 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 	result["cloudflare/accounts/registry.json"] = registry
 	count := 0
 	for name, b := range files {
-		if !strings.HasSuffix(name, "/state.json") {
+		if !strings.HasPrefix(name, "tunnels/") || !strings.HasSuffix(name, "/state.json") {
 			continue
 		}
 		count++

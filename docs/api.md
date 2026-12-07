@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.13.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.14.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -166,16 +166,21 @@ URI 请求示例：
 | `PUT /api/apps/accounts/{id}/token` | `accountId`、`token`、`provider`（workers/pages）、当前应用单独配置 `revision`；返回 `202 Task` |
 | `DELETE /api/apps/accounts/{id}/token` | `{ "confirm": true, "revision": 1 }`；清除应用覆盖并回退全局，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/bind` | `accountId`、`provider`（dns/workers/pages）；使用有效应用 Token 或全局 Token 验证并固定身份，返回 `202 Task` |
-| `GET /api/apps/accounts/{id}/applications?provider=workers` | provider 为 workers/pages；返回本地缓存 `{ "items": [...], "checkedAt": "...", "stale": false, "cacheMiss": false }`，不触发云端请求 |
+| `GET /api/apps/accounts/{id}/applications?provider=workers` | provider 为 workers/pages；返回本地缓存 `{ "items": [...], "records": [...], "checkedAt": "...", "stale": false, "cacheMiss": false }`，Workers 的 `records` 包含本机管理记录，即使远端缓存为空也返回；不触发云端请求 |
 | `POST /api/apps/accounts/{id}/refresh` | `{ "provider": "workers", "automatic": false }`；读取所选平台的完整列表并更新缓存，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建单模块 ES Module Worker，可使用 `plain_text`、`secret_text` 绑定，返回 `202 Task` |
+| `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
+| `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
+| `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
 
 账号项的 `revision` 对应应用单独配置，未配置为 0；`global.revision` 独立用于全局配置。DNS Token 接口中的 revision 对应当前有效凭据。配置失败不替换原 Token，revision 冲突需重读后再提交。全局 Token 的 `accountId` 表示最近验证账号，不限制其他已绑定账号使用；各账号是否可访问仍由 Cloudflare 权限决定。
 
 核验只读取所选账号、平台的资源，不推定其他服务或写入权限；继承的 DNS Token 首次读取区域前为 `unverified`。全局 Token 改变后旧应用/DNS 缓存及权限证据失效；已有单独配置继续有效。存在待核验 DNS 写入时拒绝全局 Token 变更。
 
-应用列表项包含 `name`、`provider` 及可选 `createdAt`、`modifiedAt`、`domains`、`url`、`deployment`、`source`。读取失败保留已有列表，不能把部分分页当完整成功。当前仅提供只读发现，不接管、部署或删除云应用。
+应用列表项包含 `name`、`provider` 及可选 `createdAt`、`modifiedAt`、`domains`、`url`、`deployment`、`source` 和 Workers 的 `etag`、`tag`、模块/资源标记。读取失败保留已有列表，不能把部分分页当完整成功。Worker 详情包含兼容配置、普通 `plain_text` 变量和已识别资源 ID；Secret、JSON 与未知绑定只返回名称/类型及敏感标记。配置指纹排除 Secret/JSON 原值，供接管时检测远端变化。单文件新建限 16 MiB UTF-8 JavaScript，实际部署还受 Cloudflare 套餐限制。普通变量与 Secret 随代码一次上传；创建前核对同名应用，创建后回读列表、设置和代码摘要，成功结果包含 `sourceVerified: true`。写入结果不确定时保留本机待核验记录并阻止重复部署。含 Secret 且未收到上传成功响应的任务不能仅靠回读自动确认，须明确接受当前远端配置并接管。此接口不支持覆盖已有 Worker。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份，并将本地配置升级为 schema 3；恢复只改变本地状态。
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；创建或接管 Worker 记录时本地配置升级为 schema 4，备份包含记录，恢复只改变本地状态。Worker 创建是新建单模块流程，不覆盖已有 Worker；代码更新、配置修改、资源绑定、域名、删除和 Pages 写入尚未开放。
 
 ## 隧道
 

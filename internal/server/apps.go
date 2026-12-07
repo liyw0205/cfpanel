@@ -13,6 +13,14 @@ import (
 func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/apps/"), "/"), "/")
 	manager := s.App.Apps
+	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "workers" && r.Method == http.MethodPost {
+		s.createWorkerAPI(w, r, parts[1])
+		return
+	}
+	if len(parts) >= 4 && parts[0] == "accounts" && parts[2] == "workers" {
+		s.workerAPI(w, r, parts)
+		return
+	}
 	if len(parts) == 1 && parts[0] == "accounts" && r.Method == http.MethodGet {
 		items, err := manager.ListAccounts()
 		if err != nil {

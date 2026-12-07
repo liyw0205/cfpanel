@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
@@ -52,7 +53,14 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	for _, profile := range profiles {
 		profileIdentities[profile.ID] = profile.AccountID
 	}
+	profileIdentities["legacy"] = legacyIdentity
 	for name, data := range normalized {
+		if apps.IsRecordPath(name) {
+			record, err := apps.ParseRecord(name, data)
+			if err != nil || cfg.SchemaVersion < 4 || record.AccountID != profileIdentities[record.ProfileID] {
+				return nil, backup.ErrInvalid
+			}
+		}
 		if name == cloudflareapi.GlobalTokenPath || name == "cloudflare/app-token.json" || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/app-token.json") {
 			credential, err := cloudflareapi.ParseToken(data)
 			if err != nil || cfg.SchemaVersion < 3 {
@@ -129,6 +137,9 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 			remove = append(remove, "cloudflare/remote.json", "cloudflare/dns.json")
 		}
 		for name := range old {
+			if apps.IsRecordPath(name) {
+				remove = append(remove, name)
+			}
 			if files["cloudflare/accounts/registry.json"] != nil && strings.HasPrefix(name, "cloudflare/accounts/") && files[name] == nil {
 				remove = append(remove, name)
 			}
@@ -139,7 +150,7 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 			if strings.HasPrefix(name, "tunnels/") {
 				remove = append(remove, name)
 			}
-			if strings.HasSuffix(name, "/state.json") {
+			if strings.HasPrefix(name, "tunnels/") && strings.HasSuffix(name, "/state.json") {
 				root := strings.TrimSuffix(name, "state.json")
 				remove = append(remove, root+"config.yml", root+"runtime.yml")
 			}

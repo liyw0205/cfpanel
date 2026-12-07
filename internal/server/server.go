@@ -92,6 +92,16 @@ func errorResponse(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, apps.ErrInput), errors.Is(err, cloudflareapi.ErrTokenFile):
 		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, apps.ErrRecord):
+		status, code, message = 422, "application_state", err.Error()
+	case errors.Is(err, apps.ErrAccountInUse):
+		status, code, message = 409, "account_in_use", err.Error()
+	case errors.Is(err, apps.ErrWorkerDrift):
+		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, apps.ErrWorkerExists), errors.Is(err, apps.ErrWorkerPending):
+		status, code, message = 409, "worker_conflict", err.Error()
+	case errors.Is(err, cloudflareapi.ErrWorkerMissing):
+		status, code, message = 404, "not_found", err.Error()
 	case errors.Is(err, apps.ErrRevision):
 		status, code, message = 409, "revision_conflict", err.Error()
 	case errors.Is(err, apps.ErrTokenRequired):
@@ -196,12 +206,16 @@ func errorResponse(w http.ResponseWriter, err error) {
 	fail(w, status, code, message)
 }
 func decode(w http.ResponseWriter, r *http.Request, value any) bool {
+	return decodeLimit(w, r, value, 1<<20)
+}
+
+func decodeLimit(w http.ResponseWriter, r *http.Request, value any, limit int64) bool {
 	media, _, mediaErr := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if mediaErr != nil || media != "application/json" {
 		fail(w, 415, "content_type", "application/json required")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(value); err != nil {

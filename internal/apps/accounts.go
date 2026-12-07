@@ -38,6 +38,7 @@ type Account struct {
 
 type Snapshot struct {
 	Items       []cloudflareapi.Application `json:"items"`
+	Records     []Record                    `json:"records,omitempty"`
 	CheckedAt   time.Time                   `json:"checkedAt"`
 	Stale       bool                        `json:"stale"`
 	CacheMiss   bool                        `json:"cacheMiss"`
@@ -50,12 +51,14 @@ type Manager struct {
 	Client            *cloudflareapi.Client
 	BeforeWrite       func() error
 	BeforeGlobalWrite func() error
+	BeforeRecordWrite func() error
 	mu                sync.Mutex
 	cache             map[string]Snapshot
+	workers           map[string]WorkerSnapshot
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {
-	return &Manager{Store: s, Accounts: registry, Client: cloudflareapi.New(), cache: map[string]Snapshot{}}
+	return &Manager{Store: s, Accounts: registry, Client: cloudflareapi.New(), cache: map[string]Snapshot{}, workers: map[string]WorkerSnapshot{}}
 }
 
 func (m *Manager) credential(id string) (cloudflared.AccountProfile, Credential, string, error) {
@@ -183,6 +186,7 @@ func (m *Manager) Configure(ctx context.Context, id, accountID, token, provider 
 		}
 		if global {
 			m.cache = map[string]Snapshot{}
+			m.workers = map[string]WorkerSnapshot{}
 		} else {
 			m.clearCacheLocked(id)
 		}
@@ -223,6 +227,7 @@ func (m *Manager) ClearGlobal(revision int64) error {
 		return err
 	}
 	m.cache = map[string]Snapshot{}
+	m.workers = map[string]WorkerSnapshot{}
 	return nil
 }
 
@@ -300,6 +305,7 @@ func (m *Manager) Clear(id string, revision int64) error {
 }
 
 func (m *Manager) clearCacheLocked(id string) {
+	m.clearWorkersLocked(id)
 	delete(m.cache, id+":workers")
 	delete(m.cache, id+":pages")
 }
@@ -308,6 +314,7 @@ func (m *Manager) Invalidate() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cache = map[string]Snapshot{}
+	m.workers = map[string]WorkerSnapshot{}
 }
 
 func (m *Manager) Cached(id, provider string) (Snapshot, error) {
@@ -325,9 +332,15 @@ func (m *Manager) Cached(id, provider string) (Snapshot, error) {
 	}
 	item, ok := m.cache[id+":"+provider]
 	if !ok || item.fingerprint != tokenFingerprint(credential) {
-		return Snapshot{Items: []cloudflareapi.Application{}, CacheMiss: true, Stale: true}, nil
+		item = Snapshot{Items: []cloudflareapi.Application{}, CacheMiss: true, Stale: true}
 	}
 	item.Stale = time.Since(item.CheckedAt) > time.Minute
+	if provider == "workers" {
+		item.Records, err = m.records(id)
+		if err != nil {
+			return Snapshot{}, err
+		}
+	}
 	return item, nil
 }
 

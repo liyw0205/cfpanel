@@ -69,31 +69,46 @@ func New() *Client {
 
 // Do never retries mutations and never follows redirects with a bearer token.
 func (c *Client) Do(ctx context.Context, token, method, endpoint, contentType string, body io.Reader, dst any) (PageInfo, error) {
-	var page PageInfo
+	return c.do(ctx, token, method, endpoint, contentType, body, nil, dst)
+}
+
+func (c *Client) request(ctx context.Context, token, method, endpoint, contentType string, body io.Reader, headers http.Header) (*http.Response, error) {
 	if !strings.HasPrefix(endpoint, "/") || strings.HasPrefix(endpoint, "//") || strings.ContainsAny(endpoint, "\\\r\n#") {
-		return page, errors.New("invalid Cloudflare API path")
+		return nil, errors.New("invalid Cloudflare API path")
 	}
 	base, err := url.Parse(c.BaseURL)
 	if err != nil || base.Host == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || (base.Scheme != "https" && base.Scheme != "http") {
-		return page, errors.New("invalid Cloudflare API base URL")
+		return nil, errors.New("invalid Cloudflare API base URL")
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(c.BaseURL, "/")+endpoint, body)
 	if err != nil {
-		return page, &Error{}
+		return nil, &Error{}
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	for name, values := range headers {
+		req.Header[name] = values
+	}
 	client := *c.HTTP
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return page, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return page, &Error{}
+		return nil, &Error{}
+	}
+	return res, nil
+}
+
+func (c *Client) do(ctx context.Context, token, method, endpoint, contentType string, body io.Reader, headers http.Header, dst any) (PageInfo, error) {
+	var page PageInfo
+	res, err := c.request(ctx, token, method, endpoint, contentType, body, headers)
+	if err != nil {
+		return page, err
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))

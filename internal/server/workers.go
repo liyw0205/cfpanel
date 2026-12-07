@@ -1,0 +1,144 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/apps"
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+)
+
+func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id string) {
+	if s.App.Accounts.Account(id) == nil {
+		fail(w, 404, "not_found", "账号不存在")
+		return
+	}
+	var body struct {
+		Name               string                        `json:"name"`
+		ConfirmName        string                        `json:"confirmName"`
+		Source             string                        `json:"source"`
+		CompatibilityDate  string                        `json:"compatibilityDate"`
+		CompatibilityFlags []string                      `json:"compatibilityFlags"`
+		Bindings           []cloudflareapi.UploadBinding `json:"bindings"`
+	}
+	if !decodeLimit(w, r, &body, 100<<20) {
+		return
+	}
+	if body.ConfirmName != body.Name || cloudflareapi.ValidateWorkerUpload(body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings) != nil {
+		fail(w, 400, "invalid_input", "请确认 Worker 名称，并检查 JavaScript、兼容日期和绑定配置")
+		return
+	}
+	sourceHash := sha256.Sum256([]byte(body.Source))
+	bindingsForLog := make([]map[string]string, 0, len(body.Bindings))
+	for _, binding := range body.Bindings {
+		valueHash := sha256.Sum256([]byte(binding.Value))
+		bindingsForLog = append(bindingsForLog, map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:])})
+	}
+	params := map[string]any{"name": body.Name, "sourceSha256": hex.EncodeToString(sourceHash[:]), "compatibilityDate": body.CompatibilityDate, "compatibilityFlags": body.CompatibilityFlags, "bindings": bindingsForLog}
+	s.startTask(w, r, "apps.worker.create", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if err := run.Phase("checking_worker_name", true); err != nil {
+			return nil, err
+		}
+		record, err := s.App.Apps.CreateWorker(ctx, id, body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
+		if err != nil {
+			var partial *tasks.PartialError
+			if errors.As(err, &partial) {
+				return partial.Result, err
+			}
+			return map[string]any{"profileId": id, "name": body.Name}, err
+		}
+		return map[string]any{"profileId": id, "name": body.Name, "ownership": record.Ownership, "revision": record.Revision, "workerListed": true, "settingsVerified": true, "sourceVerified": true}, nil
+	})
+}
+
+func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, parts []string) {
+	id, name := parts[1], parts[3]
+	if s.App.Accounts.Account(id) == nil || !cloudflareapi.ValidWorkerName(name) {
+		fail(w, 404, "not_found", "应用或账号不存在")
+		return
+	}
+	if len(parts) == 4 && r.Method == http.MethodGet {
+		result, err := s.App.Apps.CachedWorker(id, name)
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, result)
+		return
+	}
+	if len(parts) == 5 && parts[4] == "forget" && r.Method == http.MethodPost {
+		var body struct {
+			ConfirmName string `json:"confirmName"`
+			Revision    int64  `json:"revision"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.ConfirmName != name || body.Revision < 1 {
+			fail(w, 400, "invalid_input", "请确认完整名称及当前管理记录")
+			return
+		}
+		s.startTask(w, r, "apps.worker.forget", "account:"+id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			defer cancel()
+			if err := run.Phase("releasing_worker_reference", false); err != nil {
+				return nil, err
+			}
+			err := s.App.Apps.ForgetWorker(ctx, id, name, body.Revision)
+			return map[string]any{"profileId": id, "name": name, "remoteChanged": false}, err
+		})
+		return
+	}
+	if len(parts) == 5 && parts[4] == "refresh" && r.Method == http.MethodPost {
+		var body struct {
+			Automatic bool `json:"automatic"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		s.startDNSRefresh(w, r, body.Automatic, "apps.worker.refresh", "account:"+id, map[string]any{"name": name, "automatic": body.Automatic}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			defer cancel()
+			if err := run.Phase("reading_worker_settings", true); err != nil {
+				return nil, err
+			}
+			_, err := s.App.Apps.RefreshWorker(ctx, id, name)
+			return map[string]any{"profileId": id, "name": name}, err
+		})
+		return
+	}
+	if len(parts) == 5 && parts[4] == "adopt" && r.Method == http.MethodPost {
+		var body struct {
+			ConfirmName string `json:"confirmName"`
+			Fingerprint string `json:"fingerprint"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.ConfirmName != name || !apps.ValidFingerprint(body.Fingerprint) {
+			fail(w, 400, "invalid_input", "请确认完整 Worker 名称，并先读取当前配置")
+			return
+		}
+		s.startTask(w, r, "apps.worker.adopt", "account:"+id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			defer cancel()
+			if err := run.Phase("adopting_worker", false); err != nil {
+				return nil, err
+			}
+			record, err := s.App.Apps.AdoptWorker(ctx, id, name, body.Fingerprint)
+			if err != nil {
+				return map[string]any{"profileId": id, "name": name}, err
+			}
+			return map[string]any{"profileId": id, "name": name, "ownership": record.Ownership, "revision": record.Revision, "remoteChanged": false}, nil
+		})
+		return
+	}
+	fail(w, 404, "not_found", "Worker 管理接口不存在")
+}

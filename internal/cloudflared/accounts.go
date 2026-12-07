@@ -81,13 +81,14 @@ func ParseAccountRegistry(data []byte) ([]AccountProfile, string, error) {
 }
 
 type AccountRegistry struct {
-	store    *store.Store
-	binary   *Manager
-	mu       sync.RWMutex
-	authMu   sync.Mutex
-	deleting map[string]bool
-	profiles map[string]AccountProfile
-	accounts map[string]*Account
+	BeforeDelete func(string) error
+	store        *store.Store
+	binary       *Manager
+	mu           sync.RWMutex
+	authMu       sync.Mutex
+	deleting     map[string]bool
+	profiles     map[string]AccountProfile
+	accounts     map[string]*Account
 }
 
 func NewAccountRegistry(s *store.Store, binary *Manager) (*AccountRegistry, error) {
@@ -892,6 +893,11 @@ func (r *AccountRegistry) DeleteAt(id string, revision int64) error {
 	defer r.authMu.Unlock()
 	if id == LegacyAccountID {
 		return errors.New("the legacy account profile cannot be removed")
+	}
+	if r.BeforeDelete != nil {
+		if err := r.BeforeDelete(id); err != nil {
+			return err
+		}
 	}
 	r.mu.Lock()
 	profile, ok := r.profiles[id]

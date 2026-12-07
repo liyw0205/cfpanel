@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/store"
 )
 
@@ -63,6 +64,9 @@ type Manager struct {
 func New(s *store.Store) *Manager { return &Manager{Store: s} }
 
 func allowed(name string) bool {
+	if apps.IsRecordPath(name) {
+		return true
+	}
 	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/api-token.json" || name == "cloudflare/app-token.json" || name == "cloudflare/dns-token.json" || name == legacyDNSWriteIntentPath || name == "cloudflare/accounts/registry.json" || accountPath.MatchString(name) || tunnelPath.MatchString(name)
 }
 func transactionPath(name string) bool {
@@ -198,6 +202,11 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	applicationFiles, err := apps.RecordFiles(s, maxFiles)
+	if err != nil {
+		return nil, err
+	}
+	names = append(names, applicationFiles...)
 	var total int64
 	for _, name := range names {
 		data, err := s.Read(filepath.FromSlash(name), MaxFileSize)

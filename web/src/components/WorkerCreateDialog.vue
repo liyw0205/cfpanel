@@ -1,0 +1,107 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { Plus, ShieldCheck, Trash2, Upload } from '@lucide/vue'
+import { api } from '../api'
+import { presentError } from '../errors'
+import { activeTaskStates } from '../taskFeedback'
+import type { Task } from '../types'
+import EditorDialog from './EditorDialog.vue'
+
+type BindingInput = { name: string; type: 'plain_text' | 'secret_text'; value: string }
+const props = defineProps<{ accountId: string; tasks: Task[]; maintenance?: boolean }>()
+const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
+
+const name = ref(''), confirmName = ref(''), source = ref(''), compatibilityDate = ref(new Date().toISOString().slice(0, 10))
+const flags = ref(''), bindings = ref<BindingInput[]>([]), submitting = ref(false), taskId = ref(''), error = ref('')
+const fileInput = ref<HTMLInputElement>()
+const pending = ref(false)
+const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
+const busy = computed(() => props.maintenance || submitting.value || pending.value)
+let finishedTask = ''
+let requestKey = '', requestBody = ''
+
+async function loadFile(event: Event) {
+  const input = event.target as HTMLInputElement, file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > 16 * 1024 * 1024) { error.value = 'JavaScript 文件不能超过 16 MiB'; return }
+  try { source.value = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); error.value = '' }
+  catch { error.value = '无法读取文件，请选择 UTF-8 JavaScript 文件' }
+}
+
+function addBinding() { bindings.value.push({ name: '', type: 'plain_text', value: '' }) }
+function close() { if (!busy.value) emit('close') }
+
+async function submit() {
+  if (busy.value) return
+  submitting.value = true
+  error.value = ''
+  const body = {
+    name: name.value.trim(), confirmName: confirmName.value,
+    source: source.value,
+    compatibilityDate: compatibilityDate.value,
+    compatibilityFlags: flags.value.split(',').map(value => value.trim()).filter(Boolean),
+    bindings: bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })),
+  }
+  try {
+    if (new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
+    const serialized = JSON.stringify(body)
+    if (!requestKey || serialized !== requestBody) { requestBody = serialized; requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('') }
+    const result = await api<Task>(`apps/accounts/${encodeURIComponent(props.accountId)}/workers`, 'POST', body, requestKey)
+    taskId.value = result.taskId
+    pending.value = activeTaskStates.includes(result.state)
+    for (const binding of bindings.value) if (binding.type === 'secret_text') binding.value = ''
+    requestKey = ''; requestBody = ''
+    emit('changed', result, 'Worker 部署任务已创建')
+    if (!activeTaskStates.includes(result.state)) finish(result)
+  } catch (cause) {
+    error.value = presentError(cause)
+  } finally {
+    submitting.value = false
+  }
+}
+
+function finish(result: Task) {
+  if (!result.taskId || finishedTask === result.taskId) return
+  finishedTask = result.taskId
+  pending.value = false
+  if (result.state === 'succeeded') {
+    emit('changed', result)
+    emit('close')
+  } else if (result.result?.verifyRequired === true) {
+    emit('close')
+  } else {
+    error.value = result.error ? presentError(result.error) : '操作未完成，请查看日志。'
+  }
+}
+
+watch(task, result => {
+  if (result && !activeTaskStates.includes(result.state)) finish(result)
+})
+
+onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; requestBody = '' })
+</script>
+
+<template>
+  <EditorDialog title="新建 Worker" :busy="busy" wide @close="close">
+    <form @submit.prevent="submit"><fieldset class="settings-fields form-stack" :disabled="busy">
+      <div class="worker-create-grid">
+        <label>Worker 名称<input v-model="name" required maxlength="63" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]{0,62}" autocomplete="off" spellcheck="false"/></label>
+        <label>兼容日期<input v-model="compatibilityDate" type="date" required/></label>
+      </div>
+      <label>再次输入名称确认<input v-model="confirmName" required maxlength="63" autocomplete="off" spellcheck="false"/></label>
+      <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
+      <label>Module JavaScript<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
+      <label>兼容标记<input v-model="flags" placeholder="nodejs_compat" autocomplete="off" spellcheck="false"/></label>
+      <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="addBinding"><Plus :size="17"/>添加</button></div>
+      <div v-for="(binding, index) in bindings" :key="index" class="worker-binding-editor">
+        <label>名称<input v-model="binding.name" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" autocomplete="off" spellcheck="false"/></label>
+        <label>类型<select v-model="binding.type"><option value="plain_text">普通变量</option><option value="secret_text">Secret</option></select></label>
+        <label>值<input v-model="binding.value" :type="binding.type === 'secret_text' ? 'password' : 'text'" required maxlength="16384" autocomplete="off" spellcheck="false"/></label>
+        <button class="icon-button quiet danger" type="button" title="移除变量" :aria-label="`移除第 ${index + 1} 个变量`" @click="bindings.splice(index, 1)"><Trash2 :size="18"/></button>
+      </div>
+      <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
+      <div class="form-actions"><button class="primary" :disabled="busy || !name.trim() || confirmName !== name.trim() || !source.trim()"><ShieldCheck :size="18"/>创建并部署</button></div>
+    </fieldset></form>
+  </EditorDialog>
+</template>

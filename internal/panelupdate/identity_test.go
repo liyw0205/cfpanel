@@ -6,11 +6,42 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/store"
 	"github.com/liyw0205/cfpanel/internal/tunnel"
 )
+
+func TestPersistentIdentityProtectsApplicationRecords(t *testing.T) {
+	for _, action := range []string{"add", "remove", "modify"} {
+		t.Run(action, func(t *testing.T) {
+			s := identityStore(t)
+			name := apps.RecordPath(strings.Repeat("a", 32), "workers", "fixture")
+			if action != "add" {
+				if err := s.Write(name, []byte(`{"revision":1}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := persistentIdentity(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "remove" {
+				err = s.Remove(name)
+			} else {
+				err = s.Write(name, []byte(`{"revision":2}`))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := criticalMatches(before, s); err == nil {
+				t.Fatal("updater accepted changed application records")
+			}
+		})
+	}
+}
 
 const identityTunnelID = "01234567-89ab-cdef-0123-456789abcdef"
 

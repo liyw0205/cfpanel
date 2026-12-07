@@ -18,6 +18,8 @@ export function taskCategory(kind: string): TaskCategory {
 export const taskNames: Record<string, string> = {
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
   'apps.token.set': '设置应用 Token', 'apps.token.clear': '清除应用单独配置', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
+  'apps.worker.create': '创建 Worker', 'apps.worker.refresh': '读取 Worker 配置', 'apps.worker.adopt': '接管 Worker',
+  'apps.worker.forget': '解除 Worker 本机管理',
   'panel.update': 'CFPanel 更新',
   'cloudflared.install': 'cloudflared 安装 / 更新', 'cloudflare.login': 'Cloudflare 授权',
   'cloudflare.dns-token.set': '验证 DNS Token', 'cloudflare.dns-token.clear': '清除 DNS Token',
@@ -37,6 +39,8 @@ export const taskNames: Record<string, string> = {
 const successMessages: Record<string, string> = {
   'cloudflare.api-token.set': '全局 Token 验证成功并保存', 'cloudflare.api-token.clear': '全局 Token 清除成功，单独配置保留',
   'apps.token.set': '应用 Token 验证成功并保存', 'apps.token.clear': '应用单独配置清除成功', 'apps.account.bind': '账号身份绑定成功', 'apps.refresh': '应用列表刷新成功',
+  'apps.worker.create': 'Worker 创建并核验成功', 'apps.worker.refresh': 'Worker 配置读取成功', 'apps.worker.adopt': 'Worker 接管成功',
+  'apps.worker.forget': '解除本机管理成功，远端 Worker 保留',
   'cloudflare.refresh': '刷新成功', 'cloudflare.dns': '域名同步成功', 'cloudflare.login': 'Cloudflare 授权成功',
   'cloudflare.dns-token.set': 'DNS Token 验证成功并保存', 'cloudflare.dns-token.clear': 'DNS Token 清除成功',
   'cloudflare.zones.refresh': '区域刷新成功', 'cloudflare.records.refresh': 'DNS 记录刷新成功',
@@ -51,6 +55,7 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.result?.verifyRequired === true) return { kind: 'alert', message: `${name}已提交，但远端结果尚未核验，请刷新应用并查看日志；不要重复提交。` }
   if (task.state === 'succeeded') {
     if (task.result?.needsReview === true) return { kind: 'alert', message: `${name}完成，但结果仍需人工核验，请查看日志。` }
     if (task.result?.cacheRefreshed === false) return { kind: 'alert', message: `${name}已核验成功，但本地记录缓存未刷新，请手动刷新记录。` }
