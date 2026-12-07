@@ -153,6 +153,8 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 .search-input svg { position: absolute; top: 13px; left: 12px; }
 .search-input input { padding-left: 40px; }
 .table-scroll { overflow-x: auto; }
+.application-table { min-width: 640px; }
+.application-table th { white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: 12px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
 th { color: var(--muted); font-size: 12px; font-weight: 600; }

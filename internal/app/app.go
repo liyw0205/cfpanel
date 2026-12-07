@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/auth"
 	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
@@ -26,6 +27,7 @@ type App struct {
 	Tasks                *tasks.Manager
 	Cloudflared          *cloudflared.Manager
 	Accounts             *cloudflared.AccountRegistry
+	Apps                 *apps.Manager
 	Cloudflare           *cloudflared.Account
 	Tunnels              *tunnel.Manager
 	Updater              *panelupdate.Manager
@@ -102,6 +104,9 @@ func Open(dir, version string) (a *App, err error) {
 		return nil, err
 	}
 	a.Cloudflare = a.Accounts.Legacy()
+	a.Apps = apps.New(s, a.Accounts)
+	a.Apps.BeforeWrite = a.UpgradeAppsSchema
+	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites
 	a.Tunnels, err = tunnel.New(s, a.Cloudflare, cf, a.Config)
 	if err != nil {
 		tm.Close()
@@ -195,6 +200,28 @@ func (a *App) UpgradeIngressSchema() error {
 	return nil
 }
 
+func (a *App) UpgradeAppsSchema() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := backup.CheckPending(a.Store); err != nil {
+		return err
+	}
+	if a.Updater != nil && a.Updater.Busy() {
+		return tasks.ErrBusy
+	}
+	if a.config.SchemaVersion >= 3 {
+		return nil
+	}
+	next := a.config
+	next.SchemaVersion = 3
+	next.Revision++
+	if err := a.Store.WriteJSON("config.json", next); err != nil {
+		return err
+	}
+	a.config = next
+	return nil
+}
+
 func (a *App) Patch(c config.Config, local bool) (config.Config, bool, error) {
 	a.mu.Lock()
 	if err := backup.CheckPending(a.Store); err != nil {
@@ -205,7 +232,7 @@ func (a *App) Patch(c config.Config, local bool) (config.Config, bool, error) {
 		a.mu.Unlock()
 		return config.Config{}, false, err
 	}
-	if c.Revision != a.config.Revision {
+	if c.Revision != a.config.Revision || c.SchemaVersion != a.config.SchemaVersion {
 		a.mu.Unlock()
 		return config.Config{}, false, config.ErrRevision
 	}

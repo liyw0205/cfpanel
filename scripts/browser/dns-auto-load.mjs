@@ -1,9 +1,10 @@
-export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19159', screenshotDir } = {}) {
+export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19159', screenshotDir, inheritedToken = false } = {}) {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 960 } });
   const view = await context.newPage(), errors = [], refreshes = [], sizes = [];
   view.setDefaultTimeout(5000);
   const now = new Date().toISOString(), zoneA = 'b'.repeat(32), zoneB = 'c'.repeat(32);
   const accounts = ['legacy', 'other'].map(id => ({ id, name: id, revision: 1, state: 'authorized', accountId: id, certificatePresent: true, checkedAt: now, dnsToken: { configured: true, state: 'verified', revision: 1 } }));
+  if (inheritedToken) for (const account of accounts) { account.dnsToken.state = 'unverified'; account.dnsToken.source = 'global'; }
   const zoneCaches = new Map(), recordCaches = new Map();
   let tasks = [], sequence = 0, failRecords = false, holdRecords = false, held, notesFailure = false, notesReads = 0;
   const check = (ok, message) => { if (!ok) throw new Error(message); };
@@ -48,7 +49,10 @@ export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19
       if (failRecords) { task.state = 'failed'; task.error = 'fixture unavailable'; }
       else if (holdRecords) { task.state = 'running'; held = { task, account, zoneId: parts[4], body }; }
       else recordCaches.set(JSON.stringify([account, parts[4], body.page, body.search, body.type]), recordResult(account, parts[4], body.page, body.search, body.type));
-    } else zoneCaches.set(JSON.stringify([account, body.page, body.search]), zoneResult(account, body.page, body.search));
+    } else {
+      zoneCaches.set(JSON.stringify([account, body.page, body.search]), zoneResult(account, body.page, body.search));
+      accounts.find(item => item.id === account).dnsToken.state = 'verified';
+    }
     tasks = [task, ...tasks];
     return send(task, 202);
   });

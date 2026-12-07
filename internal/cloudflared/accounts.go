@@ -764,6 +764,28 @@ func (r *AccountRegistry) SetIdentity(id, accountID string) error {
 	return nil
 }
 
+// WithProfile serializes local credential changes against import and account removal.
+func (r *AccountRegistry) WithProfile(id string, work func() error) error {
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+	account := r.Account(id)
+	if account == nil {
+		return os.ErrNotExist
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	return work()
+}
+
+func (r *AccountRegistry) VerifyDNSAccess(ctx context.Context, id, accountID, token string) error {
+	account := r.Account(id)
+	if account == nil {
+		return os.ErrNotExist
+	}
+	_, err := account.fetchZones(ctx, token, accountID, 1, "")
+	return err
+}
+
 func (r *AccountRegistry) Import(ctx context.Context, run *tasks.Run, id string, data []byte) (map[string]any, error) {
 	r.authMu.Lock()
 	defer r.authMu.Unlock()

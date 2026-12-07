@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 )
 
 const DNSZonePageSize = 20
@@ -45,6 +47,7 @@ var (
 )
 
 type DNSTokenCredential struct {
+	Source         string     `json:"-"`
 	Token          string     `json:"token"`
 	Revision       int64      `json:"revision"`
 	CheckedAt      time.Time  `json:"checkedAt"`
@@ -54,6 +57,8 @@ type DNSTokenCredential struct {
 }
 
 type DNSTokenStatus struct {
+	Source         string     `json:"source"`
+	Override       bool       `json:"override"`
 	Configured     bool       `json:"configured"`
 	State          string     `json:"state"`
 	Revision       int64      `json:"revision"`
@@ -145,18 +150,18 @@ func NormalizeZoneSearch(search string) (string, error) {
 }
 
 func (a *Account) DNSTokenStatus() DNSTokenStatus {
-	data, err := a.Store.Read(a.path("dns-token.json"), CredentialLimit)
-	if errors.Is(err, os.ErrNotExist) {
-		return DNSTokenStatus{State: "missing", WriteState: "unknown"}
-	}
-	if err != nil {
-		return DNSTokenStatus{State: "invalid", WriteState: "unknown", Error: "cannot read the stored DNS API token"}
-	}
-	credential, err := ParseDNSTokenCredential(data)
+	credential, _, err := a.readDNSToken()
 	if err != nil {
 		return DNSTokenStatus{State: "invalid", WriteState: "unknown", Error: err.Error()}
 	}
-	return DNSTokenStatus{Configured: true, State: "verified", Revision: credential.Revision, CheckedAt: credential.CheckedAt, WriteState: credential.WriteState, WriteZoneID: credential.WriteZoneID, WriteCheckedAt: credential.WriteCheckedAt}
+	if credential.Token == "" {
+		return DNSTokenStatus{State: "missing", WriteState: "unknown", Source: "missing"}
+	}
+	state := "verified"
+	if credential.CheckedAt.IsZero() {
+		state = "unverified"
+	}
+	return DNSTokenStatus{Configured: true, State: state, Source: credential.Source, Override: credential.Source == "override", Revision: credential.Revision, CheckedAt: credential.CheckedAt, WriteState: credential.WriteState, WriteZoneID: credential.WriteZoneID, WriteCheckedAt: credential.WriteCheckedAt}
 }
 
 func (a *Account) ConfigureDNSToken(ctx context.Context, accountID, token string, expectedRevision int64) (DNSTokenStatus, int, error) {
@@ -195,7 +200,7 @@ func (a *Account) ConfigureDNSToken(ctx context.Context, accountID, token string
 	if err := a.Store.WriteJSON(a.path("dns-token.json"), credential); err != nil {
 		return DNSTokenStatus{}, 0, errLocalState
 	}
-	return DNSTokenStatus{Configured: true, State: "verified", Revision: credential.Revision, CheckedAt: credential.CheckedAt, WriteState: "unknown"}, page.TotalCount, nil
+	return DNSTokenStatus{Configured: true, State: "verified", Source: "override", Override: true, Revision: credential.Revision, CheckedAt: credential.CheckedAt, WriteState: "unknown"}, page.TotalCount, nil
 }
 
 func (a *Account) saveDNSWriteState(zoneID, state string) {
@@ -207,6 +212,10 @@ func (a *Account) saveDNSWriteState(zoneID, state string) {
 	credential.WriteZoneID = zoneID
 	checkedAt := time.Now().UTC()
 	credential.WriteCheckedAt = &checkedAt
+	if credential.Source == "global" {
+		_ = a.saveGlobalDNSState(credential)
+		return
+	}
 	_ = a.Store.WriteJSON(a.path("dns-token.json"), credential)
 }
 
@@ -218,7 +227,7 @@ func (a *Account) ClearDNSToken(expectedRevision int64) error {
 	} else if pending {
 		return ErrDNSWriteReviewRequired
 	}
-	_, revision, err := a.readDNSToken()
+	credential, revision, err := a.readDNSToken()
 	if errors.Is(err, ErrInvalidDNSTokenFile) {
 		if expectedRevision != 0 {
 			return ErrDNSRevision
@@ -234,6 +243,9 @@ func (a *Account) ClearDNSToken(expectedRevision int64) error {
 	if revision != expectedRevision {
 		return ErrDNSRevision
 	}
+	if credential.Source == "global" {
+		return ErrDNSNotConfigured
+	}
 	if revision == 0 {
 		return a.removeDNSCaches()
 	}
@@ -244,7 +256,7 @@ func (a *Account) ClearDNSToken(expectedRevision int64) error {
 }
 
 func (a *Account) removeDNSCaches() error {
-	for _, path := range []string{"dns/zones.json", "dns/records.json", dnsScanStatePath} {
+	for _, path := range []string{"dns/zones.json", "dns/records.json", "dns/global-token-state.json", dnsScanStatePath} {
 		if err := a.Store.Remove(a.path(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -255,7 +267,7 @@ func (a *Account) removeDNSCaches() error {
 func (a *Account) readDNSToken() (DNSTokenCredential, int64, error) {
 	data, err := a.Store.Read(a.path("dns-token.json"), CredentialLimit)
 	if errors.Is(err, os.ErrNotExist) {
-		return DNSTokenCredential{}, 0, nil
+		return a.readGlobalDNSToken()
 	}
 	if err != nil {
 		return DNSTokenCredential{}, 0, errLocalState
@@ -264,7 +276,37 @@ func (a *Account) readDNSToken() (DNSTokenCredential, int64, error) {
 	if err != nil {
 		return DNSTokenCredential{}, 0, err
 	}
+	credential.Source = "override"
 	return credential, credential.Revision, nil
+}
+
+type globalDNSState struct {
+	TokenHash      string     `json:"tokenHash"`
+	Revision       int64      `json:"revision"`
+	CheckedAt      time.Time  `json:"checkedAt"`
+	WriteState     string     `json:"writeState"`
+	WriteZoneID    string     `json:"writeZoneId,omitempty"`
+	WriteCheckedAt *time.Time `json:"writeCheckedAt,omitempty"`
+}
+
+func (a *Account) readGlobalDNSToken() (DNSTokenCredential, int64, error) {
+	global, err := cloudflareapi.ReadGlobalToken(a.Store)
+	if err != nil {
+		return DNSTokenCredential{}, 0, ErrInvalidDNSTokenFile
+	}
+	if global.Token == "" {
+		return DNSTokenCredential{}, 0, nil
+	}
+	credential := DNSTokenCredential{Token: global.Token, Revision: global.Revision, Source: "global", WriteState: "unknown"}
+	var state globalDNSState
+	if err := a.Store.ReadJSON(a.path("dns/global-token-state.json"), &state); err == nil && state.Revision == global.Revision && state.TokenHash == tokenFingerprint(global.Token) {
+		credential.CheckedAt, credential.WriteState, credential.WriteZoneID, credential.WriteCheckedAt = state.CheckedAt, state.WriteState, state.WriteZoneID, state.WriteCheckedAt
+	}
+	return credential, credential.Revision, nil
+}
+
+func (a *Account) saveGlobalDNSState(credential DNSTokenCredential) error {
+	return a.Store.WriteJSON(a.path("dns/global-token-state.json"), globalDNSState{TokenHash: tokenFingerprint(credential.Token), Revision: credential.Revision, CheckedAt: credential.CheckedAt, WriteState: credential.WriteState, WriteZoneID: credential.WriteZoneID, WriteCheckedAt: credential.WriteCheckedAt})
 }
 
 func (a *Account) dnsHTTPClient() http.Client {
@@ -472,6 +514,12 @@ func (a *Account) RefreshZones(ctx context.Context, accountID string, page int, 
 	}
 	if err := a.saveZonePage(accountID, credential.Revision, tokenFingerprint(credential.Token), result); err != nil {
 		return DNSZonePage{}, errLocalState
+	}
+	if credential.Source == "global" {
+		credential.CheckedAt = result.CheckedAt
+		if err := a.saveGlobalDNSState(credential); err != nil {
+			return DNSZonePage{}, errLocalState
+		}
 	}
 	return result, nil
 }

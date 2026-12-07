@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Archive, Cloud, CloudDownload, FileText, Globe, List, Network, RefreshCw, Search } from '@lucide/vue'
+import { Archive, Boxes, Cloud, CloudDownload, FileText, Globe, List, Network, RefreshCw, Search } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
 import { panelUpdateTasks, type PanelUpdateState } from '../panelUpdateLogs'
@@ -32,6 +32,7 @@ onUnmounted(() => { disposed = true; clearInterval(timer); controller?.abort(); 
 const tabs = computed(() => [
   { id: 'all', name: '全部', icon: List }, { id: 'tunnel', name: '隧道', icon: Network },
   { id: 'authorization', name: '授权', icon: Cloud }, { id: 'dns', name: 'DNS', icon: Globe }, { id: 'binary', name: 'cloudflared', icon: CloudDownload },
+  { id: 'applications', name: '应用', icon: Boxes },
   { id: 'panel', name: '面板更新', icon: RefreshCw }, { id: 'backup', name: '备份', icon: Archive },
   ...(props.tasks.some(task => taskCategory(task.kind) === 'other') ? [{ id: 'other', name: '其他', icon: FileText }] : []),
 ])

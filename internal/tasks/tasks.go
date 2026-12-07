@@ -349,6 +349,9 @@ func (m *Manager) start(kind, target, key string, params any, work Work, automat
 }
 
 func resourceConflict(a, b string) bool {
+	if strings.HasPrefix(a, "cloudflare.api-token.") || strings.HasPrefix(b, "cloudflare.api-token.") {
+		return true
+	}
 	if strings.HasPrefix(a, "backup.") || strings.HasPrefix(b, "backup.") {
 		return true
 	}

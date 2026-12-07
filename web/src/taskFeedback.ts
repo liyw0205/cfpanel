@@ -2,9 +2,10 @@ import { presentError } from './errors.ts'
 import type { Task } from './types.ts'
 
 export const activeTaskStates = ['queued', 'running', 'waiting_user', 'cancelling']
-export const taskCategories = { tunnel: '隧道', authorization: '授权', dns: 'DNS', binary: 'cloudflared', panel: '面板更新', backup: '备份', other: '其他' }
+export const taskCategories = { tunnel: '隧道', authorization: '授权', dns: 'DNS', applications: '应用', binary: 'cloudflared', panel: '面板更新', backup: '备份', other: '其他' }
 export type TaskCategory = keyof typeof taskCategories
 export function taskCategory(kind: string): TaskCategory {
+  if (kind.startsWith('apps.')) return 'applications'
   if (kind.startsWith('cloudflare.dns-token.') || kind.startsWith('cloudflare.zones.') || kind.startsWith('cloudflare.records.') || kind.startsWith('tunnel.dns.')) return 'dns'
   if (kind.startsWith('tunnel.') || ['cloudflare.refresh', 'cloudflare.dns'].includes(kind)) return 'tunnel'
   if (kind.startsWith('cloudflare.')) return 'authorization'
@@ -15,6 +16,8 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
+  'apps.token.set': '设置应用 Token', 'apps.token.clear': '清除应用单独配置', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
   'panel.update': 'CFPanel 更新',
   'cloudflared.install': 'cloudflared 安装 / 更新', 'cloudflare.login': 'Cloudflare 授权',
   'cloudflare.dns-token.set': '验证 DNS Token', 'cloudflare.dns-token.clear': '清除 DNS Token',
@@ -32,6 +35,8 @@ export const taskNames: Record<string, string> = {
   'backup.create': '创建配置备份', 'backup.upload': '导入配置备份', 'backup.restore': '恢复配置备份',
 }
 const successMessages: Record<string, string> = {
+  'cloudflare.api-token.set': '全局 Token 验证成功并保存', 'cloudflare.api-token.clear': '全局 Token 清除成功，单独配置保留',
+  'apps.token.set': '应用 Token 验证成功并保存', 'apps.token.clear': '应用单独配置清除成功', 'apps.account.bind': '账号身份绑定成功', 'apps.refresh': '应用列表刷新成功',
   'cloudflare.refresh': '刷新成功', 'cloudflare.dns': '域名同步成功', 'cloudflare.login': 'Cloudflare 授权成功',
   'cloudflare.dns-token.set': 'DNS Token 验证成功并保存', 'cloudflare.dns-token.clear': 'DNS Token 清除成功',
   'cloudflare.zones.refresh': '区域刷新成功', 'cloudflare.records.refresh': 'DNS 记录刷新成功',

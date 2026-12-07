@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.12.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.13.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -111,9 +111,9 @@ const overview = await response.json();
 | `POST /api/cloudflare/accounts/{accountId}/login` | 启动该账号的官方浏览器授权任务，返回 `202 Task` |
 | `POST /api/cloudflare/accounts/{accountId}/cert/import` | 单文件 multipart `file`，最多 64 KiB；验证账号身份后返回 `202 Task` |
 | `POST /api/cloudflare/accounts/{accountId}/logout` | `{ "confirm": true, "revision": 1 }`；只清除本地证书，不调用远端 revoke |
-| `GET /api/cloudflare/accounts/{accountId}/dns-token` | 返回 `configured`、`state`、`revision`、`checkedAt`，不返回 Token |
+| `GET /api/cloudflare/accounts/{accountId}/dns-token` | 返回 `configured`、`state`、`revision`、`checkedAt`、`source`（global/override/missing）和 `override`，不返回 Token |
 | `PUT /api/cloudflare/accounts/{accountId}/dns-token` | `{ "token": "...", "revision": 0 }`；验证 Token 及区域账号归属后返回 `202 Task` |
-| `DELETE /api/cloudflare/accounts/{accountId}/dns-token` | `{ "confirm": true, "revision": 1 }`；仅清除本地 Token 和 DNS 缓存，返回 `202 Task`；有待核验写入时拒绝 |
+| `DELETE /api/cloudflare/accounts/{accountId}/dns-token` | `{ "confirm": true, "revision": 1 }`；仅清除单独配置及 DNS 缓存，恢复使用全局 Token，返回 `202 Task`；有待核验写入时拒绝，不清除全局 Token |
 | `GET /api/cloudflare/accounts/{accountId}/zones?page=1&search=example.com` | 返回本地缓存的可访问区域分页；search 是完整区域名 |
 | `POST /api/cloudflare/accounts/{accountId}/zones/refresh` | `{ "page": 1, "search": "", "automatic": false }`；只读取当前区域页，返回 `202 Task`；automatic 可选 |
 | `GET /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records?page=1&type=A&search=www.example.com` | 返回本地缓存的 DNS 记录分页；筛选条件按当前 zone 校验 |
@@ -152,6 +152,30 @@ URI 请求示例：
 名称会按区域归一化；新增检查同名记录冲突，修改和删除要求旧指纹。指纹包含结构化数据、记录设置、Cloudflare 元数据、注释和标签；出现未知字段、无法安全表示的设置或超出展示上限的结构化字段时，该记录保持只读，列表中的其他记录仍可正常查看。写入后由只读 GET 核验，不自动重试。超时或中断会持久化待核验意图并锁住相关名称；可再次只读核验，或在人工确认远端状态后解除本地保护。待核验期间不能更换/清除该账号 DNS Token、删除账号或恢复备份。备份包含待核验意图，恢复不会静默清除它。
 
 `cloudflare.dns-token.*`、`cloudflare.zones.refresh`、`cloudflare.records.*` 和 `tunnel.dns.*` 任务进入日志页的 DNS 分类。请求摘要不记录 TXT 内容，结果 JSON 不返回记录内容或 Token；记录列表本身会显示 Cloudflare 返回的内容。清除 Token 不会撤销 Cloudflare 上的 Token，也不影响隧道授权。
+
+## API Token 与应用管理
+
+所有账号复用 Cloudflare 本地 profile，不要求隧道证书。面板级全局 Token 同时供 DNS 和应用管理使用；各账号的 DNS 单独配置、应用单独配置分别优先于全局，清除单独配置后回退全局。已有 DNS Token 保持为单独配置，不自动替换。以下路径中的 `{id}` 是本地 profile ID，正文中的 `accountId` 是 32 位 Cloudflare Account ID。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/apps/accounts` | `{ "items": [...], "global": {...} }`；账号项包含 `id`、`name`、`accountId`、`configured`、`source`、`override`、`revision` 及最近读取核验状态 |
+| `GET /api/apps/token` | 全局 Token 状态：`configured`、`accountId`、`revision`、`verifiedService`、`checkedAt`；不返回明文 |
+| `PUT /api/apps/token` | `profileId`、`accountId`、`token`、`provider`（dns/workers/pages）、当前全局 `revision`；验证后保存，返回 `202 Task` |
+| `DELETE /api/apps/token` | `{ "confirm": true, "revision": 1 }`；清除本机全局 Token，保留各单独配置，返回 `202 Task` |
+| `PUT /api/apps/accounts/{id}/token` | `accountId`、`token`、`provider`（workers/pages）、当前应用单独配置 `revision`；返回 `202 Task` |
+| `DELETE /api/apps/accounts/{id}/token` | `{ "confirm": true, "revision": 1 }`；清除应用覆盖并回退全局，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/bind` | `accountId`、`provider`（dns/workers/pages）；使用有效应用 Token 或全局 Token 验证并固定身份，返回 `202 Task` |
+| `GET /api/apps/accounts/{id}/applications?provider=workers` | provider 为 workers/pages；返回本地缓存 `{ "items": [...], "checkedAt": "...", "stale": false, "cacheMiss": false }`，不触发云端请求 |
+| `POST /api/apps/accounts/{id}/refresh` | `{ "provider": "workers", "automatic": false }`；读取所选平台的完整列表并更新缓存，返回 `202 Task` |
+
+账号项的 `revision` 对应应用单独配置，未配置为 0；`global.revision` 独立用于全局配置。DNS Token 接口中的 revision 对应当前有效凭据。配置失败不替换原 Token，revision 冲突需重读后再提交。全局 Token 的 `accountId` 表示最近验证账号，不限制其他已绑定账号使用；各账号是否可访问仍由 Cloudflare 权限决定。
+
+核验只读取所选账号、平台的资源，不推定其他服务或写入权限；继承的 DNS Token 首次读取区域前为 `unverified`。全局 Token 改变后旧应用/DNS 缓存及权限证据失效；已有单独配置继续有效。存在待核验 DNS 写入时拒绝全局 Token 变更。
+
+应用列表项包含 `name`、`provider` 及可选 `createdAt`、`modifiedAt`、`domains`、`url`、`deployment`、`source`。读取失败保留已有列表，不能把部分分页当完整成功。当前仅提供只读发现，不接管、部署或删除云应用。
+
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份，并将本地配置升级为 schema 3；恢复只改变本地状态。
 
 ## 隧道
 

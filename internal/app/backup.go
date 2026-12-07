@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/liyw0205/cfpanel/internal/backup"
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
 )
@@ -52,6 +53,19 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 		profileIdentities[profile.ID] = profile.AccountID
 	}
 	for name, data := range normalized {
+		if name == cloudflareapi.GlobalTokenPath || name == "cloudflare/app-token.json" || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/app-token.json") {
+			credential, err := cloudflareapi.ParseToken(data)
+			if err != nil || cfg.SchemaVersion < 3 {
+				return nil, backup.ErrInvalid
+			}
+			identity := legacyIdentity
+			if strings.HasPrefix(name, "cloudflare/accounts/") {
+				identity = profileIdentities[strings.TrimSuffix(strings.TrimPrefix(name, "cloudflare/accounts/"), "/app-token.json")]
+			}
+			if name != cloudflareapi.GlobalTokenPath && credential.AccountID != identity {
+				return nil, backup.ErrInvalid
+			}
+		}
 		if name == "cloudflare/dns-write-intents.json" {
 			if err := cloudflared.ValidateDNSWriteIntentFileForAccount(data, legacyIdentity); err != nil {
 				return nil, backup.ErrInvalid
@@ -74,7 +88,7 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 	if err != nil {
 		return err
 	}
-	return a.Tunnels.WithConfigurationRestore(ctx, func() error {
+	err = a.Tunnels.WithConfigurationRestore(ctx, func() error {
 		if err := a.Accounts.HasAnyPendingDNSWrites(); err != nil {
 			return err
 		}
@@ -92,16 +106,23 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 		cfg.Cloudflared.BinaryMode, cfg.Cloudflared.ExternalPath = a.config.Cloudflared.BinaryMode, a.config.Cloudflared.ExternalPath
 		cfg.Runtime.Mode, cfg.Runtime.SystemdScope = a.config.Runtime.Mode, a.config.Runtime.SystemdScope
 		cfg.Revision = a.config.Revision + 1
+		cfg.SchemaVersion = max(cfg.SchemaVersion, a.config.SchemaVersion)
 		files["config.json"], err = json.Marshal(cfg)
 		if err != nil {
 			return err
 		}
-		remove := []string{"cloudflare/dns/zones.json", "cloudflare/dns/records.json", "cloudflare/dns/scan.json"}
+		remove := []string{"cloudflare/dns/zones.json", "cloudflare/dns/records.json", "cloudflare/dns/scan.json", "cloudflare/dns/global-token-state.json"}
+		for _, name := range []string{cloudflareapi.GlobalTokenPath, "cloudflare/app-token.json"} {
+			if files[name] == nil {
+				remove = append(remove, name)
+			}
+		}
 		for _, account := range a.Accounts.All() {
 			remove = append(remove,
 				filepath.Join(account.Account.Root, "dns", "zones.json"),
 				filepath.Join(account.Account.Root, "dns", "records.json"),
 				filepath.Join(account.Account.Root, "dns", "scan.json"),
+				filepath.Join(account.Account.Root, "dns", "global-token-state.json"),
 			)
 		}
 		if cert := files["cloudflare/cert.pem"]; cert != nil && !bytes.Equal(cert, old["cloudflare/cert.pem"]) {
@@ -134,4 +155,8 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 		}
 		return a.Cloudflare.ReloadSnapshot()
 	})
+	if err == nil {
+		a.Apps.Invalidate()
+	}
+	return err
 }

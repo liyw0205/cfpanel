@@ -30,7 +30,7 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 		return nil, err
 	}
 	paths := append([]string(nil), criticalFiles...)
-	for _, name := range append([]string{"cloudflare/dns-write-intents.json"}, optionalDataFiles...) {
+	for _, name := range append([]string{"cloudflare/dns-write-intents.json", "cloudflare/api-token.json", "cloudflare/app-token.json"}, optionalDataFiles...) {
 		if _, err := s.Stat(name); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
@@ -70,7 +70,7 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 			if !entry.IsDir() || !accountProfileDirPattern.MatchString(entry.Name()) {
 				return nil, errors.New("invalid Cloudflare account profile directory")
 			}
-			for _, name := range []string{"cert.pem", "dns-token.json", "dns-write-intents.json"} {
+			for _, name := range []string{"cert.pem", "dns-token.json", "dns-write-intents.json", "app-token.json"} {
 				path := filepath.Join("cloudflare", "accounts", entry.Name(), name)
 				if _, err := s.Stat(path); errors.Is(err, os.ErrNotExist) {
 					continue

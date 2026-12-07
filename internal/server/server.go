@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"github.com/liyw0205/cfpanel/internal/app"
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/auth"
 	"github.com/liyw0205/cfpanel/internal/backup"
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/panelupdate"
@@ -69,6 +71,18 @@ func fail(w http.ResponseWriter, status int, code, message string) {
 	respond(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 func errorResponse(w http.ResponseWriter, err error) {
+	var apiError *cloudflareapi.Error
+	if errors.As(err, &apiError) {
+		status := http.StatusBadGateway
+		if apiError.Status == 401 || apiError.Status == 403 {
+			status = http.StatusForbidden
+		}
+		if apiError.Status == 429 {
+			status = http.StatusTooManyRequests
+		}
+		fail(w, status, "cloudflare_api", apiError.Error())
+		return
+	}
 	var routingErr *tunnel.RoutingValidationError
 	if errors.As(err, &routingErr) {
 		respond(w, 400, map[string]any{"error": map[string]string{"code": "invalid_input", "message": routingErr.Error()}, "issues": routingErr.Issues})
@@ -76,6 +90,12 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, apps.ErrInput), errors.Is(err, cloudflareapi.ErrTokenFile):
+		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, apps.ErrRevision):
+		status, code, message = 409, "revision_conflict", err.Error()
+	case errors.Is(err, apps.ErrTokenRequired):
+		status, code, message = 422, "api_token_required", err.Error()
 	case errors.Is(err, backup.ErrRecoveryRequired):
 		status, code, message = 409, "recovery_required", err.Error()
 	case errors.Is(err, backup.ErrInvalid):
@@ -316,6 +336,8 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/api/apps/"):
+		s.appsAPI(w, r)
 	case r.URL.Path == "/api/backups" || strings.HasPrefix(r.URL.Path, "/api/backups/"):
 		s.backupsAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/cloudflare/"):
@@ -683,7 +705,7 @@ func (s *Server) static(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
-	if name == "" || name == "overview" || name == "cloudflared" || name == "cloudflare" || name == "tunnels" || name == "dns" || name == "migration" || name == "backups" || name == "logs" || name == "panel-update" || name == "settings" || name == "account" || name == "login" || name == "setup" {
+	if name == "" || name == "overview" || name == "cloudflared" || name == "cloudflare" || name == "tunnels" || name == "dns" || name == "applications" || name == "migration" || name == "backups" || name == "logs" || name == "panel-update" || name == "settings" || name == "account" || name == "login" || name == "setup" {
 		name = "index.html"
 	}
 	data, err := fs.ReadFile(s.Assets, name)

@@ -39,8 +39,8 @@ const observedTasks = new Map<string, string>()
 const pendingRefreshTasks = new Map<string, string>()
 const pendingWriteTasks = new Set<string>()
 const refreshRequests = new Set<AbortController>(), nextAutoRefresh = new Map<string, number>()
-const zoneKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.revision, zonePage.value, zoneSearch.value]))
-const recordKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.revision, zoneId.value, recordPage.value, recordSearch.value, recordType.value]))
+const zoneKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.source, account.value?.dnsToken?.revision, zonePage.value, zoneSearch.value]))
+const recordKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.source, account.value?.dnsToken?.revision, zoneId.value, recordPage.value, recordSearch.value, recordType.value]))
 let loadedZoneKey = '', loadedRecordKey = '', disposed = false
 let mutationKey = '', mutationFingerprint = ''
 
@@ -129,7 +129,7 @@ async function refreshPage(kind: 'zones' | 'records', automatic: boolean) {
 function refreshZones() { return refreshPage('zones', false) }
 function refreshRecords() { return refreshPage('records', false) }
 function autoRefresh() {
-  if (disposed || document.visibilityState !== 'visible' || busy.value || pendingRefreshTasks.size || zoneBusy.value || recordBusy.value || zoneRefreshing.value || recordRefreshing.value || account.value?.dnsToken?.state !== 'verified') return
+  if (disposed || document.visibilityState !== 'visible' || busy.value || pendingRefreshTasks.size || zoneBusy.value || recordBusy.value || zoneRefreshing.value || recordRefreshing.value || !account.value?.accountId || !['verified', 'unverified'].includes(account.value?.dnsToken?.state || '')) return
   if (loadedZoneKey === zoneKey.value && (zones.value?.cacheMiss || zones.value?.stale) && Date.now() >= (nextAutoRefresh.get(zoneKey.value) || 0)) {
     void refreshPage('zones', true)
   } else if (zoneId.value && loadedRecordKey === recordKey.value && (records.value?.cacheMiss || records.value?.stale) && Date.now() >= (nextAutoRefresh.get(recordKey.value) || 0)) {
@@ -170,7 +170,7 @@ function taskState(task: Task) {
   }
 }
 
-watch(() => props.accounts.map(item => `${item.id}:${item.dnsToken?.revision || 0}:${item.dnsToken?.state}:${item.dnsToken?.writeState || 'unknown'}:${item.dnsToken?.writeCheckedAt || ''}`).join('|'), () => {
+watch(() => props.accounts.map(item => `${item.id}:${item.dnsToken?.source}:${item.dnsToken?.revision || 0}:${item.dnsToken?.state}:${item.dnsToken?.writeState || 'unknown'}:${item.dnsToken?.writeCheckedAt || ''}`).join('|'), () => {
   if (!props.accounts.some(item => item.id === accountId.value)) accountId.value = props.accounts[0]?.id || ''
   else if (accountId.value) void loadZones()
 })
@@ -397,7 +397,7 @@ const dialogTitle = computed(() => {
 <template>
   <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>区域</h2><div class="row dns-toolbar"><select v-model="accountId" aria-label="选择 Cloudflare 账号"><option v-for="item in accounts" :key="item.id" :value="item.id">{{ item.name }}</option></select><button class="icon-button quiet" title="刷新当前区域页" aria-label="刷新当前区域页" :disabled="busy || zoneRefreshing || !account?.dnsToken?.configured" @click="refreshZones"><RefreshCw :size="18"/></button></div></div>
-    <dl class="details"><div><dt>账号身份</dt><dd>{{ account?.accountId ? '已固定' : '待验证' }}</dd></div><div><dt>DNS Token</dt><dd>{{ account?.dnsToken?.state === 'verified' ? '已验证' : account?.dnsToken?.state === 'invalid' ? '状态异常' : '未配置' }}</dd></div><div><dt>当前区域写入权限</dt><dd>{{ zoneWriteState === 'verified' ? '已验证' : zoneWriteState === 'forbidden' ? '缺少 DNS Edit' : '尚未核验' }}</dd></div></dl>
+    <dl class="details"><div><dt>账号身份</dt><dd>{{ account?.accountId ? '已固定' : '待验证' }}</dd></div><div><dt>DNS Token</dt><dd>{{ account?.dnsToken?.source === 'global' ? '全局 · ' : '' }}{{ account?.dnsToken?.state === 'verified' ? '已验证' : account?.dnsToken?.state === 'unverified' ? '待核验 DNS 权限' : account?.dnsToken?.state === 'invalid' ? '状态异常' : '未配置' }}</dd></div><div><dt>当前区域写入权限</dt><dd>{{ zoneWriteState === 'verified' ? '已验证' : zoneWriteState === 'forbidden' ? '缺少 DNS Edit' : '尚未核验' }}</dd></div></dl>
     <p v-if="!account?.dnsToken?.configured" class="notice">该账号尚未配置 DNS API Token。<button class="quiet" @click="emit('navigateCloudflare')">前往 Cloudflare 授权配置</button></p>
     <form v-else class="dns-search" @submit.prevent="submitZoneSearch"><label class="search-input"><Search :size="18"/><input v-model="zoneSearchDraft" aria-label="搜索托管区域" placeholder="按完整域名搜索区域"/></label><button :disabled="busy || zoneBusy"><Search :size="17"/>搜索</button></form>
     <ErrorNotice v-if="error" :error="error"/>
