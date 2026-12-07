@@ -81,6 +81,9 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 	if record.DomainIntent != nil {
 		return WorkerEditor{}, ErrDomainPending
 	}
+	if record.AccessIntent != nil {
+		return WorkerEditor{}, ErrAccessPending
+	}
 	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
 	if err != nil {
 		return WorkerEditor{}, err
@@ -129,6 +132,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if record.DomainIntent != nil {
 		return *record, ErrDomainPending
 	}
+	if record.AccessIntent != nil {
+		return *record, ErrAccessPending
+	}
 	if record.Revision != request.Revision {
 		return *record, ErrRevision
 	}
@@ -154,7 +160,7 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 4), "deploying", run.ID()
 	if len(request.Resources) > 0 {
-		record.Schema = 5
+		record.Schema = max(record.Schema, 5)
 	}
 	record.Update = &WorkerUpdateState{
 		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256, BundleSHA256: state.BundleSHA256},

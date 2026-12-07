@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.18.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.19.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -184,6 +184,13 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/domains/attach` | `{ "confirmName": "worker-name", "revision": 1, "hostname": "app.example.com", "zoneId": "..." }`；确认区域身份与冲突后绑定并回读核验，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/domains/detach` | `confirmName`、当前记录 `revision`、`hostname`、`zoneId`、`domainId`、当前域名 `fingerprint`；核对绑定身份后解除并回读，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/domains/acknowledge` | `{ "confirmName": "worker-name", "revision": 1 }`；重新读取远端后接受当前状态，结束待核验记录，不重放原操作，返回 `202 Task` |
+| `GET /api/apps/accounts/{id}/workers/{name}/access/{scope}` | scope 为 32 位 Zone ID 或 `workers-dev`；返回缓存 `scope`、`items`、可选 `zone`/`dev`、`record`、整体 `fingerprint`、`checkedAt`、`cacheMiss`、`stale` |
+| `POST /api/apps/accounts/{id}/workers/{name}/access/{scope}/refresh` | `{ "automatic": false }`；读取所选区域路由或 workers.dev 设置，并核验相同 scope 的待核验操作，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/access/{zoneId}/create` | `confirmName`、当前记录 `revision`、区域路由整体 `fingerprint`、`pattern`；新增绑定到当前 Worker 的路由，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/access/{zoneId}/update` | `confirmName`、`revision`、`routeId`、此条路由的 `fingerprint`、新 `pattern`；仅修改当前 Worker 的匹配规则，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/access/{zoneId}/delete` | `confirmName`、`revision`、`routeId`、此条路由的 `fingerprint`；删除路由，保留 Worker、DNS 和资源，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/access/workers-dev/configure` | `confirmName`、`revision`、当前设置的 `fingerprint`、必填布尔值 `enabled` 与 `previews`；分别设置 workers.dev 与版本预览访问，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/access/{scope}/acknowledge` | `confirmName`、`revision`；重新读取并接受对应 scope 的当前状态，不重新写入远端，返回 `202 Task` |
 
 账号项的 `revision` 对应应用单独配置，未配置为 0；`global.revision` 独立用于全局配置。DNS Token 接口中的 revision 对应当前有效凭据。配置失败不替换原 Token，revision 冲突需重读后再提交。全局 Token 的 `accountId` 表示最近验证账号，不限制其他已绑定账号使用；各账号是否可访问仍由 Cloudflare 权限决定。
 
@@ -203,7 +210,11 @@ URI 请求示例：
 
 编辑和更新要求最近上传版本正以 100% 流量部署；草稿、分流或不支持的代码/设置返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。使用资源绑定创建/更新时为 schema 8 / record 5，记录包含引用与修改意图；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除、路由、远端 Worker 删除和 Pages 写入尚未开放。
+路由缓存返回所选区域全部路由，每条包含 `id`、`pattern`、`script`、`fingerprint`、`editable`；其他 Worker、空 script 排除规则及未知扩展设置不可修改。Route API 使用区域级 Workers Routes 权限，区域归属校验需 Zone Read；不会写 DNS。workers.dev 的 `dev` 返回 `enabled`、`previews_enabled`、`fingerprint` 和可选 `hostname`/`addressError`，只需 Workers Scripts 权限；账号地址不可读不会将访问状态误报为关闭。设置开关不代表 Worker 的总启停。
+
+路由或访问设置变更持久化 `record.accessIntent`（scope、action、目标及 taskId），只有相同 scope 的完整回读可解除待核验状态。未处理前阻止其他写入和解除管理；未知响应不重放。新建核对完整列表指纹，修改/删除核对目标路由的身份与指纹。其他控制台并发写入仍不受本机锁控制。
+
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定操作至少为 schema 8 / record 5，路由/访问开关操作至少为 schema 9 / record 6；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除、远端 Worker 删除和 Pages 写入尚未开放。
 
 ## 隧道
 

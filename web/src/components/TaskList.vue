@@ -84,6 +84,7 @@ const phases: Record<string, string> = { queued: '排队', preparing: '准备', 
 Object.assign(phases, { checking_worker_name: '检查 Worker 名称', uploading_worker: '上传 Worker 与配置', verifying_worker: '核验代码与配置', reading_worker_settings: '读取 Worker 配置', adopting_worker: '接管 Worker', releasing_worker_reference: '解除本机管理' })
 Object.assign(phases, { checking_worker_update: '检查线上版本与配置', updating_worker: '更新 Worker 代码与变量', verifying_worker_update: '核验更新后的版本与配置' })
 Object.assign(phases, { reading_worker_domains: '读取 Worker 域名', reading_worker_zones: '读取可用区域', checking_worker_domain: '检查域名与区域', writing_worker_domain: '提交域名变更', verifying_worker_domain: '核验域名结果', acknowledging_worker_domains: '确认当前域名状态' })
+Object.assign(phases, { reading_worker_access: '读取路由或访问设置', checking_worker_access: '核对入口身份与状态', writing_worker_access: '提交入口变更', verifying_worker_access: '核验入口变更', acknowledging_worker_access: '确认当前入口状态' })
 Object.assign(phases, { restarting: '重启并恢复隧道', rollback: '正在回滚' })
 Object.assign(phases, { reading_dns_routes: '读取已有 DNS', packing_backup: '打包配置', saving_backup: '保存备份', restoring_backup: '恢复配置' })
 Object.assign(phases, { verifying_dns_token: '验证 DNS Token', clearing_local_dns_token: '清除本地 DNS Token', reading_cloudflare_zones: '读取可访问区域', reading_cloudflare_records: '读取 DNS 记录' })

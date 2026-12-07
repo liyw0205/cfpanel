@@ -45,6 +45,7 @@ type Record struct {
 	Fingerprint  string              `json:"fingerprint"`
 	Intent       *WorkerIntent       `json:"intent,omitempty"`
 	DomainIntent *WorkerDomainIntent `json:"domainIntent,omitempty"`
+	AccessIntent *WorkerAccessIntent `json:"accessIntent,omitempty"`
 	Update       *WorkerUpdateState  `json:"update,omitempty"`
 	CreatedAt    time.Time           `json:"createdAt"`
 	UpdatedAt    time.Time           `json:"updatedAt"`
@@ -86,7 +87,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 5) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 6) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -109,6 +110,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.DomainIntent != nil && (record.Schema < 2 || status != "ready" || !validDomainIntent(record.DomainIntent)) {
+		return Record{}, ErrRecord
+	}
+	if record.AccessIntent != nil && (record.Schema < 6 || status != "ready" || record.DomainIntent != nil || !validAccessIntent(record.AccessIntent)) {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && (record.Schema < 3 || !validWorkerUpdateState(record.Update, status)) {
@@ -237,6 +241,9 @@ func (m *Manager) ForgetWorker(ctx context.Context, id, name string, revision in
 	}
 	if record.DomainIntent != nil {
 		return ErrDomainPending
+	}
+	if record.AccessIntent != nil {
+		return ErrAccessPending
 	}
 	if record.Status != "ready" && record.Status != "failed" {
 		items, err := m.Client.ListApplications(ctx, credential.Token, profile.AccountID, "workers")
@@ -408,6 +415,9 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 			return err
 		}
 		if previous != nil && previous.Status == "ready" {
+			if previous.AccessIntent != nil {
+				return ErrAccessPending
+			}
 			saved = *previous
 			return nil
 		}
@@ -617,6 +627,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 6 && m.BeforeWorkerAccess != nil {
+			if err := m.BeforeWorkerAccess(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -757,6 +772,11 @@ func workerMatchesIntent(worker cloudflareapi.Worker, intent *WorkerIntent) bool
 
 func (m *Manager) clearWorkersLocked(id string) {
 	delete(m.zones, id)
+	for key := range m.access {
+		if strings.HasPrefix(key, id+":") {
+			delete(m.access, key)
+		}
+	}
 	for key := range m.domains {
 		if strings.HasPrefix(key, id+":") {
 			delete(m.domains, key)

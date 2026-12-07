@@ -14,7 +14,7 @@ const snapshot = ref<WorkerDomainsSnapshot>(), zones = ref<WorkerZonesSnapshot>(
 const submitting = ref(false), pending = ref(false), taskId = ref(''), action = ref<Action>('refresh')
 const form = ref<'' | 'attach' | 'detach' | 'acknowledge'>(''), hostname = ref(''), zoneId = ref(''), confirmation = ref(''), selected = ref<WorkerDomain>()
 const busy = computed(() => !!props.maintenance || submitting.value || pending.value)
-const managed = computed(() => snapshot.value?.record?.status === 'ready')
+const managed = computed(() => snapshot.value?.record?.status === 'ready' && !snapshot.value.record.accessIntent)
 const unresolved = computed(() => snapshot.value?.record?.domainIntent)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}/domains`
@@ -80,7 +80,7 @@ onUnmounted(() => { disposed = true; controller.abort(); emit('busy', false) })
       <button class="icon-button quiet" type="button" title="刷新域名" aria-label="刷新域名" :disabled="busy" @click="start('refresh')"><RefreshCw :size="18"/></button>
     </div></div>
     <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
-    <p v-if="!managed && snapshot" class="meta">接管并完成部署核验后可修改域名。</p>
+    <p v-if="!managed && snapshot" class="meta">{{ snapshot.record?.accessIntent ? '请先核对路由或 workers.dev 的待核验操作。' : '接管并完成部署核验后可修改域名。' }}</p>
     <div v-if="unresolved" class="notice">
       <p>{{ unresolved.hostname }} 的{{ unresolved.action === 'attach' ? '绑定' : '解除绑定' }}结果待核验。</p>
       <button class="quiet" type="button" :disabled="busy" @click="openForm('acknowledge')"><Check :size="17"/>核对并接受当前状态</button>

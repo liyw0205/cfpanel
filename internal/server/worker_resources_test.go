@@ -27,6 +27,7 @@ func TestWorkerResourceCreationUpdateAndRecovery(t *testing.T) {
 	db := "11111111-2222-3333-4444-555555555555"
 	token := "global-resource-token"
 	version, mutations, resourceReads := 0, 0, 0
+	expectedSchema, expectedConfigSchema := 5, 8
 	mode := "success"
 	var bindings []map[string]string
 	source := "export default {}"
@@ -83,7 +84,7 @@ func TestWorkerResourceCreationUpdateAndRecovery(t *testing.T) {
 			mutations++
 			data, err := a.Store.Read(recordPath, 64<<10)
 			record, parseErr := apps.ParseRecord(recordPath, data)
-			if err != nil || parseErr != nil || record.Schema != 5 || record.Status != "deploying" || a.Config().SchemaVersion != 8 {
+			if err != nil || parseErr != nil || record.Schema != expectedSchema || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema {
 				t.Error("resource mutation preceded protected durable intent")
 			}
 			reader, err := r.MultipartReader()
@@ -268,5 +269,25 @@ func TestWorkerResourceCreationUpdateAndRecovery(t *testing.T) {
 	snapshot, err = a.Apps.RefreshWorker(ctx, "legacy", "resource-worker")
 	if err != nil || snapshot.Record.Schema != 5 {
 		t.Fatal("later operation downgraded resource record")
+	}
+	// Existing access-management records must retain their schema during later resource edits.
+	expectedSchema, expectedConfigSchema = 6, 9
+	snapshot.Record.Schema = 6
+	if err := a.Apps.BeforeWorkerAccess(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.WriteJSON(recordPath, snapshot.Record); err != nil {
+		t.Fatal(err)
+	}
+	editor, err = a.Apps.ReadWorkerEditor(ctx, "legacy", "resource-worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	request = apps.WorkerUpdateRequest{ConfirmName: "resource-worker", Revision: editor.Revision, Fingerprint: editor.Fingerprint, WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{Resources: []cloudflareapi.WorkerResourceChange{{Name: "KV", Type: "kv_namespace", Action: "set", Resource: kv}}}}
+	if task := submit(base+"/resource-worker/update", request); task.State != "succeeded" {
+		t.Fatalf("resource update after access management: %+v", task)
+	}
+	if snapshot, err := a.Apps.CachedWorker("legacy", "resource-worker"); err != nil || snapshot.Record.Schema != 6 {
+		t.Fatal("resource update downgraded access record")
 	}
 }

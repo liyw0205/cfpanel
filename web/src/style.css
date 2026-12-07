@@ -175,6 +175,9 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 .worker-domain-list li > div { min-width: 0; overflow-wrap: anywhere; }
 .worker-domain-list .icon-button { flex-shrink: 0; }
 .worker-domain-list .action-link { overflow-wrap: anywhere; }
+.worker-domain-pane > .action-link { max-width: 100%; overflow-wrap: anywhere; }
+.worker-domain-pane > .action-link svg { flex-shrink: 0; }
+.worker-domain-list li > .row { flex-shrink: 0; }
 .worker-zone-picker { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 8px; align-items: end; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
 th, td { padding: 12px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow-wrap: anywhere; }
