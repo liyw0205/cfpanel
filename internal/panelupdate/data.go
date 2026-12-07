@@ -23,7 +23,8 @@ var dataFiles = []string{"config.json", "auth.json", "control.key", "setup.code"
 
 // Keep legacy schema 2 plans valid when newer registration metadata is absent.
 var optionalDataFiles = []string{"panel-service.json"}
-var dataDirectories = []string{"cloudflare", "tasks", "tunnels", "systemd", "tmp"}
+
+var dataDirectories = []string{"cloudflare", "tasks", "tunnels", "systemd", "tmp", "applications", "worker-history"}
 
 type BackupFile struct {
 	Path    string `json:"path"`
@@ -51,6 +52,9 @@ func validDataPath(name string) bool {
 func volatileData(name string) bool {
 	parts := strings.Split(name, string(filepath.Separator))
 	return len(parts) >= 2 && parts[0] == "cloudflare" && parts[1] == "home" ||
+		// Immutable snapshot payloads stay in place; only small manifests enter
+		// the bounded self-update backup and rollback transaction.
+		len(parts) >= 3 && parts[0] == "worker-history" && parts[2] != "index.json" ||
 		len(parts) >= 4 && parts[0] == "cloudflare" && parts[1] == "accounts" && (parts[3] == "home" || parts[3] == "remote.json" || parts[3] == "dns.json" || parts[3] == "dns") ||
 		len(parts) >= 3 && parts[0] == "tunnels" && (parts[2] == "logs" || len(parts) == 3 && parts[2] == "runtime.json")
 }

@@ -11,6 +11,7 @@ const messages: Record<string, string> = {
   upload_too_large: '上传文件超过大小限制。',
   invalid_upload: '上传目录或文件无效，请检查所选文件。',
   invalid_backup: '无效的 CFPanel ZIP 备份，文件、配置或校验不匹配。',
+  worker_history: 'Worker 历史快照无法保存或读取，请检查本机存储。',
   backup_full: '最多保留 5 份备份，请先删除一份再创建或上传。',
   restore_busy: '恢复前请停止全部本机隧道并关闭其自动启动。',
   content_type: '请求格式不正确。',

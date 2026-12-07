@@ -161,6 +161,12 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err != nil {
 		return *record, err
 	}
+	if err := run.Phase("saving_worker_snapshot", true); err != nil {
+		return *record, err
+	}
+	if err := m.saveWorkerSnapshot(record, credential, state, run.ID()); err != nil {
+		return *record, err
+	}
 	if err := run.Phase("updating_worker", false); err != nil {
 		return *record, err
 	}

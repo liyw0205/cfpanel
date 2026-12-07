@@ -58,6 +58,7 @@ type Manager struct {
 	BeforeWorkerResources func() error
 	BeforeWorkerAccess    func() error
 	BeforeWorkerDelete    func() error
+	BeforeWorkerHistory   func() error
 	mu                    sync.Mutex
 	cache                 map[string]Snapshot
 	workers               map[string]WorkerSnapshot

@@ -123,7 +123,14 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 		return nil, err
 	}
 	paths = append(paths, applicationFiles...)
-	if len(paths) > maxCriticalFiles { return nil, errors.New("critical persistence file count exceeds limit") }
+	historyFiles, err := apps.WorkerHistoryIndexFiles(s, maxCriticalFiles)
+	if err != nil {
+		return nil, err
+	}
+	paths = append(paths, historyFiles...)
+	if len(paths) > maxCriticalFiles {
+		return nil, errors.New("critical persistence file count exceeds limit")
+	}
 	result := make(map[string]string, len(paths))
 	for _, name := range paths {
 		if err := ctx.Err(); err != nil {

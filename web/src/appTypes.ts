@@ -29,3 +29,13 @@ export type WorkerDev = { enabled: boolean; previews_enabled: boolean; hostname?
 export type WorkerAccessSnapshot = { scope: string; items: WorkerRoute[]; zone?: WorkerZonesSnapshot['items'][number]; dev?: WorkerDev; record?: WorkerRecord; fingerprint: string; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type WorkerDeletePreview = { name: string; tag: string; etag: string; modifiedAt: string; hasAssets: boolean; fingerprint: string; domains: WorkerDomain[]; routes: WorkerRoute[]; namespaces: { id: string; name: string; class: string; script: string }[]; preserved: WorkerResource[]; dev?: WorkerDev; blockers: string[] }
 export type WorkerDeleteSnapshot = { preview?: WorkerDeletePreview; record?: WorkerRecord; outcome?: 'absent' | 'present' | 'replaced'; checkedAt: string; cacheMiss: boolean; stale: boolean }
+export type WorkerHistoryEntry = {
+  id: string; accountId: string; name: string; createdAt: string
+  versionId: string; deploymentId: string; fingerprint: string
+  bundleSha256: string; settingsSha256: string; moduleCount: number
+  hasAssets: boolean; size: number; sha256: string
+}
+export type WorkerHistoryDetail = {
+  schema: number; id: string; accountId: string; name: string
+  entry: WorkerHistoryEntry; bundle: WorkerBundle; settings: Record<string, unknown>
+}

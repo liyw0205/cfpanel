@@ -44,8 +44,12 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				return
 			}
 			record, err := apps.ParseRecord(recordPath, data)
-			if err != nil || record.Status != "deploying" || record.Update == nil || record.Schema != 4 || a.Config().SchemaVersion != 7 {
+			if err != nil || record.Status != "deploying" || record.Update == nil || record.Schema != 4 || a.Config().SchemaVersion != 11 {
 				t.Errorf("remote mutation preceded durable intent/schema protection: %+v %v", record, err)
+			}
+			history, err := a.Apps.ReadWorkerHistory("legacy", "fixture", record.TaskID)
+			if err != nil || cloudflareapi.WorkerBundleEntry(history.Bundle) != source || history.Entry.VersionID != fmt.Sprintf("version-%d", version) || strings.Contains(string(history.Settings), "secret-fixture") {
+				t.Errorf("remote write preceded complete private snapshot: %v", err)
 			}
 			if r.URL.Query().Get("bindings_inherit") != "strict" {
 				t.Error("strict inheritance not used")
@@ -188,6 +192,21 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 			WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{Bindings: []cloudflareapi.WorkerBindingChange{{Name: "KEY", Type: "secret_text", Action: "set", Value: "new-secret-fixture"}}}}
 	}
 	state := editor()
+	blockedHook := a.Apps.BeforeWorkerHistory
+	a.Apps.BeforeWorkerHistory = func() error { return apps.ErrWorkerHistory }
+	if task := submit(requestFor(state)); task.State != "failed" || mutations != 0 {
+		t.Fatalf("snapshot failure allowed a remote write: %+v", task)
+	}
+	a.Apps.BeforeWorkerHistory = blockedHook
+	if err := a.Store.Write("worker-history", []byte("blocked storage fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if task := submit(requestFor(state)); task.State != "failed" || mutations != 0 {
+		t.Fatalf("snapshot filesystem failure allowed a remote write: %+v", task)
+	}
+	if err := a.Store.Remove("worker-history"); err != nil {
+		t.Fatal(err)
+	}
 	stale := requestFor(state)
 	stale.Fingerprint = strings.Repeat("0", 64)
 	if task := submit(stale); task.State != "failed" || mutations != 0 {
@@ -203,6 +222,11 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 	if source != newSource {
 		t.Fatal("code was not updated")
 	}
+	history, err := a.Apps.WorkerHistory("legacy", "fixture")
+	if err != nil || len(history) != 1 {
+		t.Fatalf("failed/stale request created history: %v", err)
+	}
+	checkWorkerHistoryHTTP(t, s, cookie, csrf, base, history[0])
 	readRecord := func() apps.Record {
 		t.Helper()
 		data, err := a.Store.Read(recordPath, 64<<10)
@@ -259,12 +283,20 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for name := range files {
+			if strings.HasPrefix(name, "worker-history/") {
+				t.Fatal("large snapshots entered configuration ZIP")
+			}
+		}
 		packed, err := backup.Pack(files, "v0.16.0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := a.RestoreBackup(ctx, packed); err != nil {
 			t.Fatalf("pending update backup restore: %v", err)
+		}
+		if _, err := a.Apps.ReadWorkerHistory("legacy", "fixture", history[0].ID); err != nil {
+			t.Fatal("local history lost on configuration restore", err)
 		}
 		if restored := readRecord(); restored.Status != "unknown" || restored.Update.Before.VersionID != record.Update.Before.VersionID {
 			t.Fatal("backup lost unknown update intent")

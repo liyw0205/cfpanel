@@ -48,7 +48,11 @@ func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T
 			mutations++
 			data, err := a.Store.Read(recordPath, 64<<10)
 			record, parseErr := apps.ParseRecord(recordPath, data)
-			if err != nil || parseErr != nil || record.Schema != 4 || record.Status != "deploying" || a.Config().SchemaVersion != 7 {
+			expectedConfigSchema := 7
+			if record.Update != nil {
+				expectedConfigSchema = 11
+			}
+			if err != nil || parseErr != nil || record.Schema != 4 || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema {
 				t.Error("bundle write preceded durable intent/schema protection")
 			}
 			reader, err := r.MultipartReader()

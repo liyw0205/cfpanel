@@ -9,8 +9,55 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/store"
 )
+
+func TestUpdateBacksUpApplicationRecordsAndHistoryManifest(t *testing.T) {
+	s, plan, _ := dataPlanFixture(t)
+	plan.ID = strings.Repeat("f", 24)
+	recordPath := apps.RecordPath("legacy", "workers", "fixture")
+	root := "worker-history/" + strings.Repeat("a", 64)
+	manifestPath, payloadPath := root+"/index.json", root+"/"+strings.Repeat("b", 24)+".json"
+	for name, data := range map[string][]byte{recordPath: []byte(`{"revision":1}`), manifestPath: []byte(`{"schema":1,"items":[]}`), payloadPath: []byte("immutable source and private settings")} {
+		if err := s.Write(name, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var err error
+	plan.Critical, err = persistentIdentity(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.DataBackup, err = captureData(s, plan)
+	if err != nil {
+		t.Fatal("application/history data cannot be backed up for panel update", err)
+	}
+	if plan.Critical[recordPath] == "" || plan.Critical[manifestPath] == "" || plan.Critical[payloadPath] != "" {
+		t.Fatal("incorrect critical scope")
+	}
+	for _, file := range plan.DataBackup.Files {
+		if file.Path == payloadPath {
+			t.Fatal("large immutable payload copied into bounded updater backup")
+		}
+	}
+	if err := s.Write(recordPath, []byte(`{"revision":2}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Write(manifestPath, []byte(`{"schema":2,"items":[]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := criticalMatches(plan.Critical, s); err == nil {
+		t.Fatal("changed history manifest not detected")
+	}
+	if err := restoreData(s, plan); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := s.Read(payloadPath, 1024)
+	if err != nil || string(payload) != "immutable source and private settings" {
+		t.Fatal("rollback modified immutable snapshot payload", err)
+	}
+}
 
 func dataPlanFixture(t *testing.T) (*store.Store, Plan, map[string][]byte) {
 	t.Helper()

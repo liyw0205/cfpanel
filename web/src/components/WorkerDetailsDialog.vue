@@ -11,6 +11,7 @@ import WorkerDomainsPane from './WorkerDomainsPane.vue'
 import WorkerAccessPane from './WorkerAccessPane.vue'
 import WorkerUpdatePane from './WorkerUpdatePane.vue'
 import WorkerDeletePane from './WorkerDeletePane.vue'
+import WorkerHistoryPane from './WorkerHistoryPane.vue'
 
 const props = defineProps<{
   accountId: string
@@ -21,12 +22,13 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
 
 const snapshot = ref<WorkerSnapshot>()
-const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion'>('configuration')
+const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history'>('configuration')
 const domainBusy = ref(false)
 const accessBusy = ref(false)
 const updateBusy = ref(false)
 const deleteBusy = ref(false)
 const editorOpen = ref(false)
+const historyBusy = ref(false), historySource = ref(''), editorGeneration = ref(0)
 const confirmName = ref('')
 const releaseName = ref('')
 const release = ref(false)
@@ -37,7 +39,16 @@ const pending = ref(false)
 const error = ref('')
 const handled = ref('')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value || historyBusy.value)
+const canEdit = computed(() => snapshot.value?.record?.status === 'ready' && !snapshot.value.record.domainIntent && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
+
+function loadHistoryCode(id: string) {
+  if (busy.value || !canEdit.value) return
+  historySource.value = id
+  editorGeneration.value++
+  editorOpen.value = true
+  tab.value = 'update'
+}
 const drifted = computed(() => snapshot.value?.worker && snapshot.value.record?.status === 'ready' && snapshot.value.record.fingerprint !== snapshot.value.worker.fingerprint)
 const recordLabel = computed(() => {
   const record = snapshot.value?.record
@@ -113,11 +124,13 @@ onMounted(async () => {
       <button role="tab" :aria-selected="tab === 'domains'" :class="{ selected: tab === 'domains' }" :disabled="busy" @click="tab = 'domains'">域名</button>
       <button role="tab" :aria-selected="tab === 'routes'" :class="{ selected: tab === 'routes' }" :disabled="busy" @click="tab = 'routes'">路由</button>
       <button role="tab" :aria-selected="tab === 'workers-dev'" :class="{ selected: tab === 'workers-dev' }" :disabled="busy" @click="tab = 'workers-dev'">workers.dev</button>
+      <button role="tab" :aria-selected="tab === 'history'" :class="{ selected: tab === 'history' }" :disabled="busy" @click="tab = 'history'">历史</button>
       <button role="tab" :aria-selected="tab === 'deletion'" :class="{ selected: tab === 'deletion' }" :disabled="busy" @click="tab = 'deletion'"><Trash2 :size="16"/>删除</button>
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAccessPane v-if="tab === 'routes' || tab === 'workers-dev'" :key="tab" :mode="tab" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="accessBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
-    <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; tab = 'configuration'; load()"/></div>
+    <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; historySource = ''; tab = 'configuration'; load()"/></div>
+    <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode"/>
     <WorkerDeletePane v-if="tab === 'deletion'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deleteBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load" @deleted="emit('close')"/>
     <template v-if="tab === 'configuration'">
     <div class="worker-detail-toolbar">

@@ -94,6 +94,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, apps.ErrRecord):
 		status, code, message = 422, "application_state", err.Error()
+	case errors.Is(err, apps.ErrWorkerHistory):
+		status, code, message = 422, "worker_history", err.Error()
 	case errors.Is(err, apps.ErrAccountInUse):
 		status, code, message = 409, "account_in_use", err.Error()
 	case errors.Is(err, apps.ErrWorkerDrift):

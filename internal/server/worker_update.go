@@ -56,6 +56,6 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 			}
 			return map[string]any{"profileId": id, "name": name}, err
 		}
-		return map[string]any{"profileId": id, "name": name, "revision": record.Revision, "versionId": record.Update.ResultVersionID, "deploymentId": record.Update.ResultDeploymentID, "settingsVerified": true, "sourceVerified": true}, nil
+		return map[string]any{"profileId": id, "name": name, "revision": record.Revision, "versionId": record.Update.ResultVersionID, "deploymentId": record.Update.ResultDeploymentID, "snapshotId": run.ID(), "settingsVerified": true, "sourceVerified": true}, nil
 	})
 }

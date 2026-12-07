@@ -84,6 +84,9 @@ func TestWorkerResourceCreationUpdateAndRecovery(t *testing.T) {
 			mutations++
 			data, err := a.Store.Read(recordPath, 64<<10)
 			record, parseErr := apps.ParseRecord(recordPath, data)
+			if record.Update != nil {
+				expectedConfigSchema = 11
+			}
 			if err != nil || parseErr != nil || record.Schema != expectedSchema || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema {
 				t.Error("resource mutation preceded protected durable intent")
 			}

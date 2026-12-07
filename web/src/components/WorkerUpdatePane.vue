@@ -5,15 +5,16 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerBundle, WorkerEditor, WorkerResourceRow } from '../appTypes'
+import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
 
 type BindingRow = { name: string; type: 'plain_text' | 'secret_text'; action: 'keep' | 'set' | 'delete'; value: string; existing: boolean }
-const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean }>()
+const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string }>()
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; busy: [value: boolean]; finished: [] }>()
 const state = ref<WorkerEditor>(), source = ref(''), bindings = ref<BindingRow[]>([]), confirmName = ref('')
+const historyVersion = ref('')
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
 const mode = ref<'source' | 'bindings' | 'resources'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
@@ -49,12 +50,18 @@ async function load() {
     bundle.value = result.bundle || { mainModule: result.moduleName, modules: [{ name: result.moduleName, type: 'esm', content: encodeBytes(new TextEncoder().encode(result.source)) }] }
     originalBundle = JSON.stringify(bundle.value)
     sourceMode.value = bundle.value.modules.length > 1 ? 'bundle' : 'source'
+    if (props.snapshotId) {
+      const historical = await api<WorkerHistoryDetail>(`${base}/history/${encodeURIComponent(props.snapshotId)}`)
+      bundle.value = historical.bundle
+      sourceMode.value = 'bundle'
+      historyVersion.value = historical.entry.versionId
+    }
     bindings.value = result.worker.bindings.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text')
       .map(binding => ({ name: binding.name, type: binding.type as BindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
     resources.value = result.worker.bindings.filter(binding=>['kv_namespace','d1','r2_bucket'].includes(binding.type)).map(binding=>({name:binding.name,type:binding.type,resource:binding.resource || '',jurisdiction:binding.jurisdiction || '',action:'keep',existing:true,editable:!!binding.resourceEditable}))
     confirmName.value = ''
     requestBody = ''; requestKey = ''
-  } catch (cause) { error.value = presentError(cause) }
+  } catch (cause) { state.value = undefined; error.value = presentError(cause) }
   finally { loading.value = false }
 }
 
@@ -134,6 +141,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
     <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || changed" @click="load"><RefreshCw :size="18"/></button>
   </div>
   <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
+  <p v-if="state && historyVersion" class="notice">代码草稿来自历史版本 {{ historyVersion }}；变量、Secret、资源绑定和其他配置默认使用当前线上值。</p>
   <form v-if="state" @submit.prevent="submit" @invalid.capture="showInvalid"><fieldset class="settings-fields form-stack" :disabled="busy">
     <div class="tunnel-modes" role="tablist" aria-label="编辑内容">
       <button type="button" role="tab" :aria-selected="mode === 'source'" :class="{ selected: mode === 'source' }" @click="mode = 'source'">代码</button>
