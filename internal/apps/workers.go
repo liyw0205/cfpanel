@@ -53,6 +53,7 @@ type Record struct {
 type WorkerIntent struct {
 	UploadAccepted     bool                  `json:"uploadAccepted,omitempty"`
 	SourceSHA256       string                `json:"sourceSha256"`
+	BundleSHA256       string                `json:"bundleSha256,omitempty"`
 	CompatibilityDate  string                `json:"compatibilityDate"`
 	CompatibilityFlags []string              `json:"compatibilityFlags,omitempty"`
 	Bindings           []WorkerBindingIntent `json:"bindings,omitempty"`
@@ -83,10 +84,13 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 3) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 4) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
+		if record.Intent.BundleSHA256 != "" && (record.Schema < 4 || !ValidFingerprint(record.Intent.BundleSHA256)) {
+			return Record{}, ErrRecord
+		}
 		if !recordIDPattern.MatchString(record.Intent.SourceSHA256) || !validIntentBindings(record.Intent.Bindings) || len(record.Intent.CompatibilityFlags) > 32 {
 			return Record{}, ErrRecord
 		}
@@ -101,6 +105,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && (record.Schema < 3 || !validWorkerUpdateState(record.Update, status)) {
+		return Record{}, ErrRecord
+	}
+	if record.Update != nil && (record.Update.BundleSHA256 != "" || record.Update.Before.BundleSHA256 != "") && record.Schema < 4 {
 		return Record{}, ErrRecord
 	}
 	record.Status = status
@@ -334,9 +341,7 @@ func (m *Manager) RefreshWorker(ctx context.Context, id, name string) (WorkerSna
 		}
 	}
 	if record != nil && record.Update == nil && record.Ownership == "created" && (record.Status == "unknown" || record.Status == "deploying") && workerMatchesIntent(worker, record.Intent) && intentVerifiable(record.Intent) {
-		sourceHash, sourceErr := m.Client.WorkerSourceHash(ctx, credential.Token, profile.AccountID, name)
-		// A failed code read must not hide the configuration needed for explicit adoption.
-		verified = sourceErr == nil && sourceHash == record.Intent.SourceSHA256
+		verified = m.verifyCreatedWorkerCode(ctx, credential.Token, profile.AccountID, name, record.Intent) == nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -422,6 +427,17 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 }
 
 func (m *Manager) CreateWorker(ctx context.Context, id, name, source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, taskID string, run *tasks.Run) (Record, error) {
+	return m.createWorker(ctx, id, name, source, compatibilityDate, flags, bindings, nil, taskID, run)
+}
+
+func (m *Manager) CreateWorkerBundle(ctx context.Context, id, name string, bundle cloudflareapi.WorkerBundle, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, taskID string, run *tasks.Run) (Record, error) {
+	if err := cloudflareapi.ValidateWorkerBundle(bundle); err != nil {
+		return Record{}, err
+	}
+	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, taskID, run)
+}
+
+func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, bundle *cloudflareapi.WorkerBundle, taskID string, run *tasks.Run) (Record, error) {
 	if cloudflareapi.ValidateWorkerUpload(name, source, compatibilityDate, flags, bindings) != nil || !taskIDPattern.MatchString(taskID) {
 		return Record{}, ErrInput
 	}
@@ -466,12 +482,20 @@ func (m *Manager) CreateWorker(ctx context.Context, id, name, source, compatibil
 				return err
 			}
 		}
+		if bundle != nil && m.BeforeWorkerBundle != nil {
+			if err := m.BeforeWorkerBundle(); err != nil {
+				return err
+			}
+		}
 		if err := run.Phase("uploading_worker", false); err != nil {
 			return err
 		}
 		now := time.Now().UTC()
 		intent := makeWorkerIntent(source, compatibilityDate, flags, bindings)
 		saved = Record{Schema: 1, ProfileID: id, AccountID: profile.AccountID, Provider: "workers", Name: name, Ownership: "created", Status: "deploying", TaskID: taskID, Revision: 1, Fingerprint: strings.Repeat("0", 64), Intent: &intent, CreatedAt: now, UpdatedAt: now}
+		if bundle != nil {
+			saved.Schema, saved.Intent.BundleSHA256 = 4, cloudflareapi.WorkerBundleHash(*bundle)
+		}
 		if previous != nil {
 			saved.CreatedAt, saved.Revision = previous.CreatedAt, previous.Revision+1
 		}
@@ -482,7 +506,13 @@ func (m *Manager) CreateWorker(ctx context.Context, id, name, source, compatibil
 		return saved, err
 	}
 	err = func() error {
-		if err := m.Client.CreateWorker(ctx, credential.Token, profile.AccountID, name, source, compatibilityDate, flags, bindings); err != nil {
+		var uploadErr error
+		if bundle != nil {
+			uploadErr = m.Client.CreateWorkerBundle(ctx, credential.Token, profile.AccountID, name, *bundle, compatibilityDate, flags, bindings)
+		} else {
+			uploadErr = m.Client.CreateWorker(ctx, credential.Token, profile.AccountID, name, source, compatibilityDate, flags, bindings)
+		}
+		if err := uploadErr; err != nil {
 			if isDefiniteWorkerRejection(err) {
 				saved.Status, saved.UpdatedAt = "failed", time.Now().UTC()
 				return errors.Join(err, m.saveWorkerOutcome(&saved, credential))
@@ -503,12 +533,8 @@ func (m *Manager) CreateWorker(ctx context.Context, id, name, source, compatibil
 			}
 			return m.markWorkerOutcomeUnknown(&saved, credential, err)
 		}
-		sourceHash, err := m.Client.WorkerSourceHash(ctx, credential.Token, profile.AccountID, name)
-		if err != nil {
+		if err := m.verifyCreatedWorkerCode(ctx, credential.Token, profile.AccountID, name, saved.Intent); err != nil {
 			return m.markWorkerOutcomeUnknown(&saved, credential, err)
-		}
-		if sourceHash != saved.Intent.SourceSHA256 {
-			return m.markWorkerOutcomeUnknown(&saved, credential, ErrWorkerDrift)
 		}
 		saved.Status, saved.TaskID, saved.Fingerprint, saved.UpdatedAt = "ready", "", worker.Fingerprint, time.Now().UTC()
 		if err := m.saveWorkerOutcome(&saved, credential); err != nil {
@@ -556,6 +582,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 4 && m.BeforeWorkerBundle != nil {
+			if err := m.BeforeWorkerBundle(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -593,6 +624,27 @@ func intentVerifiable(intent *WorkerIntent) bool {
 		}
 	}
 	return true
+}
+
+func (m *Manager) verifyCreatedWorkerCode(ctx context.Context, token, accountID, name string, intent *WorkerIntent) error {
+	if intent.BundleSHA256 != "" {
+		state, err := m.Client.ReadWorkerEditState(ctx, token, accountID, name)
+		if err != nil {
+			return err
+		}
+		if state.BundleSHA256 != intent.BundleSHA256 || !workerMatchesIntent(state.Worker, intent) {
+			return ErrWorkerDrift
+		}
+		return nil
+	}
+	digest, err := m.Client.WorkerSourceHash(ctx, token, accountID, name)
+	if err != nil {
+		return err
+	}
+	if digest != intent.SourceSHA256 {
+		return ErrWorkerDrift
+	}
+	return nil
 }
 
 func makeWorkerIntent(source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding) WorkerIntent {

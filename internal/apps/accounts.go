@@ -54,6 +54,7 @@ type Manager struct {
 	BeforeRecordWrite  func() error
 	BeforeDomainWrite  func() error
 	BeforeWorkerUpdate func() error
+	BeforeWorkerBundle func() error
 	mu                 sync.Mutex
 	cache              map[string]Snapshot
 	workers            map[string]WorkerSnapshot

@@ -7,11 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"path"
 	"regexp"
 	"slices"
@@ -36,18 +32,21 @@ type WorkerBindingChange struct {
 
 type WorkerUpdateInput struct {
 	Source   *string               `json:"source,omitempty"`
+	Bundle   *WorkerBundle         `json:"bundle,omitempty"`
 	Bindings []WorkerBindingChange `json:"bindings"`
 }
 
 type WorkerEditState struct {
-	Worker         Worker `json:"worker"`
-	Source         string `json:"source"`
-	ModuleName     string `json:"moduleName"`
-	VersionID      string `json:"versionId"`
-	DeploymentID   string `json:"deploymentId"`
-	Fingerprint    string `json:"fingerprint"`
-	SourceSHA256   string `json:"sourceSha256"`
-	SettingsSHA256 string `json:"settingsSha256"`
+	Worker         Worker       `json:"worker"`
+	Source         string       `json:"source"`
+	ModuleName     string       `json:"moduleName"`
+	VersionID      string       `json:"versionId"`
+	DeploymentID   string       `json:"deploymentId"`
+	Fingerprint    string       `json:"fingerprint"`
+	SourceSHA256   string       `json:"sourceSha256"`
+	SettingsSHA256 string       `json:"settingsSha256"`
+	Bundle         WorkerBundle `json:"bundle"`
+	BundleSHA256   string       `json:"bundleSha256"`
 }
 
 // This contains plaintext inputs and must never be serialized to tasks or state files.
@@ -55,14 +54,18 @@ type WorkerUpdatePlan struct {
 	SourceSHA256    string
 	SettingsSHA256  string
 	NeedsAcceptance bool
-	source          string
-	moduleName      string
+	BundleSHA256    string
+	MainModule      string
+	bundle          WorkerBundle
 	metadata        map[string]json.RawMessage
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && len(input.Bindings) == 0 || len(input.Bindings) > 100 {
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 || len(input.Bindings) > 100 {
 		return errors.New("请填写要更新的代码或变量")
+	}
+	if input.Bundle != nil && (input.Source != nil || ValidateWorkerBundle(*input.Bundle) != nil) {
+		return ErrWorkerBundle
 	}
 	if input.Source != nil && (strings.TrimSpace(*input.Source) == "" || !utf8.ValidString(*input.Source) || len(*input.Source) > MaxWorkerSourceSize) {
 		return errors.New("JavaScript 必须是非空 UTF-8 文本，且不超过 16 MiB")
@@ -192,7 +195,7 @@ func (c *Client) ReadWorkerEditState(ctx context.Context, token, accountID, name
 	if err != nil {
 		return WorkerEditState{}, err
 	}
-	source, module, err := c.readSingleWorkerModule(ctx, token, accountID, name)
+	bundle, err := c.ReadWorkerBundle(ctx, token, accountID, name)
 	if err != nil {
 		return WorkerEditState{}, err
 	}
@@ -215,66 +218,16 @@ func (c *Client) ReadWorkerEditState(ctx context.Context, token, accountID, name
 	if latestVersion != version || latestDeployment != deployment {
 		return WorkerEditState{}, ErrWorkerUpdateChanged
 	}
-	state := WorkerEditState{Worker: worker, Source: source, ModuleName: module, VersionID: version, DeploymentID: deployment}
+	source := WorkerBundleEntry(bundle)
+	state := WorkerEditState{Worker: worker, Source: source, ModuleName: bundle.MainModule, VersionID: version, DeploymentID: deployment, Bundle: bundle, BundleSHA256: WorkerBundleHash(bundle)}
 	state.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
 	state.SettingsSHA256 = digest
-	state.Fingerprint = workerDigest([]string{worker.Fingerprint, digest, workerDigest(source), module, version, deployment})
+	state.Fingerprint = workerDigest([]string{worker.Fingerprint, digest, state.BundleSHA256, version, deployment})
 	return state, nil
 }
 
-func (c *Client) readSingleWorkerModule(ctx context.Context, token, accountID, name string) (string, string, error) {
-	endpoint, err := workerEndpoint(accountID, name)
-	if err != nil {
-		return "", "", err
-	}
-	response, err := c.request(ctx, token, http.MethodGet, endpoint, "", nil, http.Header{"Accept": {"application/javascript"}})
-	if err != nil {
-		return "", "", err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return "", "", &Error{Status: response.StatusCode}
-	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, MaxWorkerSourceSize+(64<<10)+1))
-	if err != nil || len(data) > MaxWorkerSourceSize+(64<<10) {
-		return "", "", ErrWorkerUpdateUnsupported
-	}
-	media, params, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil {
-		return "", "", ErrWorkerUpdateUnsupported
-	}
-	module := "index.js"
-	switch media {
-	case "application/javascript", "text/javascript", "application/javascript+module":
-	case "multipart/form-data":
-		reader := multipart.NewReader(bytes.NewReader(data), params["boundary"])
-		part, err := reader.NextPart()
-		if err != nil {
-			return "", "", ErrWorkerUpdateUnsupported
-		}
-		module = part.FormName()
-		kind, _, mediaErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		if mediaErr != nil || kind != "application/javascript+module" && kind != "text/javascript+module" || !ValidWorkerModuleName(module) {
-			return "", "", ErrWorkerUpdateUnsupported
-		}
-		data, err = io.ReadAll(part)
-		if err != nil {
-			return "", "", ErrWorkerUpdateUnsupported
-		}
-		if _, err := reader.NextPart(); err != io.EOF {
-			return "", "", ErrWorkerUpdateUnsupported
-		}
-	default:
-		return "", "", ErrWorkerUpdateUnsupported
-	}
-	if len(data) > MaxWorkerSourceSize || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" {
-		return "", "", ErrWorkerUpdateUnsupported
-	}
-	return string(data), module, nil
-}
-
 func ValidWorkerModuleName(name string) bool {
-	if name == "" || len(name) > 240 || name == "metadata" || path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") {
+	if name == "" || len(name) > 240 || name == "metadata" || name == "." || !utf8.ValidString(name) || strings.Contains(name, ":") || path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") {
 		return false
 	}
 	for _, char := range name {
@@ -328,10 +281,25 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		}
 		changes[change.Name] = change
 	}
-	plan := WorkerUpdatePlan{source: state.Source, moduleName: state.ModuleName, metadata: metadata}
-	if input.Source != nil {
-		plan.source = *input.Source
+	bundle := state.Bundle
+	if len(bundle.Modules) == 0 {
+		bundle = SingleWorkerBundle(state.ModuleName, state.Source)
 	}
+	bundle.Modules = append([]WorkerModule(nil), bundle.Modules...)
+	if input.Source != nil {
+		for i := range bundle.Modules {
+			if bundle.Modules[i].Name == bundle.MainModule {
+				bundle.Modules[i].Content = []byte(*input.Source)
+			}
+		}
+	}
+	if input.Bundle != nil {
+		bundle = *input.Bundle
+	}
+	if err := ValidateWorkerBundle(bundle); err != nil {
+		return WorkerUpdatePlan{}, err
+	}
+	plan := WorkerUpdatePlan{bundle: bundle, metadata: metadata, MainModule: bundle.MainModule, BundleSHA256: WorkerBundleHash(bundle)}
 	uploadBindings := []map[string]string{}
 	expectedBindings := map[string]json.RawMessage{}
 	names := make([]string, 0, len(bindings)+len(changes))
@@ -370,7 +338,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
 	}
 	metadata["bindings"], _ = json.Marshal(uploadBindings)
-	metadata["main_module"], _ = json.Marshal(state.ModuleName)
+	metadata["main_module"], _ = json.Marshal(bundle.MainModule)
 	metadata["keep_assets"] = json.RawMessage("true")
 	expected := make([]json.RawMessage, 0, len(expectedBindings))
 	for _, name := range names {
@@ -384,40 +352,17 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	if err != nil {
 		return WorkerUpdatePlan{}, err
 	}
-	plan.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(plan.source)))
+	plan.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(WorkerBundleEntry(bundle))))
 	return plan, nil
 }
 
 func (c *Client) UploadWorkerUpdate(ctx context.Context, token, accountID, name string, plan WorkerUpdatePlan) error {
 	endpoint, err := workerEndpoint(accountID, name)
-	if err != nil || token == "" || !ValidWorkerModuleName(plan.moduleName) || len(plan.metadata) == 0 || len(plan.source) > MaxWorkerSourceSize {
+	if err != nil || token == "" || len(plan.metadata) == 0 {
 		return ErrWorkerUpdateUnsupported
 	}
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	part, err := writer.CreateFormField("metadata")
-	if err != nil {
-		return err
-	}
-	if err := json.NewEncoder(part).Encode(plan.metadata); err != nil {
-		return err
-	}
-	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": plan.moduleName, "filename": plan.moduleName}))
-	header.Set("Content-Type", "application/javascript+module")
-	part, err = writer.CreatePart(header)
-	if err != nil {
-		return err
-	}
-	if _, err := io.WriteString(part, plan.source); err != nil {
-		return err
-	}
-	if err := writer.Close(); err != nil {
-		return err
-	}
 	// Strict inheritance makes missing bindings a rejection rather than a silent deletion.
-	_, err = c.do(ctx, token, http.MethodPut, endpoint+"?bindings_inherit=strict", writer.FormDataContentType(), &body, nil, nil)
-	return err
+	return c.uploadWorkerBundle(ctx, token, endpoint+"?bindings_inherit=strict", plan.metadata, plan.bundle, nil)
 }
 
 func WorkerUpdateMatches(state WorkerEditState, sourceSHA256, settingsSHA256 string) bool {

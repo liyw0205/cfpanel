@@ -5,22 +5,35 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerEditor } from '../appTypes'
+import type { WorkerBundle, WorkerEditor } from '../appTypes'
+import WorkerBundleEditor from './WorkerBundleEditor.vue'
+import { encodeBytes, validateBundle } from '../workerBundle.mjs'
 
 type BindingRow = { name: string; type: 'plain_text' | 'secret_text'; action: 'keep' | 'set' | 'delete'; value: string; existing: boolean }
 const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean }>()
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; busy: [value: boolean]; finished: [] }>()
 const state = ref<WorkerEditor>(), source = ref(''), bindings = ref<BindingRow[]>([]), confirmName = ref('')
+const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
+const sourceMode = ref<'source' | 'bundle'>('source')
 const mode = ref<'source' | 'bindings'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
 const fileInput = ref<HTMLInputElement>()
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value))
+const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
-const changed = computed(() => !!state.value && (source.value !== state.value.source || changes.value.length > 0))
+const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
+const changed = computed(() => codeChanged.value || changes.value.length > 0)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
 const resourceCount = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text'].includes(binding.type)).length || 0)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
 let finishedTask = '', requestKey = '', requestBody = ''
+let originalBundle = ''
+
+function openBundle() {
+  if (sourceMode.value === 'source' && state.value && source.value !== state.value.source) {
+    bundle.value = { ...bundle.value, modules: bundle.value.modules.map(file => file.name === bundle.value.mainModule ? { ...file, content: encodeBytes(new TextEncoder().encode(source.value)) } : file) }
+  }
+  sourceMode.value = 'bundle'
+}
 
 async function load() {
   if (busy.value) return
@@ -30,6 +43,9 @@ async function load() {
     const result = await api<WorkerEditor>(`${base}/edit`)
     state.value = result
     source.value = result.source
+    bundle.value = result.bundle || { mainModule: result.moduleName, modules: [{ name: result.moduleName, type: 'esm', content: encodeBytes(new TextEncoder().encode(result.source)) }] }
+    originalBundle = JSON.stringify(bundle.value)
+    sourceMode.value = bundle.value.modules.length > 1 ? 'bundle' : 'source'
     bindings.value = result.worker.bindings.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text')
       .map(binding => ({ name: binding.name, type: binding.type as BindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
     confirmName.value = ''
@@ -59,13 +75,14 @@ async function submit() {
   error.value = ''
   const body = {
     confirmName: confirmName.value, revision: state.value.revision, fingerprint: state.value.fingerprint,
-    ...(source.value !== state.value.source ? { source: source.value } : {}),
+    ...(codeChanged.value ? sourceMode.value === 'bundle' ? { bundle: bundle.value } : { source: source.value } : {}),
     bindings: changes.value.map(binding => binding.action === 'delete'
       ? { name: binding.name, action: 'delete' }
       : { name: binding.name.trim(), action: 'set', type: binding.type, value: binding.value }),
   }
   try {
-    if (body.source !== undefined && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
+    if ('source' in body && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
+    if ('bundle' in body && body.bundle && validateBundle(body.bundle)) throw new Error(validateBundle(body.bundle))
     const serialized = JSON.stringify(body)
     if (!requestKey || serialized !== requestBody) {
       requestBody = serialized
@@ -100,7 +117,7 @@ function finish(result: Task) {
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) finish(result) })
 watch(busy, value => emit('busy', value), { immediate: true })
 onMounted(load)
-onUnmounted(() => { source.value = ''; bindings.value = []; requestBody = ''; emit('busy', false) })
+onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; bindings.value = []; requestBody = ''; emit('busy', false) })
 </script>
 
 <template>
@@ -115,8 +132,12 @@ onUnmounted(() => { source.value = ''; bindings.value = []; requestBody = ''; em
       <button type="button" role="tab" :aria-selected="mode === 'bindings'" :class="{ selected: mode === 'bindings' }" @click="mode = 'bindings'">环境变量与 Secret</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :disabled="busy" @busy="bundleBusy = $event"/>
+      <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>{{ state.moduleName }}<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
+      <button type="button" class="quiet" @click="openBundle"><Plus :size="17"/>管理模块文件</button>
+      </template>
     </div>
     <div v-show="mode === 'bindings'" class="form-stack">
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="bindings.push({ name: '', type: 'plain_text', action: 'set', value: '', existing: false })"><Plus :size="17"/>添加</button></div>
@@ -131,9 +152,9 @@ onUnmounted(() => { source.value = ''; bindings.value = []; requestBody = ''; em
       <p v-if="resourceCount" class="meta">{{ resourceCount }} 项资源或其他绑定保持原配置</p>
     </div>
     <p v-if="removed.length" class="notice">将删除：{{ removed.join('、') }}</p>
-    <p class="meta">{{ source !== state.source ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · 兼容日期 {{ state.worker.compatibilityDate }}</p>
+    <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · 兼容日期 {{ state.worker.compatibilityDate }}</p>
     <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !changed || confirmName !== workerName"><Save :size="18"/>更新并部署</button></div>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
   </fieldset></form>
 </template>
 

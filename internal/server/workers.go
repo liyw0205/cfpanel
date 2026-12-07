@@ -22,12 +22,20 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		Name               string                        `json:"name"`
 		ConfirmName        string                        `json:"confirmName"`
 		Source             string                        `json:"source"`
+		Bundle             *cloudflareapi.WorkerBundle   `json:"bundle,omitempty"`
 		CompatibilityDate  string                        `json:"compatibilityDate"`
 		CompatibilityFlags []string                      `json:"compatibilityFlags"`
 		Bindings           []cloudflareapi.UploadBinding `json:"bindings"`
 	}
 	if !decodeLimit(w, r, &body, 100<<20) {
 		return
+	}
+	if body.Bundle != nil {
+		if body.Source != "" || cloudflareapi.ValidateWorkerBundle(*body.Bundle) != nil {
+			fail(w, 400, "invalid_input", cloudflareapi.ErrWorkerBundle.Error())
+			return
+		}
+		body.Source = cloudflareapi.WorkerBundleEntry(*body.Bundle)
 	}
 	if body.ConfirmName != body.Name || cloudflareapi.ValidateWorkerUpload(body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings) != nil {
 		fail(w, 400, "invalid_input", "请确认 Worker 名称，并检查 JavaScript、兼容日期和绑定配置")
@@ -40,13 +48,22 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		bindingsForLog = append(bindingsForLog, map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:])})
 	}
 	params := map[string]any{"name": body.Name, "sourceSha256": hex.EncodeToString(sourceHash[:]), "compatibilityDate": body.CompatibilityDate, "compatibilityFlags": body.CompatibilityFlags, "bindings": bindingsForLog}
+	if body.Bundle != nil {
+		params["bundleSha256"] = cloudflareapi.WorkerBundleHash(*body.Bundle)
+	}
 	s.startTask(w, r, "apps.worker.create", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		if err := run.Phase("checking_worker_name", true); err != nil {
 			return nil, err
 		}
-		record, err := s.App.Apps.CreateWorker(ctx, id, body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
+		var record apps.Record
+		var err error
+		if body.Bundle != nil {
+			record, err = s.App.Apps.CreateWorkerBundle(ctx, id, body.Name, *body.Bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
+		} else {
+			record, err = s.App.Apps.CreateWorker(ctx, id, body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
+		}
 		if err != nil {
 			var partial *tasks.PartialError
 			if errors.As(err, &partial) {

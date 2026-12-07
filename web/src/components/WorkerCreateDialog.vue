@@ -6,6 +6,9 @@ import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
+import WorkerBundleEditor from './WorkerBundleEditor.vue'
+import type { WorkerBundle } from '../appTypes'
+import { validateBundle } from '../workerBundle.mjs'
 
 type BindingInput = { name: string; type: 'plain_text' | 'secret_text'; value: string }
 const props = defineProps<{ accountId: string; tasks: Task[]; maintenance?: boolean }>()
@@ -15,8 +18,11 @@ const name = ref(''), confirmName = ref(''), source = ref(''), compatibilityDate
 const flags = ref(''), bindings = ref<BindingInput[]>([]), submitting = ref(false), taskId = ref(''), error = ref('')
 const fileInput = ref<HTMLInputElement>()
 const pending = ref(false)
+const sourceMode = ref<'source' | 'bundle'>('source'), bundleBusy = ref(false)
+const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] })
+const sourceValid = computed(() => sourceMode.value === 'source' ? !!source.value.trim() : !validateBundle(bundle.value))
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value)
 let finishedTask = ''
 let requestKey = '', requestBody = ''
 
@@ -38,13 +44,14 @@ async function submit() {
   error.value = ''
   const body = {
     name: name.value.trim(), confirmName: confirmName.value,
-    source: source.value,
+    ...(sourceMode.value === 'bundle' ? { bundle: bundle.value } : { source: source.value }),
     compatibilityDate: compatibilityDate.value,
     compatibilityFlags: flags.value.split(',').map(value => value.trim()).filter(Boolean),
     bindings: bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })),
   }
   try {
-    if (new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
+    if ('source' in body && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
+    if ('bundle' in body && validateBundle(body.bundle)) throw new Error(validateBundle(body.bundle))
     const serialized = JSON.stringify(body)
     if (!requestKey || serialized !== requestBody) { requestBody = serialized; requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('') }
     const result = await api<Task>(`apps/accounts/${encodeURIComponent(props.accountId)}/workers`, 'POST', body, requestKey)
@@ -90,8 +97,12 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; re
         <label>兼容日期<input v-model="compatibilityDate" type="date" required/></label>
       </div>
       <label>再次输入名称确认<input v-model="confirmName" required maxlength="63" autocomplete="off" spellcheck="false"/></label>
+      <div class="tunnel-modes" role="tablist" aria-label="Worker 代码来源"><button type="button" role="tab" :aria-selected="sourceMode === 'source'" :class="{ selected: sourceMode === 'source' }" @click="sourceMode = 'source'">单文件代码</button><button type="button" role="tab" :aria-selected="sourceMode === 'bundle'" :class="{ selected: sourceMode === 'bundle' }" @click="sourceMode = 'bundle'">多模块产物</button></div>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :disabled="busy" @busy="bundleBusy = $event"/>
+      <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>Module JavaScript<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
+      </template>
       <label>兼容标记<input v-model="flags" placeholder="nodejs_compat" autocomplete="off" spellcheck="false"/></label>
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="addBinding"><Plus :size="17"/>添加</button></div>
       <div v-for="(binding, index) in bindings" :key="index" class="worker-binding-editor">
@@ -101,7 +112,7 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; re
         <button class="icon-button quiet danger" type="button" title="移除变量" :aria-label="`移除第 ${index + 1} 个变量`" @click="bindings.splice(index, 1)"><Trash2 :size="18"/></button>
       </div>
       <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
-      <div class="form-actions"><button class="primary" :disabled="busy || !name.trim() || confirmName !== name.trim() || !source.trim()"><ShieldCheck :size="18"/>创建并部署</button></div>
+      <div class="form-actions"><button class="primary" :disabled="busy || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
     </fieldset></form>
   </EditorDialog>
 </template>

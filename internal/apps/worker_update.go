@@ -16,6 +16,7 @@ type WorkerVersionSnapshot struct {
 	DeploymentID   string `json:"deploymentId"`
 	SourceSHA256   string `json:"sourceSha256"`
 	SettingsSHA256 string `json:"settingsSha256"`
+	BundleSHA256   string `json:"bundleSha256,omitempty"`
 }
 
 type WorkerUpdateState struct {
@@ -23,6 +24,7 @@ type WorkerUpdateState struct {
 	ModuleName         string                `json:"moduleName"`
 	SourceSHA256       string                `json:"sourceSha256"`
 	SettingsSHA256     string                `json:"settingsSha256"`
+	BundleSHA256       string                `json:"bundleSha256,omitempty"`
 	HadAssets          bool                  `json:"hadAssets"`
 	NeedsAcceptance    bool                  `json:"needsAcceptance"`
 	UploadAccepted     bool                  `json:"uploadAccepted"`
@@ -33,6 +35,9 @@ type WorkerUpdateState struct {
 }
 
 func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if update.BundleSHA256 != "" && (!ValidFingerprint(update.BundleSHA256) || !ValidFingerprint(update.Before.BundleSHA256)) || update.Before.BundleSHA256 != "" && update.BundleSHA256 == "" {
+		return false
+	}
 	if !cloudflareapi.ValidWorkerVersionID(update.Before.VersionID) || !cloudflareapi.ValidWorkerVersionID(update.Before.DeploymentID) || !ValidFingerprint(update.Before.SourceSHA256) || !ValidFingerprint(update.Before.SettingsSHA256) || !ValidFingerprint(update.SourceSHA256) || !ValidFingerprint(update.SettingsSHA256) || update.StartedAt.IsZero() || !cloudflareapi.ValidWorkerModuleName(update.ModuleName) {
 		return false
 	}
@@ -140,10 +145,10 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := run.Phase("updating_worker", false); err != nil {
 		return *record, err
 	}
-	record.Schema, record.Status, record.TaskID = 3, "deploying", run.ID()
+	record.Schema, record.Status, record.TaskID = 4, "deploying", run.ID()
 	record.Update = &WorkerUpdateState{
-		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256},
-		ModuleName: state.ModuleName, SourceSHA256: plan.SourceSHA256, SettingsSHA256: plan.SettingsSHA256,
+		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256, BundleSHA256: state.BundleSHA256},
+		ModuleName: plan.MainModule, SourceSHA256: plan.SourceSHA256, SettingsSHA256: plan.SettingsSHA256, BundleSHA256: plan.BundleSHA256,
 		HadAssets: state.Worker.HasAssets, NeedsAcceptance: plan.NeedsAcceptance, StartedAt: time.Now().UTC(),
 	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
@@ -179,6 +184,9 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 		return nil, err
 	}
 	if state.ModuleName != update.ModuleName || state.VersionID == update.Before.VersionID || update.HadAssets && !state.Worker.HasAssets || !cloudflareapi.WorkerUpdateMatches(state, update.SourceSHA256, update.SettingsSHA256) {
+		return nil, cloudflareapi.ErrWorkerUpdateChanged
+	}
+	if update.BundleSHA256 != "" && state.BundleSHA256 != update.BundleSHA256 || update.BundleSHA256 == "" && len(state.Bundle.Modules) != 1 {
 		return nil, cloudflareapi.ErrWorkerUpdateChanged
 	}
 	next := *record

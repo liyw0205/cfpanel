@@ -11,7 +11,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/textproto"
 	"net/url"
 	"regexp"
 	"strings"
@@ -84,11 +83,18 @@ func ValidateWorkerUpload(name, source, compatibilityDate string, flags []string
 }
 
 func (c *Client) CreateWorker(ctx context.Context, token, accountID, name, source, compatibilityDate string, flags []string, bindings []UploadBinding) error {
+	return c.CreateWorkerBundle(ctx, token, accountID, name, SingleWorkerBundle("index.js", source), compatibilityDate, flags, bindings)
+}
+
+func (c *Client) CreateWorkerBundle(ctx context.Context, token, accountID, name string, bundle WorkerBundle, compatibilityDate string, flags []string, bindings []UploadBinding) error {
 	endpoint, err := workerEndpoint(accountID, name)
 	if err != nil || token == "" {
 		return errors.New("invalid Worker deployment input")
 	}
-	if err := ValidateWorkerUpload(name, source, compatibilityDate, flags, bindings); err != nil {
+	if err := ValidateWorkerUpload(name, WorkerBundleEntry(bundle), compatibilityDate, flags, bindings); err != nil {
+		return err
+	}
+	if err := ValidateWorkerBundle(bundle); err != nil {
 		return err
 	}
 	metadataBindings := make([]map[string]string, 0, len(bindings))
@@ -101,32 +107,8 @@ func (c *Client) CreateWorker(ctx context.Context, token, accountID, name, sourc
 		CompatibilityDate  string              `json:"compatibility_date"`
 		CompatibilityFlags []string            `json:"compatibility_flags,omitempty"`
 		Bindings           []map[string]string `json:"bindings,omitempty"`
-	}{MainModule: "index.js", CompatibilityDate: compatibilityDate, CompatibilityFlags: flags, Bindings: metadataBindings}
-
-	var body bytes.Buffer
-	multipartWriter := multipart.NewWriter(&body)
-	metadataPart, err := multipartWriter.CreateFormField("metadata")
-	if err != nil {
-		return errors.New("could not prepare Worker deployment")
-	}
-	if err := json.NewEncoder(metadataPart).Encode(metadata); err != nil {
-		return errors.New("could not prepare Worker deployment")
-	}
-	moduleHeader := make(textproto.MIMEHeader)
-	moduleHeader.Set("Content-Disposition", `form-data; name="index.js"; filename="index.js"`)
-	moduleHeader.Set("Content-Type", "application/javascript+module")
-	modulePart, err := multipartWriter.CreatePart(moduleHeader)
-	if err != nil {
-		return errors.New("could not prepare Worker deployment")
-	}
-	if _, err := modulePart.Write([]byte(source)); err != nil {
-		return errors.New("could not prepare Worker deployment")
-	}
-	if err := multipartWriter.Close(); err != nil {
-		return errors.New("could not prepare Worker deployment")
-	}
-	_, err = c.do(ctx, token, http.MethodPut, endpoint, multipartWriter.FormDataContentType(), &body, http.Header{"If-None-Match": {"*"}}, nil)
-	return err
+	}{MainModule: bundle.MainModule, CompatibilityDate: compatibilityDate, CompatibilityFlags: flags, Bindings: metadataBindings}
+	return c.uploadWorkerBundle(ctx, token, endpoint, metadata, bundle, http.Header{"If-None-Match": {"*"}})
 }
 
 // WorkerSourceHash reads only the single-module format deployed by this panel.

@@ -102,6 +102,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "worker_update_conflict", err.Error()
 	case errors.Is(err, cloudflareapi.ErrWorkerUpdateUnsupported):
 		status, code, message = 422, "worker_update_unsupported", err.Error()
+	case errors.Is(err, cloudflareapi.ErrWorkerBundle):
+		status, code, message = 422, "worker_bundle_invalid", err.Error()
 	case errors.Is(err, apps.ErrWorkerExists), errors.Is(err, apps.ErrWorkerPending):
 		status, code, message = 409, "worker_conflict", err.Error()
 	case errors.Is(err, apps.ErrDomainPending), errors.Is(err, apps.ErrWorkerUnmanaged), errors.Is(err, cloudflareapi.ErrDomainConflict):

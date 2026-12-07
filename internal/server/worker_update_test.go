@@ -44,7 +44,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				return
 			}
 			record, err := apps.ParseRecord(recordPath, data)
-			if err != nil || record.Status != "deploying" || record.Update == nil || record.Schema != 3 || a.Config().SchemaVersion != 6 {
+			if err != nil || record.Status != "deploying" || record.Update == nil || record.Schema != 4 || a.Config().SchemaVersion != 7 {
 				t.Errorf("remote mutation preceded durable intent/schema protection: %+v %v", record, err)
 			}
 			if r.URL.Query().Get("bindings_inherit") != "strict" {
@@ -270,7 +270,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 			t.Fatal("backup lost unknown update intent")
 		}
 		config := a.Config()
-		config.SchemaVersion = 5
+		config.SchemaVersion = 6
 		files["config.json"], _ = json.Marshal(config)
 		incompatible, err := backup.Pack(files, "v0.15.0")
 		if err != nil {
@@ -280,7 +280,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 			t.Fatal("old schema accepted new deployment state")
 		}
 		accepted, err := a.Apps.AdoptWorker(ctx, "legacy", "fixture", snapshot.Worker.Fingerprint)
-		if err != nil || accepted.Status != "ready" || accepted.Update.ResolvedBy != "acknowledged" || accepted.Schema != 3 {
+		if err != nil || accepted.Status != "ready" || accepted.Update.ResolvedBy != "acknowledged" || accepted.Schema != 4 {
 			t.Fatalf("explicit acceptance lost record: %+v %v", accepted, err)
 		}
 		if mutations != before {
