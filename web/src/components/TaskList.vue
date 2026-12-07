@@ -82,6 +82,7 @@ const states: Record<string, string> = { queued: '排队中', running: '进行�
 const phases: Record<string, string> = { queued: '排队', preparing: '准备', downloading: '下载', verifying: '校验', switching: '替换', authorizing: '发起授权', waiting_user: '等待浏览器授权', verifying_authorization: '验证授权', saving_authorization: '保存授权', clearing_local_authorization: '清除本机证书', reading_remote_tunnels: '读取远端隧道' }
 Object.assign(phases, { reading_dns_routes: '读取已有 DNS', packing_backup: '打包配置', saving_backup: '保存备份', restoring_backup: '恢复配置' })
 Object.assign(phases, { verifying_dns_token: '验证 DNS Token', clearing_local_dns_token: '清除本地 DNS Token', reading_cloudflare_zones: '读取可访问区域', reading_cloudflare_records: '读取 DNS 记录' })
+Object.assign(phases, { scanning_selected_dns_zones: '扫描所选 DNS 区域' })
 Object.assign(phases, { stopping_running_tunnels: '停止原运行隧道', switching_binary: '替换二进制', restoring_running_tunnels: '恢复原运行隧道', rolling_back: '回滚旧版本', waiting_remote_disconnect: '等待远端连接排空' })
 Object.assign(phases, { checking_remote_name: '核验远端名称', creating_remote_tunnel: '创建远端隧道', saving_local_configuration: '保存本机配置', configuring_dns: '设置 DNS', starting_tunnel: '启动本机进程', stopping_tunnel: '停止本机进程', restarting_tunnel: '重启本机进程', updating_start_policy: '保存自启策略', saving_configuration: '保存配置', checking_tunnel: '核验删除目标', stopping_local_tunnel: '停止本机实例', deleting_remote_tunnel: '删除远端隧道', cleaning_local_tunnel: '清理本机文件', saving_tunnel_credentials: '保存凭据' })
 Object.assign(phases, { verifying_legacy_account: '核验旧账号与远端隧道' })
@@ -99,6 +100,7 @@ async function cancel(task: Task) { try { await api(`tasks/${task.taskId}/cancel
     <div v-if="task.deadlineAt && task.canCancel" class="meta">截止时间 {{ new Date(task.deadlineAt).toLocaleString() }}</div>
     <div v-if="task.total > 0" class="download-progress"><progress :value="task.bytes" :max="task.total"></progress><span>{{ (task.bytes / 1048576).toFixed(1) }} / {{ (task.total / 1048576).toFixed(1) }} MB</span></div>
     <ErrorNotice :error="task.error"/>
+    <p v-if="task.kind === 'tunnel.dns.discover' && task.result?.scope" class="meta">区域 {{ task.result.completedZones }} / {{ task.result.zoneCount }} · {{ task.result.pages }} 页 · {{ task.result.candidates }} 条候选 · {{ task.result.complete ? '分页已完成' : '尚未完成' }}</p>
     <ErrorNotice v-if="typeof task.result?.dnsError === 'string'" :error="task.result.dnsError"/>
     <p v-if="task.kind === 'cloudflared.install' && task.result?.rolledBack" class="notice">已恢复旧二进制<span v-if="task.result.runtimeRestored">与原运行隧道</span></p>
     <p v-if="task.result?.recoveryRequired" class="error">恢复未完成，需要检查本机状态</p>

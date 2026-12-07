@@ -399,7 +399,21 @@ func (a *Account) VerifyTunnelDNSRecord(ctx context.Context, accountID, tunnelID
 	}
 	zone, ok := a.cachedZoneForToken(accountID, zoneID, credential)
 	if !ok {
-		return TunnelDNSCandidate{}, ErrDNSZoneNotFound
+		state, scanErr := a.loadDNSScan(accountID, tunnelID, "", credential)
+		if scanErr == nil {
+			for _, scanned := range state.Result.Zones {
+				if scanned.Zone.ID == zoneID && scanned.NextPage > 1 {
+					zone, ok = scanned.Zone, true
+					break
+				}
+			}
+		}
+		if !ok {
+			return TunnelDNSCandidate{}, ErrDNSZoneNotFound
+		}
+		if err := a.verifyDNSScanZone(ctx, credential.Token, accountID, zone); err != nil {
+			return TunnelDNSCandidate{}, err
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -418,6 +432,10 @@ func (a *Account) VerifyTunnelDNSRecord(ctx context.Context, accountID, tunnelID
 }
 
 func (a *Account) fetchRecords(ctx context.Context, token, accountID string, zone DNSZone, page int, search, recordType string) (DNSRecordPage, error) {
+	return a.fetchRecordPage(ctx, token, accountID, zone, page, search, recordType, DNSRecordPageLimit)
+}
+
+func (a *Account) fetchRecordPage(ctx context.Context, token, accountID string, zone DNSZone, page int, search, recordType string, pageLimit int) (DNSRecordPage, error) {
 	query := url.Values{
 		"page":     []string{fmt.Sprint(page)},
 		"per_page": []string{fmt.Sprint(DNSRecordPageSize)},
@@ -465,10 +483,10 @@ func (a *Account) fetchRecords(ctx context.Context, token, accountID string, zon
 		}
 		items = append(items, record)
 	}
-	truncated := response.Info.TotalPages > DNSRecordPageLimit
+	truncated := pageLimit > 0 && response.Info.TotalPages > pageLimit
 	totalPages := response.Info.TotalPages
 	if truncated {
-		totalPages = DNSRecordPageLimit
+		totalPages = pageLimit
 	}
 	return DNSRecordPage{Items: items, ZoneID: zone.ID, ZoneName: zone.Name, AccountID: accountID, Page: page, PerPage: DNSRecordPageSize, TotalPages: totalPages, TotalCount: response.Info.TotalCount, Search: search, Type: recordType, CheckedAt: time.Now().UTC(), Truncated: truncated}, nil
 }

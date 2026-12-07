@@ -96,11 +96,12 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 		if err != nil {
 			return err
 		}
-		remove := []string{"cloudflare/dns/zones.json", "cloudflare/dns/records.json"}
+		remove := []string{"cloudflare/dns/zones.json", "cloudflare/dns/records.json", "cloudflare/dns/scan.json"}
 		for _, account := range a.Accounts.All() {
 			remove = append(remove,
 				filepath.Join(account.Account.Root, "dns", "zones.json"),
 				filepath.Join(account.Account.Root, "dns", "records.json"),
+				filepath.Join(account.Account.Root, "dns", "scan.json"),
 			)
 		}
 		if cert := files["cloudflare/cert.pem"]; cert != nil && !bytes.Equal(cert, old["cloudflare/cert.pem"]) {

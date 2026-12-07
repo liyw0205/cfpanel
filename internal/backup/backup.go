@@ -40,6 +40,7 @@ var accountZoneCachePath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}
 var accountRecordCachePath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/dns/records.json$`)
 var legacyZoneCachePath = regexp.MustCompile(`^cloudflare/dns/zones.json$`)
 var legacyRecordCachePath = regexp.MustCompile(`^cloudflare/dns/records.json$`)
+var dnsScanCachePath = regexp.MustCompile(`^cloudflare/(accounts/[a-f0-9]{32}/)?dns/scan\.json$`)
 
 type Item struct {
 	ID        string    `json:"id"`
@@ -64,6 +65,9 @@ func allowed(name string) bool {
 	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/dns-token.json" || name == legacyDNSWriteIntentPath || name == "cloudflare/accounts/registry.json" || accountPath.MatchString(name) || tunnelPath.MatchString(name)
 }
 func transactionPath(name string) bool {
+	if dnsScanCachePath.MatchString(name) {
+		return true
+	}
 	if allowed(name) || name == "cloudflare/remote.json" || name == "cloudflare/dns.json" || accountCachePath.MatchString(name) || accountZoneCachePath.MatchString(name) || accountRecordCachePath.MatchString(name) || legacyZoneCachePath.MatchString(name) || legacyRecordCachePath.MatchString(name) {
 		return true
 	}
@@ -71,6 +75,9 @@ func transactionPath(name string) bool {
 }
 
 func transactionLimit(name string) int64 {
+	if dnsScanCachePath.MatchString(name) {
+		return 2 << 20
+	}
 	if name == "cloudflare/remote.json" || name == "cloudflare/dns.json" {
 		return 4 << 20
 	}

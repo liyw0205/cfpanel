@@ -1206,48 +1206,50 @@ func (m *Manager) DiscoverDNS(ctx context.Context, run *tasks.Run, id string, re
 		return nil, err
 	}
 	result := map[string]any{"id": id, "accountId": item.AccountID, "zoneCount": len(zoneIDs), "complete": true, "items": candidates}
-	state, stateErr := readState(m.store, id)
-	if errors.Is(stateErr, os.ErrNotExist) {
-		state, stateErr = item.State, nil
-	}
-	if stateErr != nil {
-		return result, tasks.Partial(stateErr, result)
-	}
-	selectedZones := make(map[string]bool, len(zoneIDs))
-	for _, zoneID := range zoneIDs {
-		selectedZones[zoneID] = true
-	}
-	found := make(map[string]cloudflared.TunnelDNSCandidate, len(candidates))
-	for _, candidate := range candidates {
-		found[candidate.ZoneID+":"+candidate.RecordID] = candidate
-	}
-	checkedAt := time.Now().UTC()
-	changed := false
-	for index := range state.DNSBindings {
-		binding := &state.DNSBindings[index]
-		if binding.AccountID != item.AccountID || !selectedZones[binding.ZoneID] {
-			continue
-		}
-		if candidate, exists := found[binding.ZoneID+":"+binding.RecordID]; exists {
-			binding.Name, binding.Type, binding.Target = candidate.Name, candidate.Type, candidate.Target
-			binding.Proxied = candidate.Proxied
-			binding.VerificationState = "verified"
-		} else {
-			binding.VerificationState = "missing"
-		}
-		binding.CheckedAt = checkedAt
-		changed = true
-	}
-	if changed {
-		state.Revision++
-		state.UpdatedAt = checkedAt
-		if err := writeState(m.store, state); err != nil {
-			result["stateSaved"] = false
-			return result, tasks.Partial(err, result)
-		}
-	}
-	result["stateSaved"] = true
+	// Discovery is not a snapshot and cannot prove that a binding is missing.
 	return result, nil
+}
+
+func dnsScanResultMap(id, profileID string, scan cloudflared.DNSScanResult) map[string]any {
+	data, _ := json.Marshal(scan)
+	result := map[string]any{}
+	_ = json.Unmarshal(data, &result)
+	result["id"], result["accountId"] = id, profileID
+	return result
+}
+
+func (m *Manager) ScanDNS(ctx context.Context, run *tasks.Run, id string, revision int64, request cloudflared.DNSScanRequest) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if m.accounts == nil {
+		return nil, cloudflared.ErrDNSNotConfigured
+	}
+	scan, err := m.accounts.ScanTunnelDNS(ctx, run, item.AccountID, id, request, func(result cloudflared.DNSScanResult) error {
+		return run.SnapshotResult(dnsScanResultMap(id, item.AccountID, result))
+	})
+	if scan.Scope == "" {
+		return nil, err
+	}
+	result := dnsScanResultMap(id, item.AccountID, scan)
+	if err != nil {
+		return result, tasks.Partial(err, result)
+	}
+	return result, nil
+}
+
+func (m *Manager) DNSScanStatus(id string) (cloudflared.DNSScanResult, error) {
+	item, err := m.Get(id)
+	if err != nil {
+		return cloudflared.DNSScanResult{}, err
+	}
+	if m.accounts == nil {
+		return cloudflared.DNSScanResult{}, cloudflared.ErrDNSNotConfigured
+	}
+	return m.accounts.DNSScanStatus(item.AccountID, id)
 }
 
 func (m *Manager) BindDNSCandidate(ctx context.Context, run *tasks.Run, id string, revision int64, zoneID, recordID string) (map[string]any, error) {

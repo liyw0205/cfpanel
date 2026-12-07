@@ -451,6 +451,35 @@ func (r *AccountRegistry) DiscoverTunnelDNS(ctx context.Context, run *tasks.Run,
 	return account.DiscoverTunnelDNS(ctx, profile.AccountID, tunnelID, zoneIDs)
 }
 
+func (r *AccountRegistry) ScanTunnelDNS(ctx context.Context, run *tasks.Run, id, tunnelID string, request DNSScanRequest, progress func(DNSScanResult) error) (DNSScanResult, error) {
+	profile, ok := r.Profile(id)
+	account := r.Account(id)
+	if !ok || account == nil {
+		return DNSScanResult{}, os.ErrNotExist
+	}
+	if profile.AccountID == "" {
+		return DNSScanResult{}, ErrDNSIdentity
+	}
+	if err := run.Phase("scanning_selected_dns_zones", true); err != nil {
+		return DNSScanResult{}, err
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return DNSScanResult{}, os.ErrNotExist
+	}
+	return account.ScanTunnelDNS(ctx, profile.AccountID, tunnelID, request, progress)
+}
+
+func (r *AccountRegistry) DNSScanStatus(id, tunnelID string) (DNSScanResult, error) {
+	profile, ok := r.Profile(id)
+	account := r.Account(id)
+	if !ok || account == nil {
+		return DNSScanResult{}, os.ErrNotExist
+	}
+	return account.DNSScanStatus(profile.AccountID, tunnelID)
+}
+
 func (r *AccountRegistry) VerifyTunnelDNSRecord(ctx context.Context, run *tasks.Run, id, tunnelID, zoneID, recordID string) (TunnelDNSCandidate, error) {
 	profile, ok := r.Profile(id)
 	if !ok {

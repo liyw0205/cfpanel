@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.10.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.11.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -198,7 +198,23 @@ View 包含 `id`、`name`、可选 `displayName`、`configMode`、简单模式�
 
 删除默认保留 DNS。`partial` 可能表示远端删除成功但本地清理未完成，检查 `result` 后才使用清理接口；不要重复删除远端。
 
-旧式 DNS 同步仍只读检查证书授权的区域。多区域发现使用对应隧道固定账号的 DNS Token，需先读取并选择已缓存区域，再显式提交 1-3 个 zone ID。每区最多读取 20 页、每页 50 条 CNAME；扫描完整后返回候选，不会自动认领。关联前再次读取记录并核对目标；创建路由也要求明确选择区域和域名，并经过现有冲突检查与只读写后核验。结构化关联写入隧道状态和备份，删除隧道仍保留远端 DNS。
+旧式 DNS 同步仍只读检查证书授权的区域。旧 `POST /api/tunnels/{id}/dns/discover` 保持 1-3 区域、每区最多 20 页的兼容行为；新前端使用下列可续接接口。两种扫描均不自动认领、解除关联或标记记录缺失。关联前再次读取单条记录核对目标；创建路由也要求明确选择区域和域名，并经过现有冲突检查与只读写后核验。
+
+### 可续接 CNAME 扫描
+
+| 接口 | 请求 / 行为 |
+| --- | --- |
+| `POST /api/tunnels/{id}/dns/scan` | 新扫描：`{ "revision": 1, "scope": "selected", "zoneIds": ["<zone-id>"] }`。`current` 要求一个区域；`selected` 允许 1-1000 个已缓存可访问区域；`all` 不传 zoneIds，并重新读取该账号 Token 可访问的区域 |
+| `POST /api/tunnels/{id}/dns/scan` | 继续：`{ "revision": 1, "cursor": "<cursor>" }`，不同时传范围或区域。返回 `202 Task`，kind 为 `tunnel.dns.discover` |
+| `GET /api/tunnels/{id}/dns/scan` | 只读本机最近扫描状态，不触发 Cloudflare 请求；无状态、身份变化或过期返回 `409 dns_scan_cursor` |
+
+新扫描每轮最多 200 次上游请求、10 分钟、3 路并发。区域查询和身份复核也计入请求额度。CNAME 每页 50 条，不再受 20 页或记录列表 100 页上限影响；单轮候选最多 1000 条，接近上限时按整页停止并保留游标。区域枚举仍最多 50 页、每页 20 个；超过范围返回不完整状态。429 按 `Retry-After` 等待，每次最多在任务内等 30 秒，更长等待返回 `retryAt` 和游标；继续请求不能提前绕过等待。
+
+`Task.result` 和只读状态包含 `scope`、`complete`、`partial`、`reason`、`cursor`、`expiresAt`、`retryAt`（可选）、`zoneListingDone`、`zoneCount`、`completedZones`、`pages`、`requests`、`candidates` 和 `items`。`zones` 包含区域身份、`nextPage`、`totalPages`、`totalCount` 和该区 `complete`。`pages/candidates` 累计计数，`requests/items` 只对应本轮。日志保留之前各轮候选；只读状态只保留当前轮。
+
+仅全部所选区域和全部页成功读取才返回 `complete=true`。请求/结果上限、取消、超时或上游错误返回 `partial=true`；分页变化、权限/身份变化使游标失效。`reason` 包括 `request_limit`、`result_limit`、`interrupted`、`pagination_changed`、`identity_changed`、`identity_or_permission_changed`、`rate_limited`、`zone_listing_limit`、`upstream_failed`、`local_state_failed`。任务取消沿用 `POST /api/tasks/{taskId}/cancel`，已完成页面仍可继续。
+
+每个本地账号只保存一个最新扫描状态。游标绑定本地账号目录、Cloudflare 账号、Token 指纹/修订号、隧道、显式范围、区域及页码，开始后 30 分钟过期；接受续接后轮换游标，旧游标不可重放。更换/清除 Token、恢复配置会移除扫描缓存；扫描缓存不进入导出 ZIP。分页并非原子快照，`complete` 不证明记录不存在，不用于自动删除 DNS 或修改关联状态。
 
 自动刷新同样要求会话与 CSRF，沿用所有任务互斥，服务端对多客户端统一节流。成功后一分钟内不重复查询；连续失败从 2、4 分钟递增至最多 5 分钟，冷却期返回剩余秒数；冲突任务返回短等待。GET 与 SSE 仅读取缓存，不因每秒同步发起远端查询。兼容接口仍保留本地备份导入与上传直接恢复，但 v0.5.2 页面已移除对应入口。
 

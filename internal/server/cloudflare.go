@@ -920,6 +920,15 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if len(parts) == 3 && parts[1] == "dns" && parts[2] == "scan" && r.Method == http.MethodGet {
+			result, err := a.Tunnels.DNSScanStatus(id)
+			if err != nil {
+				errorResponse(w, err)
+				return
+			}
+			respond(w, http.StatusOK, result)
+			return
+		}
 		if len(parts) == 3 && parts[1] == "dns" && r.Method == http.MethodPost {
 			item, err := a.Tunnels.Get(id)
 			if err != nil {
@@ -927,6 +936,25 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			switch parts[2] {
+			case "scan":
+				var body struct {
+					Revision int64 `json:"revision"`
+					cloudflared.DNSScanRequest
+				}
+				if !decode(w, r, &body) {
+					return
+				}
+				if body.Revision != item.Revision {
+					errorResponse(w, config.ErrRevision)
+					return
+				}
+				if err := cloudflared.ValidateDNSScanRequest(body.DNSScanRequest); err != nil {
+					errorResponse(w, err)
+					return
+				}
+				s.startTask(w, r, "tunnel.dns.discover", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+					return a.Tunnels.ScanDNS(ctx, run, id, body.Revision, body.DNSScanRequest)
+				})
 			case "discover":
 				var body struct {
 					Revision int64    `json:"revision"`

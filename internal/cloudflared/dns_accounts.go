@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -243,7 +244,7 @@ func (a *Account) ClearDNSToken(expectedRevision int64) error {
 }
 
 func (a *Account) removeDNSCaches() error {
-	for _, path := range []string{"dns/zones.json", "dns/records.json"} {
+	for _, path := range []string{"dns/zones.json", "dns/records.json", dnsScanStatePath} {
 		if err := a.Store.Remove(a.path(path)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -389,7 +390,13 @@ func (a *Account) doDNSJSON(request *http.Request, target any) error {
 		return ErrDNSForbidden
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
-		return ErrDNSRateLimited
+		delay := time.Second
+		if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds >= 0 && seconds <= 86400 {
+			delay = time.Duration(max(1, seconds)) * time.Second
+		} else if when, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil {
+			delay = max(time.Second, min(24*time.Hour, time.Until(when)))
+		}
+		return &dnsRateLimitError{Delay: delay}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return ErrDNSUpstream

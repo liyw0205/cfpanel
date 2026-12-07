@@ -114,13 +114,17 @@ func errorResponse(w http.ResponseWriter, err error) {
 	case errors.Is(err, cloudflared.ErrDNSWriteForbidden):
 		status, code, message = 403, "dns_write_forbidden", "DNS API Token 缺少目标区域的 DNS Edit 权限"
 	case errors.Is(err, cloudflared.ErrDNSWriteUnsupported):
-		status, code, message = 400, "invalid_input", "首批仅支持 A、AAAA、CNAME、TXT、MX 记录及其有效字段"
+		status, code, message = 400, "invalid_input", "仅支持已开放 DNS 类型的有效字段；未知设置或区域根 NS 保持只读"
 	case errors.Is(err, cloudflared.ErrDNSRecordNotFound):
 		status, code, message = 404, "not_found", "DNS 记录不存在或待核验操作已处理"
 	case errors.Is(err, cloudflared.ErrDNSZoneNotFound):
 		status, code, message = 404, "not_found", "请先刷新此账号可访问的区域列表，再打开该区域"
 	case errors.Is(err, cloudflared.ErrDNSTunnelScanLimit):
 		status, code, message = 422, "dns_scan_incomplete", "所选区域记录过多，扫描达到安全上限；不能据此确认其他记录是否存在"
+	case errors.Is(err, cloudflared.ErrDNSScanCursor):
+		status, code, message = 409, "dns_scan_cursor", "扫描续接状态已失效，请重新开始扫描"
+	case errors.Is(err, cloudflared.ErrDNSScanPartial):
+		status, code, message = 422, "dns_scan_partial", "扫描尚未完成，请查看覆盖范围后继续"
 	case errors.Is(err, cloudflared.ErrDNSIdentity):
 		status, code, message = 422, "account_identity_unverified", "请先验证此 Cloudflare 账号的固定身份"
 	case errors.Is(err, cloudflared.ErrDNSNotConfigured):

@@ -393,6 +393,27 @@ func (r *Run) Progress(n, total int64) {
 	t.Total = total
 	r.m.items[r.id] = t
 }
+
+// SnapshotResult exposes bounded structured progress and preserves it after interruption.
+func (r *Run) SnapshotResult(result map[string]any) error {
+	data, err := json.Marshal(result)
+	if err != nil {
+		return err
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return err
+	}
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	t := r.m.items[r.id]
+	t.Result, t.ChangedAt = snapshot, time.Now().UTC()
+	if err := r.m.save(t); err != nil {
+		return err
+	}
+	r.m.items[r.id] = t
+	return nil
+}
 func (r *Run) AuthorizationURL(raw string) {
 	r.m.mu.Lock()
 	defer r.m.mu.Unlock()
