@@ -132,6 +132,76 @@ func TestAccountCredentialIdentityAndPersistentBinding(t *testing.T) {
 	}
 }
 
+func TestDNSBindingPersistsWithLegacyRouteProjection(t *testing.T) {
+	f := newFixture(t)
+	state := State{ID: testID, AccountID: cloudflared.LegacyAccountID, Name: "fixture", Revision: 1, Ownership: "remote_only", RuntimeMode: "none", DNSRoutes: []string{"old.example.com"}}
+	if err := writeState(f.store, state); err != nil {
+		t.Fatal(err)
+	}
+	binding := DNSBinding{
+		AccountID: cloudflared.LegacyAccountID, ZoneID: strings.Repeat("b", 32), RecordID: strings.Repeat("c", 32),
+		Name: "new.example.com", Type: "CNAME", Target: testID + ".cfargotunnel.com",
+		Source: "discovered", VerificationState: "verified", CheckedAt: time.Now().UTC(),
+	}
+	if err := f.manager.saveDNSBinding(state, binding); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := readState(f.store, testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Revision != 2 || len(saved.DNSBindings) != 1 || saved.DNSBindings[0] != binding || !slicesContainsFold(saved.DNSRoutes, binding.Name) || !slicesContainsFold(saved.DNSRoutes, "old.example.com") {
+		t.Fatalf("structured binding or compatibility projection was lost: %+v", saved)
+	}
+}
+
+func TestNormalizeBackupValidatesAndPreservesDNSBindings(t *testing.T) {
+	f := newFixture(t)
+	state := State{
+		ID: testID, AccountID: cloudflared.LegacyAccountID, Name: "fixture", OriginURL: "http://localhost:80",
+		Protocol: "http2", Revision: 1, Ownership: "managed", RuntimeMode: "process",
+		DNSRoutes: []string{"old.example.com"}, DNSBindings: []DNSBinding{{
+			AccountID: cloudflared.LegacyAccountID, ZoneID: strings.Repeat("b", 32), RecordID: strings.Repeat("c", 32),
+			Name: "new.example.com", Type: "CNAME", Target: testID + ".cfargotunnel.com", Source: "panel",
+			VerificationState: "verified", CheckedAt: time.Now().UTC(),
+		}},
+	}
+	data, _ := json.Marshal(state)
+	archive := map[string][]byte{"tunnels/" + testID + "/state.json": data}
+	if _, err := f.manager.NormalizeBackup(archive, "process"); err != nil {
+		t.Fatalf("valid DNS binding was rejected from backup: %v", err)
+	}
+	state.DNSBindings[0].Target = "other-tunnel.cfargotunnel.com"
+	data, _ = json.Marshal(state)
+	archive["tunnels/"+testID+"/state.json"] = data
+	if _, err := f.manager.NormalizeBackup(archive, "process"); err == nil {
+		t.Fatal("backup accepted a DNS binding to a different tunnel")
+	}
+}
+
+func TestNormalizeBackupPreservesDNSBindingsForRemoteOnlyTunnel(t *testing.T) {
+	f := newFixture(t)
+	state := State{
+		ID: testID, AccountID: cloudflared.LegacyAccountID, Name: "remote-fixture", Revision: 2,
+		Ownership: "remote_only", RuntimeMode: "none", DNSRoutes: []string{"old.example.com"},
+		DNSBindings: []DNSBinding{{
+			AccountID: cloudflared.LegacyAccountID, ZoneID: strings.Repeat("b", 32), RecordID: strings.Repeat("c", 32),
+			Name: "old.example.com", Type: "CNAME", Target: testID + ".cfargotunnel.com", Source: "discovered",
+			VerificationState: "verified", CheckedAt: time.Now().UTC(),
+		}},
+	}
+	data, _ := json.Marshal(state)
+	archive := map[string][]byte{"tunnels/" + testID + "/state.json": data}
+	normalized, err := f.manager.NormalizeBackup(archive, "process")
+	if err != nil {
+		t.Fatalf("remote-only tunnel DNS metadata was rejected: %v", err)
+	}
+	var restored State
+	if json.Unmarshal(normalized["tunnels/"+testID+"/state.json"], &restored) != nil || restored.Ownership != "remote_only" || len(restored.DNSBindings) != 1 || normalized["tunnels/"+testID+"/config.yml"] != nil {
+		t.Fatalf("remote-only DNS state was not safely normalized: %+v", restored)
+	}
+}
+
 func TestNormalizeBackupAddsEmptyRegistryForLegacyArchive(t *testing.T) {
 	f := newFixture(t)
 	normalized, err := f.manager.NormalizeBackup(map[string][]byte{"config.json": []byte(`{}`)}, "process")

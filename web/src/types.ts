@@ -19,6 +19,8 @@ export type DNSZone = { id: string; name: string; status: string; paused: boolea
 export type DNSZonePage = { items: DNSZone[]; page: number; perPage: number; totalPages: number; totalCount: number; search?: string; checkedAt: string; stale: boolean; cacheMiss?: boolean; truncated?: boolean }
 export type DNSRecord = { id: string; type: string; name: string; content: string; ttl: number; proxied: boolean; priority?: number; fingerprint?: string; modifiedOn?: string; readOnly?: boolean }
 export type DNSRecordPage = { items: DNSRecord[]; zoneId: string; zoneName: string; accountId: string; page: number; perPage: number; totalPages: number; totalCount: number; search?: string; type?: string; checkedAt: string; stale: boolean; cacheMiss?: boolean; truncated?: boolean }
+export type TunnelDNSCandidate = { accountId: string; zoneId: string; zoneName: string; recordId: string; name: string; type: string; target: string; proxied: boolean; checkedAt: string }
+export type DNSBinding = { accountId: string; zoneId: string; recordId: string; name: string; type: string; target: string; proxied: boolean; source: 'panel' | 'discovered'; verificationState: string; checkedAt: string }
 export type DNSPendingWrite = { id: string; operation: 'create' | 'update' | 'delete'; zoneId: string; recordId?: string; name: string; type: string; createdAt: string; state: 'needs_review' }
 export type RemoteTunnel = { id: string; accountId?: string; name: string; createdAt: string; connections: number; remoteState: string }
 export type IngressRule = { id: string; hostname?: string; path?: string; service: string }
@@ -29,7 +31,7 @@ export type TunnelView = RemoteTunnel & {
   ownership: 'managed' | 'external' | 'remote_only'; localConfigState: string
   runtimeMode: string; localRuntimeState: string; autoStart: boolean
   credentialsPresent: boolean; restartRequired: boolean; updatedAt: string
-  lastError?: string; dnsRoutes?: string[]
+  lastError?: string; dnsRoutes?: string[]; dnsBindings?: DNSBinding[]
 }
 export type RemoteSnapshot = { items: TunnelView[]; checkedAt: string; stale: boolean; error?: string; dnsError?: string }
 export type TunnelFilters = { query: string; remote: string; local: string }

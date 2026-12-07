@@ -6,30 +6,44 @@ import (
 )
 
 type State struct {
-	ID                 string    `json:"id"`
-	AccountID          string    `json:"accountId,omitempty"`
-	Name               string    `json:"name"`
-	DisplayName        string    `json:"displayName,omitempty"`
-	OriginURL          string    `json:"originUrl"`
-	ConfigMode         string    `json:"configMode,omitempty"`
-	Ingress            *Ingress  `json:"ingress,omitempty"`
-	Protocol           string    `json:"protocol"`
-	Revision           int64     `json:"revision"`
-	Ownership          string    `json:"ownership"`
-	ConfigState        string    `json:"localConfigState"`
-	RuntimeMode        string    `json:"runtimeMode"`
-	RuntimeState       string    `json:"localRuntimeState"`
-	AutoStart          bool      `json:"autoStart"`
-	RemoteState        string    `json:"remoteState"`
-	Connections        int       `json:"connections"`
-	CredentialsPresent bool      `json:"credentialsPresent"`
-	RestartRequired    bool      `json:"restartRequired"`
-	IngressRuleCount   int       `json:"ingressRuleCount,omitempty"`
-	IngressHosts       []string  `json:"ingressHosts,omitempty"`
-	CreatedAt          time.Time `json:"createdAt"`
-	UpdatedAt          time.Time `json:"updatedAt"`
-	LastError          string    `json:"lastError,omitempty"`
-	DNSRoutes          []string  `json:"dnsRoutes,omitempty"`
+	ID                 string       `json:"id"`
+	AccountID          string       `json:"accountId,omitempty"`
+	Name               string       `json:"name"`
+	DisplayName        string       `json:"displayName,omitempty"`
+	OriginURL          string       `json:"originUrl"`
+	ConfigMode         string       `json:"configMode,omitempty"`
+	Ingress            *Ingress     `json:"ingress,omitempty"`
+	Protocol           string       `json:"protocol"`
+	Revision           int64        `json:"revision"`
+	Ownership          string       `json:"ownership"`
+	ConfigState        string       `json:"localConfigState"`
+	RuntimeMode        string       `json:"runtimeMode"`
+	RuntimeState       string       `json:"localRuntimeState"`
+	AutoStart          bool         `json:"autoStart"`
+	RemoteState        string       `json:"remoteState"`
+	Connections        int          `json:"connections"`
+	CredentialsPresent bool         `json:"credentialsPresent"`
+	RestartRequired    bool         `json:"restartRequired"`
+	IngressRuleCount   int          `json:"ingressRuleCount,omitempty"`
+	IngressHosts       []string     `json:"ingressHosts,omitempty"`
+	CreatedAt          time.Time    `json:"createdAt"`
+	UpdatedAt          time.Time    `json:"updatedAt"`
+	LastError          string       `json:"lastError,omitempty"`
+	DNSRoutes          []string     `json:"dnsRoutes,omitempty"`
+	DNSBindings        []DNSBinding `json:"dnsBindings,omitempty"`
+}
+
+type DNSBinding struct {
+	AccountID         string    `json:"accountId"`
+	ZoneID            string    `json:"zoneId"`
+	RecordID          string    `json:"recordId"`
+	Name              string    `json:"name"`
+	Type              string    `json:"type"`
+	Target            string    `json:"target"`
+	Proxied           bool      `json:"proxied"`
+	Source            string    `json:"source"`
+	VerificationState string    `json:"verificationState"`
+	CheckedAt         time.Time `json:"checkedAt"`
 }
 
 type Input struct {

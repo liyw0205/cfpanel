@@ -351,6 +351,32 @@ func (r *AccountRegistry) CachedZones(id string, page int, search string) (DNSZo
 	return account.CachedZones(profile.AccountID, page, search), nil
 }
 
+func (r *AccountRegistry) CachedZone(id, zoneID string) (DNSZone, error) {
+	profile, ok := r.Profile(id)
+	if !ok {
+		return DNSZone{}, os.ErrNotExist
+	}
+	if profile.AccountID == "" {
+		return DNSZone{}, ErrDNSIdentity
+	}
+	account := r.Account(id)
+	if account == nil {
+		return DNSZone{}, os.ErrNotExist
+	}
+	credential, _, err := account.readDNSToken()
+	if err != nil {
+		return DNSZone{}, err
+	}
+	if credential.Token == "" {
+		return DNSZone{}, ErrDNSNotConfigured
+	}
+	zone, found := account.cachedZoneForToken(profile.AccountID, zoneID, credential)
+	if !found {
+		return DNSZone{}, ErrDNSZoneNotFound
+	}
+	return zone, nil
+}
+
 func (r *AccountRegistry) RefreshZones(ctx context.Context, run *tasks.Run, id string, page int, search string) (DNSZonePage, error) {
 	profile, ok := r.Profile(id)
 	if !ok {
@@ -400,6 +426,52 @@ func (r *AccountRegistry) RefreshRecords(ctx context.Context, run *tasks.Run, id
 		return DNSRecordPage{}, err
 	}
 	return account.RefreshRecords(ctx, profile.AccountID, zoneID, page, search, recordType)
+}
+
+func (r *AccountRegistry) DiscoverTunnelDNS(ctx context.Context, run *tasks.Run, id, tunnelID string, zoneIDs []string) ([]TunnelDNSCandidate, error) {
+	profile, ok := r.Profile(id)
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	if profile.AccountID == "" {
+		return nil, ErrDNSIdentity
+	}
+	account := r.Account(id)
+	if account == nil {
+		return nil, os.ErrNotExist
+	}
+	if err := run.Phase("scanning_selected_dns_zones", true); err != nil {
+		return nil, err
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return nil, os.ErrNotExist
+	}
+	return account.DiscoverTunnelDNS(ctx, profile.AccountID, tunnelID, zoneIDs)
+}
+
+func (r *AccountRegistry) VerifyTunnelDNSRecord(ctx context.Context, run *tasks.Run, id, tunnelID, zoneID, recordID string) (TunnelDNSCandidate, error) {
+	profile, ok := r.Profile(id)
+	if !ok {
+		return TunnelDNSCandidate{}, os.ErrNotExist
+	}
+	if profile.AccountID == "" {
+		return TunnelDNSCandidate{}, ErrDNSIdentity
+	}
+	account := r.Account(id)
+	if account == nil {
+		return TunnelDNSCandidate{}, os.ErrNotExist
+	}
+	if err := run.Phase("verifying_dns_record_binding", true); err != nil {
+		return TunnelDNSCandidate{}, err
+	}
+	account.operation.Lock()
+	defer account.operation.Unlock()
+	if r.Account(id) != account {
+		return TunnelDNSCandidate{}, os.ErrNotExist
+	}
+	return account.VerifyTunnelDNSRecord(ctx, profile.AccountID, tunnelID, zoneID, recordID)
 }
 
 func (r *AccountRegistry) MutateDNSRecord(ctx context.Context, run *tasks.Run, id, zoneID, operation, recordID string, request DNSRecordWriteRequest) (map[string]any, error) {

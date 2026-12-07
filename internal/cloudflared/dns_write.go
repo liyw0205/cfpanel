@@ -128,6 +128,17 @@ func NormalizeDNSRecordNameInput(name, zoneName string) (string, error) {
 	return NormalizeDNSRecordSearch(name, zoneName)
 }
 
+func NormalizeTunnelDNSNameInput(name, zoneName string) (string, error) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	zoneName = strings.ToLower(strings.TrimSpace(zoneName))
+	candidate := strings.TrimPrefix(name, "*.")
+	candidate = strings.TrimSuffix(candidate, ".")
+	if strings.Contains(candidate, ".") && candidate != zoneName && !strings.HasSuffix(candidate, "."+zoneName) {
+		return "", ErrDNSInvalidSearch
+	}
+	return NormalizeDNSRecordNameInput(name, zoneName)
+}
+
 func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordInput, error) {
 	input.Type = strings.ToUpper(strings.TrimSpace(input.Type))
 	if input.Type != "A" && input.Type != "AAAA" && input.Type != "CNAME" && input.Type != "TXT" && input.Type != "MX" {

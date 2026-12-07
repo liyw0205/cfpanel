@@ -16,6 +16,8 @@ import (
 
 const DNSRecordPageSize = 50
 const DNSRecordPageLimit = 100
+const DNSTunnelScanZoneLimit = 3
+const DNSTunnelScanPageLimit = 20
 const dnsRecordCacheLimit = 4 << 20
 const dnsRecordCacheEntries = 16
 
@@ -56,6 +58,18 @@ type DNSRecordPage struct {
 	Stale      bool        `json:"stale"`
 	CacheMiss  bool        `json:"cacheMiss,omitempty"`
 	Truncated  bool        `json:"truncated,omitempty"`
+}
+
+type TunnelDNSCandidate struct {
+	AccountID string    `json:"accountId"`
+	ZoneID    string    `json:"zoneId"`
+	ZoneName  string    `json:"zoneName"`
+	RecordID  string    `json:"recordId"`
+	Name      string    `json:"name"`
+	Type      string    `json:"type"`
+	Target    string    `json:"target"`
+	Proxied   bool      `json:"proxied"`
+	CheckedAt time.Time `json:"checkedAt"`
 }
 
 type dnsRecordCacheEntry struct {
@@ -252,6 +266,146 @@ func (a *Account) RefreshRecords(ctx context.Context, accountID, zoneID string, 
 		return DNSRecordPage{}, errLocalState
 	}
 	return result, nil
+}
+
+// DiscoverTunnelDNS scans explicitly selected zones. A partial scan is an error so callers
+// never use an incomplete page set to conclude that a record is absent.
+func (a *Account) DiscoverTunnelDNS(ctx context.Context, accountID, tunnelID string, zoneIDs []string) ([]TunnelDNSCandidate, error) {
+	if !ValidUUID(tunnelID) || !validAccountIdentity(accountID) || len(zoneIDs) == 0 || len(zoneIDs) > DNSTunnelScanZoneLimit {
+		return nil, ErrDNSInvalidSearch
+	}
+	seen := make(map[string]bool, len(zoneIDs))
+	for _, zoneID := range zoneIDs {
+		if !dnsZoneIDPattern.MatchString(zoneID) || seen[zoneID] {
+			return nil, ErrDNSInvalidSearch
+		}
+		seen[zoneID] = true
+	}
+
+	a.dnsTokenMu.Lock()
+	defer a.dnsTokenMu.Unlock()
+	credential, _, err := a.readDNSToken()
+	if err != nil {
+		return nil, err
+	}
+	if credential.Token == "" {
+		return nil, ErrDNSNotConfigured
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+
+	type zoneResult struct {
+		items []TunnelDNSCandidate
+		err   error
+	}
+	results := make(chan zoneResult, len(zoneIDs))
+	for _, zoneID := range zoneIDs {
+		zoneID := zoneID
+		go func() {
+			zone, ok := a.cachedZoneForToken(accountID, zoneID, credential)
+			if !ok {
+				results <- zoneResult{err: ErrDNSZoneNotFound}
+				return
+			}
+			items, scanErr := a.scanTunnelDNSZone(ctx, credential.Token, accountID, tunnelID, zone)
+			results <- zoneResult{items: items, err: scanErr}
+		}()
+	}
+
+	var candidates []TunnelDNSCandidate
+	var firstErr error
+	for range zoneIDs {
+		result := <-results
+		if result.err != nil && firstErr == nil {
+			firstErr = result.err
+		}
+		candidates = append(candidates, result.items...)
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	slices.SortFunc(candidates, func(left, right TunnelDNSCandidate) int {
+		if order := strings.Compare(left.Name, right.Name); order != 0 {
+			return order
+		}
+		if order := strings.Compare(left.ZoneID, right.ZoneID); order != 0 {
+			return order
+		}
+		return strings.Compare(left.RecordID, right.RecordID)
+	})
+	return candidates, nil
+}
+
+func (a *Account) scanTunnelDNSZone(ctx context.Context, token, accountID, tunnelID string, zone DNSZone) ([]TunnelDNSCandidate, error) {
+	first, err := a.fetchRecords(ctx, token, accountID, zone, 1, "", "CNAME")
+	if err != nil {
+		return nil, err
+	}
+	if first.TotalPages > DNSTunnelScanPageLimit || first.Truncated {
+		return nil, ErrDNSTunnelScanLimit
+	}
+	pageCount := first.TotalPages
+	if pageCount < 1 {
+		pageCount = 1
+	}
+	candidates := make([]TunnelDNSCandidate, 0)
+	for pageNumber := 1; pageNumber <= pageCount; pageNumber++ {
+		page := first
+		if pageNumber > 1 {
+			page, err = a.fetchRecords(ctx, token, accountID, zone, pageNumber, "", "CNAME")
+			if err != nil {
+				return nil, err
+			}
+			if page.TotalPages != first.TotalPages || page.Truncated {
+				return nil, ErrDNSTunnelScanLimit
+			}
+		}
+		for _, record := range page.Items {
+			if record.Type != "CNAME" || !strings.EqualFold(strings.TrimSuffix(record.Content, "."), tunnelID+".cfargotunnel.com") {
+				continue
+			}
+			candidates = append(candidates, TunnelDNSCandidate{
+				AccountID: accountID,
+				ZoneID:    zone.ID, ZoneName: zone.Name, RecordID: record.ID,
+				Name: record.Name, Type: record.Type, Target: record.Content,
+				Proxied: record.Proxied, CheckedAt: page.CheckedAt,
+			})
+		}
+	}
+	return candidates, nil
+}
+
+func (a *Account) VerifyTunnelDNSRecord(ctx context.Context, accountID, tunnelID, zoneID, recordID string) (TunnelDNSCandidate, error) {
+	if !ValidUUID(tunnelID) || !validAccountIdentity(accountID) || !dnsZoneIDPattern.MatchString(zoneID) || !dnsZoneIDPattern.MatchString(recordID) {
+		return TunnelDNSCandidate{}, ErrDNSInvalidSearch
+	}
+	a.dnsTokenMu.Lock()
+	defer a.dnsTokenMu.Unlock()
+	credential, _, err := a.readDNSToken()
+	if err != nil {
+		return TunnelDNSCandidate{}, err
+	}
+	if credential.Token == "" {
+		return TunnelDNSCandidate{}, ErrDNSNotConfigured
+	}
+	zone, ok := a.cachedZoneForToken(accountID, zoneID, credential)
+	if !ok {
+		return TunnelDNSCandidate{}, ErrDNSZoneNotFound
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	record, _, err := a.fetchRecord(ctx, credential.Token, zone, recordID)
+	if err != nil {
+		return TunnelDNSCandidate{}, err
+	}
+	if record.Type != "CNAME" || !strings.EqualFold(strings.TrimSuffix(record.Content, "."), tunnelID+".cfargotunnel.com") {
+		return TunnelDNSCandidate{}, ErrDNSWriteConflict
+	}
+	return TunnelDNSCandidate{
+		AccountID: accountID, ZoneID: zone.ID, ZoneName: zone.Name,
+		RecordID: record.ID, Name: record.Name, Type: record.Type,
+		Target: record.Content, Proxied: record.Proxied, CheckedAt: time.Now().UTC(),
+	}, nil
 }
 
 func (a *Account) fetchRecords(ctx context.Context, token, accountID string, zone DNSZone, page int, search, recordType string) (DNSRecordPage, error) {

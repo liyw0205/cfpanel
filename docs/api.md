@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.8.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.9.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -127,7 +127,7 @@ const overview = await response.json();
 
 首批只允许 A、AAAA、CNAME、TXT、MX。记录名称会按区域归一化；新增检查同名记录冲突，修改和删除要求旧指纹。写入后由只读 GET 核验，不自动重试。超时或中断会持久化待核验意图并锁住相关名称；可再次只读核验，或在人工确认远端状态后解除本地保护。待核验期间不能更换/清除该账号 DNS Token、删除账号或恢复备份。备份包含待核验意图，恢复不会静默清除它。
 
-`cloudflare.dns-token.*`、`cloudflare.zones.refresh`、`cloudflare.records.*` 任务进入日志页的 DNS 分类。请求摘要不记录 TXT 内容，结果 JSON 不返回记录内容或 Token；记录列表本身会显示 Cloudflare 返回的内容。清除 Token 不会撤销 Cloudflare 上的 Token，也不影响隧道授权。
+`cloudflare.dns-token.*`、`cloudflare.zones.refresh`、`cloudflare.records.*` 和 `tunnel.dns.*` 任务进入日志页的 DNS 分类。请求摘要不记录 TXT 内容，结果 JSON 不返回记录内容或 Token；记录列表本身会显示 Cloudflare 返回的内容。清除 Token 不会撤销 Cloudflare 上的 Token，也不影响隧道授权。
 
 ## 隧道
 
@@ -148,6 +148,9 @@ const overview = await response.json();
 | `POST /api/tunnels/{id}/restart` | 同上 |
 | `PUT /api/tunnels/{id}/autostart` | `revision`、`enabled`；返回 `202 Task`，不等于立即启停 |
 | `POST /api/tunnels/{id}/dns` | `revision`、`domain`、`overwrite`、`confirmOverwrite`；返回 `202 Task` |
+| `POST /api/tunnels/{id}/dns/discover` | `{ "revision": 1, "zoneIds": ["<zone-id>"] }`；扫描 1-3 个已缓存且已验证的区域页，返回 `202 Task` 与候选 CNAME；每区最多扫描 20 页记录，超限时任务失败且不判断记录缺失 |
+| `POST /api/tunnels/{id}/dns/bind` | `{ "revision": 1, "zoneId": "<zone-id>", "recordId": "<record-id>" }`；重新读取记录并核对 CNAME 目标为该隧道 UUID，之后保存结构化关联，返回 `202 Task` |
+| `POST /api/tunnels/{id}/dns/create` | `{ "revision": 1, "zoneId": "<zone-id>", "domain": "app.example.com", "proxied": true }`；为该隧道创建 CNAME，沿用 DNS 冲突保护和只读核验，成功后保存结构化关联，返回 `202 Task` |
 | `POST /api/tunnels/{id}/credentials/import` | 单文件 multipart 字段 `file`，最多 64 KiB；查询参数见下；返回 `202 Task` |
 | `DELETE /api/tunnels/{id}` | `revision`、`confirmName`，名称须完全匹配；返回 `202 Task` |
 
@@ -189,11 +192,11 @@ const overview = await response.json();
 
 凭据导入的查询参数：`revision` 必填；接管未托管隧道时还需 `confirmAdopt=true` 和 `protocol`，单源站模式还需有效 `originUrl`。托管的 ingress 隧道省略 `originUrl` 以保留规则配置；传入源站地址会被拒绝。凭据 UUID 须匹配目标隧道，并核验远端账户。替换凭据前须停止本机隧道。
 
-View 包含 `id`、`name`、可选 `displayName`、`configMode`、简单模式的 `originUrl`、规则模式的 `ingress` / `ingressRuleCount` / `ingressHosts`、`protocol`、`revision`、`ownership`、`localConfigState`、`runtimeMode`、`localRuntimeState`、`autoStart`、`remoteState`、`connections`、`credentialsPresent`、`restartRequired`、`createdAt`、`updatedAt`，以及可选 `lastError`、`dnsRoutes`、`remoteCreatedAt`。`ownership` 为 `managed`、`external`、`remote_only`；`stale` 属于列表快照，不是单条字段。本机运行与远端连接健康分开表示。
+View 包含 `id`、`name`、可选 `displayName`、`configMode`、简单模式的 `originUrl`、规则模式的 `ingress` / `ingressRuleCount` / `ingressHosts`、`protocol`、`revision`、`ownership`、`localConfigState`、`runtimeMode`、`localRuntimeState`、`autoStart`、`remoteState`、`connections`、`credentialsPresent`、`restartRequired`、`createdAt`、`updatedAt`，以及可选 `lastError`、`dnsRoutes`、`dnsBindings`、`remoteCreatedAt`。`dnsBindings` 保存本地 profile、zone、record、域名、CNAME 目标、代理、来源、核验状态和时间；`dnsRoutes` 保留为兼容显示投影。`ownership` 为 `managed`、`external`、`remote_only`；`stale` 属于列表快照，不是单条字段。本机运行与远端连接健康分开表示。
 
 删除默认保留 DNS。`partial` 可能表示远端删除成功但本地清理未完成，检查 `result` 后才使用清理接口；不要重复删除远端。
 
-DNS 同步仅发现当前证书授权区域内直接指向 `<UUID>.cfargotunnel.com` 的 CNAME，不枚举其他区域或修改记录。`dnsError` 与列表的 `error` 独立；同步失败保留旧 DNS 缓存与授权，本地保存的 `dnsRoutes` 仍会合并显示。
+旧式 DNS 同步仍只读检查证书授权的区域。多区域发现使用对应隧道固定账号的 DNS Token，需先读取并选择已缓存区域，再显式提交 1-3 个 zone ID。每区最多读取 20 页、每页 50 条 CNAME；扫描完整后返回候选，不会自动认领。关联前再次读取记录并核对目标；创建路由也要求明确选择区域和域名，并经过现有冲突检查与只读写后核验。结构化关联写入隧道状态和备份，删除隧道仍保留远端 DNS。
 
 自动刷新同样要求会话与 CSRF，沿用所有任务互斥，服务端对多客户端统一节流。成功后一分钟内不重复查询；连续失败从 2、4 分钟递增至最多 5 分钟，冷却期返回剩余秒数；冲突任务返回短等待。GET 与 SSE 仅读取缓存，不因每秒同步发起远端查询。兼容接口仍保留本地备份导入与上传直接恢复，但 v0.5.2 页面已移除对应入口。
 

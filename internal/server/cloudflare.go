@@ -920,6 +920,84 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if len(parts) == 3 && parts[1] == "dns" && r.Method == http.MethodPost {
+			item, err := a.Tunnels.Get(id)
+			if err != nil {
+				errorResponse(w, tasks.ErrNotFound)
+				return
+			}
+			switch parts[2] {
+			case "discover":
+				var body struct {
+					Revision int64    `json:"revision"`
+					ZoneIDs  []string `json:"zoneIds"`
+				}
+				if !decode(w, r, &body) {
+					return
+				}
+				if body.Revision != item.Revision {
+					errorResponse(w, config.ErrRevision)
+					return
+				}
+				if len(body.ZoneIDs) == 0 || len(body.ZoneIDs) > cloudflared.DNSTunnelScanZoneLimit {
+					fail(w, 400, "invalid_input", "select between one and three zones")
+					return
+				}
+				for _, zoneID := range body.ZoneIDs {
+					if !cloudflared.ValidDNSResourceID(zoneID) {
+						fail(w, 400, "invalid_input", "invalid DNS zone id")
+						return
+					}
+				}
+				s.startTask(w, r, "tunnel.dns.discover", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+					return a.Tunnels.DiscoverDNS(ctx, run, id, body.Revision, body.ZoneIDs)
+				})
+			case "bind":
+				var body struct {
+					Revision int64  `json:"revision"`
+					ZoneID   string `json:"zoneId"`
+					RecordID string `json:"recordId"`
+				}
+				if !decode(w, r, &body) {
+					return
+				}
+				if body.Revision != item.Revision {
+					errorResponse(w, config.ErrRevision)
+					return
+				}
+				if !cloudflared.ValidDNSResourceID(body.ZoneID) || !cloudflared.ValidDNSResourceID(body.RecordID) {
+					fail(w, 400, "invalid_input", "invalid DNS zone or record id")
+					return
+				}
+				s.startTask(w, r, "tunnel.dns.bind", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+					return a.Tunnels.BindDNSCandidate(ctx, run, id, body.Revision, body.ZoneID, body.RecordID)
+				})
+			case "create":
+				var body struct {
+					Revision int64  `json:"revision"`
+					ZoneID   string `json:"zoneId"`
+					Domain   string `json:"domain"`
+					Proxied  bool   `json:"proxied"`
+				}
+				if !decode(w, r, &body) {
+					return
+				}
+				if body.Revision != item.Revision {
+					errorResponse(w, config.ErrRevision)
+					return
+				}
+				if !cloudflared.ValidDNSResourceID(body.ZoneID) || !tunnel.ValidDNSHostname(body.Domain) {
+					fail(w, 400, "invalid_input", "invalid DNS zone or hostname")
+					return
+				}
+				s.startTask(w, r, "tunnel.dns.create", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+					return a.Tunnels.CreateDNSBinding(ctx, run, id, body.Revision, body.ZoneID, body.Domain, body.Proxied)
+				})
+			default:
+				fail(w, 404, "not_found", "tunnel DNS endpoint not found")
+			}
+			return
+		}
 		if len(parts) == 2 && parts[1] == "logs" && r.Method == "GET" {
 			limit := 200
 			if raw := r.URL.Query().Get("limit"); raw != "" {

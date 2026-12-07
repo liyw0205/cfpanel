@@ -145,7 +145,7 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 		var state State
 		root := strings.TrimSuffix(name, "state.json")
 		id := strings.TrimSuffix(strings.TrimPrefix(root, "tunnels/"), "/")
-		if json.Unmarshal(b, &state) != nil || !cloudflared.ValidUUID(id) || state.ID != id || state.Ownership != "managed" || !safeBackupName(state.Name) || state.Revision < 1 || state.Revision == math.MaxInt64 || !validProtocol(state.Protocol) {
+		if json.Unmarshal(b, &state) != nil || !cloudflared.ValidUUID(id) || state.ID != id || state.Ownership != "managed" && state.Ownership != "remote_only" && state.Ownership != "external" || !safeBackupName(state.Name) || state.Revision < 1 || state.Revision == math.MaxInt64 {
 			return nil, ErrInvalidInput
 		}
 		accountID := stateAccountID(state)
@@ -155,21 +155,37 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 			}
 		}
 		state.AccountID = accountID
-		routing, err := stateRouting(state)
-		if err != nil {
-			return nil, err
+		var routing Routing
+		if state.Ownership == "managed" {
+			if !validProtocol(state.Protocol) {
+				return nil, ErrInvalidInput
+			}
+			routing, err = stateRouting(state)
+			if err != nil {
+				return nil, err
+			}
+			state.ConfigMode, state.OriginURL, state.Ingress = routing.ConfigMode, routing.OriginURL, routing.Ingress
+			if err := ValidateInput(Input{Name: state.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, Protocol: state.Protocol}); err != nil {
+				return nil, err
+			}
+		} else if state.OriginURL != "" || state.ConfigMode != "" || state.Ingress != nil || state.AutoStart || state.RuntimeMode != "" && state.RuntimeMode != "none" || files[root+"credentials.json"] != nil {
+			return nil, ErrInvalidInput
 		}
-		state.ConfigMode, state.OriginURL, state.Ingress = routing.ConfigMode, routing.OriginURL, routing.Ingress
-		if err := ValidateInput(Input{Name: state.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, Protocol: state.Protocol}); err != nil {
-			return nil, err
-		}
-		if len(state.DisplayName) > 128 || !safeDisplayName(state.DisplayName) || len(state.DNSRoutes) > 256 {
+		if len(state.DisplayName) > 128 || !safeDisplayName(state.DisplayName) || len(state.DNSRoutes) > 256 || len(state.DNSBindings) > 256 {
 			return nil, ErrInvalidInput
 		}
 		for _, domain := range state.DNSRoutes {
-			if !ValidDomain(domain) {
+			if !validDNSHostname(domain) {
 				return nil, ErrInvalidInput
 			}
+		}
+		bindingIDs := map[string]bool{}
+		for _, binding := range state.DNSBindings {
+			key := binding.AccountID + ":" + binding.ZoneID + ":" + binding.RecordID
+			if binding.AccountID != accountID || !cloudflared.ValidDNSResourceID(binding.ZoneID) || !cloudflared.ValidDNSResourceID(binding.RecordID) || !validDNSHostname(binding.Name) || binding.Type != "CNAME" || !strings.EqualFold(strings.TrimSuffix(binding.Target, "."), id+".cfargotunnel.com") || binding.Source != "panel" && binding.Source != "discovered" || binding.VerificationState != "verified" && binding.VerificationState != "unverified" && binding.VerificationState != "missing" || binding.CheckedAt.IsZero() || bindingIDs[key] {
+				return nil, ErrInvalidInput
+			}
+			bindingIDs[key] = true
 		}
 		if credential := files[root+"credentials.json"]; credential != nil {
 			parsed, err := cloudflared.ParseTunnelCredentials(credential, id)
@@ -178,7 +194,16 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 				return nil, cloudflared.ErrInvalidCredentials
 			}
 		}
-		state.RuntimeMode, state.RuntimeState, state.AutoStart = runtimeMode, "stopped", false
+		if state.Ownership == "managed" {
+			state.RuntimeMode, state.RuntimeState, state.AutoStart = runtimeMode, "stopped", false
+		} else {
+			state = State{
+				ID: state.ID, AccountID: state.AccountID, Name: state.Name, DisplayName: state.DisplayName, Revision: state.Revision,
+				Ownership: state.Ownership, ConfigState: "missing_credentials", RuntimeMode: "none",
+				RuntimeState: "stopped", RemoteState: "unknown", DNSRoutes: state.DNSRoutes,
+				DNSBindings: state.DNSBindings, CreatedAt: state.CreatedAt,
+			}
+		}
 		if current, err := readState(m.store, id); err == nil && current.Revision > state.Revision {
 			state.Revision = current.Revision
 		}
@@ -189,11 +214,13 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 		state.RestartRequired, state.LastError = false, ""
 		state.UpdatedAt = time.Now().UTC()
 		result[name], _ = json.Marshal(state)
-		configData, err := m.configYAMLFor(id, state.Protocol, routing)
-		if err != nil {
-			return nil, err
+		if state.Ownership == "managed" {
+			configData, err := m.configYAMLFor(id, state.Protocol, routing)
+			if err != nil {
+				return nil, err
+			}
+			result[root+"config.yml"] = configData
 		}
-		result[root+"config.yml"] = configData
 	}
 	for name := range files {
 		if strings.HasSuffix(name, "/credentials.json") && files[strings.TrimSuffix(name, "credentials.json")+"state.json"] == nil {

@@ -24,7 +24,7 @@ test('refresh and DNS discovery are tunnel logs, not authorization logs', () => 
 });
 
 test('DNS token and zone tasks have their own log category', () => {
-  for (const kind of ['cloudflare.dns-token.set', 'cloudflare.dns-token.clear', 'cloudflare.zones.refresh', 'cloudflare.records.refresh']) assert.equal(taskCategory(kind), 'dns');
+  for (const kind of ['cloudflare.dns-token.set', 'cloudflare.dns-token.clear', 'cloudflare.zones.refresh', 'cloudflare.records.refresh', 'tunnel.dns.discover', 'tunnel.dns.bind', 'tunnel.dns.create']) assert.equal(taskCategory(kind), 'dns');
 });
 
 test('history is silent while an initially active task can complete', () => {

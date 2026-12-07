@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Copy, Eraser, FileText, FileUp, Globe, Pencil, Play
 import { ApiError, api } from '../api'
 import { copyText } from '../clipboard'
 import { notify } from '../feedback'
-import type { AccountProfile, Config, IngressConfig, IngressRule, RemoteSnapshot, Task, TunnelFilters, TunnelView } from '../types'
+import type { AccountProfile, Config, DNSZonePage, IngressConfig, IngressRule, RemoteSnapshot, Task, TunnelDNSCandidate, TunnelFilters, TunnelView } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import { taskNames } from '../taskFeedback'
 import ErrorNotice from './ErrorNotice.vue'
@@ -27,7 +27,12 @@ function newIngress(): IngressConfig { return { rules: [newRule()], fallback: { 
 function cloneIngress(value?: IngressConfig): IngressConfig { return value ? { rules: value.rules.map(rule => ({ ...rule })), fallback: { ...value.fallback } } : newIngress() }
 const form = reactive({ accountId: 'legacy', name: '', originUrl: 'http://localhost:80', configMode: 'simple' as RoutingMode, ingress: newIngress(), protocol: 'auto', sampleUrl: '', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
 const edit = reactive({ revision: 1, originUrl: '', configMode: 'simple' as RoutingMode, ingress: newIngress(), protocol: 'auto', displayName: '', sampleUrl: '', confirmModeChange: false })
-const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false })
+const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false, proxied: true })
+const routeDomain = ref('')
+const dnsZones = ref<DNSZonePage>(), selectedZoneIDs = ref<string[]>([])
+const routeZoneID = ref('')
+const dnsZoneTaskId = ref(''), dnsDiscoveryTaskId = ref('')
+let dnsZoneRequest = 0
 const pendingAuto = ref<Record<string, { enabled: boolean; taskId?: string }>>({})
 const selected = computed(() => props.snapshot?.items.find(item => item.id === selectedId.value))
 const selectedAccount = computed(() => props.accounts.find(account => account.id === (selected.value?.accountId || 'legacy')))
@@ -43,6 +48,12 @@ const validationMatch = computed(() => {
   return match && typeof match === 'object' ? match as { ruleId?: string } : undefined
 })
 const importTask = computed(() => props.tasks.find(task => task.taskId === importTaskId.value))
+const dnsZoneTask = computed(() => props.tasks.find(task => task.taskId === dnsZoneTaskId.value))
+const dnsDiscoveryTask = computed(() => props.tasks.find(task => task.taskId === dnsDiscoveryTaskId.value))
+const dnsCandidates = computed<TunnelDNSCandidate[]>(() => {
+  const items = dnsDiscoveryTask.value?.result?.items
+  return Array.isArray(items) ? items as TunnelDNSCandidate[] : []
+})
 const importedRouting = computed(() => importTask.value?.state === 'succeeded' ? importTask.value.result?.routing as { configMode: RoutingMode; originUrl?: string; ingress?: IngressConfig } | undefined : undefined)
 let logEvents: EventSource | undefined
 let logRequest = 0
@@ -63,7 +74,15 @@ watch(() => props.tasks, tasks => {
     const task = tasks.find(t => t.taskId === pending.taskId)
     if (task && !['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) delete pendingAuto.value[id]
   }
+  if (dnsZoneTask.value?.state === 'succeeded') {
+    const page = dnsZones.value?.page || 1
+    dnsZoneTaskId.value = ''
+    void loadDNSZones(page)
+  }
 })
+watch([mode, selectedId], ([nextMode]) => {
+  if (nextMode === 'dns') void loadDNSZones(1)
+}, { flush: 'post' })
 watch(() => JSON.stringify([form.name, form.configMode, form.originUrl, form.ingress, form.protocol, form.sampleUrl]), () => {
   if (validationTask.value?.targetId === 'tunnel:create:ingress') validationTaskId.value = ''
 })
@@ -160,7 +179,52 @@ async function autoStart(item: TunnelView, event: Event) {
   if (task) pendingAuto.value[item.id] = { enabled, taskId: task.taskId }
   else delete pendingAuto.value[item.id]
 }
-async function routeDNS() { const item = selected.value; if (item) await submit(`tunnels/${item.id}/dns`, 'POST', { revision: item.revision, ...dns }) }
+async function routeDNS() { const item = selected.value; if (item) await submit(`tunnels/${item.id}/dns`, 'POST', { revision: item.revision, domain: dns.domain, overwrite: dns.overwrite, confirmOverwrite: dns.confirmOverwrite }) }
+async function loadDNSZones(page = 1) {
+  const item = selected.value
+  if (!item || mode.value !== 'dns') return
+  const request = ++dnsZoneRequest
+  const accountId = item.accountId || 'legacy'
+  try {
+    const result = await api<DNSZonePage>(`cloudflare/accounts/${accountId}/zones?page=${page}`)
+    if (request !== dnsZoneRequest || selectedId.value !== item.id || mode.value !== 'dns') return
+    dnsZones.value = result
+  } catch (e) {
+    if (request === dnsZoneRequest) { dnsZones.value = undefined; error.value = presentError(e); errorDetail.value = e instanceof ApiError ? e.detail : '' }
+  }
+}
+async function refreshDNSZones() {
+  const item = selected.value
+  if (!item) return
+  const task = await submit(`cloudflare/accounts/${item.accountId || 'legacy'}/zones/refresh`, 'POST', { page: dnsZones.value?.page || 1, search: '' })
+  if (task) dnsZoneTaskId.value = task.taskId
+}
+function limitSelectedZones(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const values = Array.from(select.selectedOptions, option => option.value)
+  const currentPageIDs = new Set((dnsZones.value?.items || []).map(zone => zone.id))
+  const fromOtherPages = selectedZoneIDs.value.filter(zoneID => !currentPageIDs.has(zoneID))
+  selectedZoneIDs.value = [...fromOtherPages, ...values].slice(0, 3)
+}
+async function discoverDNS() {
+  const item = selected.value
+  if (!item || selectedZoneIDs.value.length === 0) return
+  const task = await submit(`tunnels/${item.id}/dns/discover`, 'POST', { revision: item.revision, zoneIds: selectedZoneIDs.value })
+  if (task) dnsDiscoveryTaskId.value = task.taskId
+}
+async function bindDNS(candidate: TunnelDNSCandidate) {
+  const item = selected.value
+  if (!item) return
+  await submit(`tunnels/${item.id}/dns/bind`, 'POST', { revision: item.revision, zoneId: candidate.zoneId, recordId: candidate.recordId })
+}
+async function createDNSBinding() {
+  const item = selected.value, zoneId = routeZoneID.value
+  if (!item || !zoneId) return
+  await submit(`tunnels/${item.id}/dns/create`, 'POST', { revision: item.revision, zoneId, domain: routeDomain.value, proxied: dns.proxied })
+}
+function isDNSBound(candidate: TunnelDNSCandidate) {
+  return selected.value?.dnsBindings?.some(binding => binding.zoneId === candidate.zoneId && binding.recordId === candidate.recordId) || false
+}
 async function remove() { const item = selected.value; if (item && await submit(`tunnels/${item.id}`, 'DELETE', { revision: item.revision, confirmName: deleteName.value })) selectedId.value = '' }
 async function importCredentials() {
   const item = selected.value, file = selectedFile.value; if (!item || !file) return
@@ -202,7 +266,7 @@ function followLogs() {
   source.onerror = () => { if (logEvents === source) logError.value = '日志连接中断，正在重连' }
 }
 async function copy(id: string) { if (await copyText(id)) notify('UUID 已复制'); else error.value = '复制失败' }
-function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; ingressFile.value = undefined; confirmAdopt.value = false; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false }); reloadDraft() }
+function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; ingressFile.value = undefined; confirmAdopt.value = false; dnsZones.value = undefined; selectedZoneIDs.value = []; routeZoneID.value = ''; routeDomain.value = ''; dnsZoneTaskId.value = ''; dnsDiscoveryTaskId.value = ''; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false, proxied: true }); reloadDraft() }
 </script>
 
 <template>
@@ -233,7 +297,26 @@ function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = '
     <label v-if="mode === 'config' && selected.ownership === 'managed' && edit.configMode !== (selected.configMode || 'simple')" class="check-label"><input v-model="edit.confirmModeChange" type="checkbox"/>确认切换路由模式并按当前配置保存</label>
     <form v-if="mode === 'config' && selected.ownership === 'managed'" class="form-stack" @submit.prevent="save"><label>显示名称<input v-model="edit.displayName" maxlength="128"/></label><label>路由模式<select v-model="edit.configMode"><option value="simple">单源站</option><option value="ingress">多规则</option></select></label><label v-if="edit.configMode === 'simple'">源站地址<input v-model="edit.originUrl" type="url" required/></label><div v-else class="ingress-editor"><div class="section-title"><h3>匹配规则</h3><button type="button" @click="addRule(edit)"><Plus :size="18"/>添加规则</button></div><div v-for="(rule, index) in edit.ingress.rules" :key="rule.id" class="ingress-rule"><div class="ingress-rule-heading"><strong>规则 {{ index + 1 }}</strong><div class="row"><button type="button" class="icon-button quiet" title="上移" aria-label="上移" :disabled="index === 0" @click="moveRule(edit, index, -1)"><ArrowUp :size="18"/></button><button type="button" class="icon-button quiet" title="下移" aria-label="下移" :disabled="index === edit.ingress.rules.length - 1" @click="moveRule(edit, index, 1)"><ArrowDown :size="18"/></button><button type="button" class="icon-button quiet" title="删除规则" aria-label="删除规则" @click="removeRule(edit, index)"><X :size="18"/></button></div></div><div class="ingress-rule-grid"><label>Hostname<input v-model="rule.hostname" spellcheck="false" placeholder="app.example.com 或 *.example.com"/></label><label>Path 正则<input v-model="rule.path" spellcheck="false" placeholder="可选，例如 ^/api/.*"/></label></div><label>服务地址<input v-model="rule.service" type="url" required placeholder="http://localhost:8080"/></label></div><label>兜底服务<input v-model="edit.ingress.fallback.service" required placeholder="http_status:404 或 HTTP(S) 地址"/></label><label>样例 URL<input v-model="edit.sampleUrl" type="url" placeholder="https://app.example.com/api/health"/></label><div class="form-actions"><button type="button" :disabled="selectedBusy || editConflict" @click="validateIngress()"><Pencil :size="18"/>验证规则</button></div><p v-if="validationTask?.targetId === selected.id && validationTask.kind === 'tunnel.ingress.validate'" :class="validationTask.state === 'failed' ? 'error' : 'notice'">{{ validationTask.state === 'succeeded' ? `规则校验通过${validationMatch ? ` · 命中 ${validationMatch.ruleId || '兜底规则'}` : ''}` : validationTask.state === 'running' || validationTask.state === 'queued' ? '正在校验规则' : validationTask.error || '' }}</p><div class="ingress-import"><div class="section-title"><h3>导入 YAML</h3><button type="button" :disabled="selectedBusy || editConflict || !ingressFile" @click="previewIngressImport"><FileUp :size="18"/>预览</button></div><input type="file" accept=".yml,.yaml,text/yaml,application/yaml" aria-label="选择 YAML 配置" :disabled="selectedBusy" @change="ingressFile = ($event.target as HTMLInputElement).files?.[0]; importTaskId = ''"/><p v-if="importTask?.targetId === selected.id" :class="importTask.state === 'failed' ? 'error' : 'notice'">{{ importTask.state === 'succeeded' ? `导入预览通过${importTask.result?.credentialsReplaced ? '，凭据路径会替换为面板路径' : ''}` : importTask.state === 'running' || importTask.state === 'queued' ? '正在解析并校验' : importTask.error || '' }}</p><div v-if="importedRouting && importTask?.targetId === selected.id" class="form-actions"><button type="button" @click="applyIngressImport"><FileUp :size="18"/>采用导入配置</button></div></div></div><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label class="check-label"><input type="checkbox" :checked="autoChecked(selected)" :disabled="selectedBusy" @change="autoStart(selected, $event)"/>{{ autoStartLabel(selected) }}</label><p v-if="editConflict" class="notice">配置版本已变化<button type="button" class="quiet" @click="reloadDraft">重新载入</button></p><p v-if="selected.restartRequired" class="notice">配置已保存，等待重启生效</p><div class="form-actions"><button :disabled="selectedBusy || editConflict || (edit.configMode !== (selected.configMode || 'simple') && !edit.confirmModeChange)"><Save :size="18"/>保存</button><button type="button" :disabled="selectedBusy || !usable || selected.localConfigState !== 'valid'" @click="action(selected, 'restart')"><RotateCw :size="18"/>重启</button></div></form>
     <p v-else-if="mode === 'config'" class="notice">缺少本机托管配置和凭据</p>
-    <form v-if="mode === 'dns'" class="form-stack" @submit.prevent="routeDNS"><div class="section-title"><h3>已有域名</h3><button type="button" class="icon-button quiet" title="同步已有域名" :disabled="busy || accountBusy || !authorized" @click="submit('tunnels/dns/refresh')"><RefreshCw :size="18"/></button></div><p v-if="selected.dnsRoutes?.length" class="mono meta">{{ selected.dnsRoutes.join(', ') }}</p><p v-else class="empty">暂无已知域名</p><ErrorNotice :error="snapshot?.dnsError"/><label>域名<input v-model="dns.domain" required spellcheck="false"/></label><label class="check-label"><input v-model="dns.overwrite" type="checkbox"/>覆盖已有 DNS 记录</label><label v-if="dns.overwrite" class="check-label"><input v-model="dns.confirmOverwrite" type="checkbox" required/>确认覆盖此域名的已有记录</label><button :disabled="selectedBusy || accountBusy || !authorized || !usable || (dns.overwrite && !dns.confirmOverwrite)"><Globe :size="18"/>设置路由</button></form>
+    <div v-if="mode === 'dns'" class="form-stack">
+      <div class="section-title"><h3>已有域名</h3><button v-if="(selected.accountId || 'legacy') === 'legacy'" type="button" class="icon-button quiet" title="同步旧域名" :disabled="busy || accountBusy || selectedAccount?.state !== 'authorized'" @click="submit('tunnels/dns/refresh')"><RefreshCw :size="18"/></button></div>
+      <p v-if="selected.dnsRoutes?.length" class="mono meta">{{ selected.dnsRoutes.join(', ') }}</p><p v-else class="empty">暂无已知域名</p><ErrorNotice v-if="(selected.accountId || 'legacy') === 'legacy'" :error="snapshot?.dnsError"/>
+      <form class="form-stack" @submit.prevent="routeDNS"><label>快速设置域名（隧道授权）<input v-model="dns.domain" required spellcheck="false"/></label><label class="check-label"><input v-model="dns.overwrite" type="checkbox"/>覆盖已有 DNS 记录</label><label v-if="dns.overwrite" class="check-label"><input v-model="dns.confirmOverwrite" type="checkbox" required/>确认覆盖此域名的已有记录</label><button :disabled="selectedBusy || accountBusy || selectedAccount?.state !== 'authorized' || !usable || (dns.overwrite && !dns.confirmOverwrite)"><Globe :size="18"/>设置路由</button></form>
+      <div class="ingress-editor">
+        <div class="section-title"><h3>区域记录</h3><div class="row"><button type="button" class="icon-button quiet" title="刷新当前页区域" :disabled="busy || accountBusy || !selectedAccount?.dnsToken?.configured" @click="refreshDNSZones"><RefreshCw :size="18"/></button><button type="button" class="icon-button quiet" title="上一页区域" :disabled="!dnsZones || dnsZones.page <= 1" @click="loadDNSZones((dnsZones?.page || 1) - 1)"><ArrowUp :size="18"/></button><button type="button" class="icon-button quiet" title="下一页区域" :disabled="!dnsZones || dnsZones.page >= dnsZones.totalPages" @click="loadDNSZones((dnsZones?.page || 1) + 1)"><ArrowDown :size="18"/></button></div></div>
+        <p v-if="!selectedAccount?.dnsToken?.configured" class="notice">此账号尚未配置 DNS Token。</p>
+        <p v-else-if="dnsZones?.cacheMiss" class="notice">请刷新可访问区域列表。</p>
+        <label v-if="dnsZones?.items.length">扫描区域（最多选 3 个）<select multiple size="4" :value="selectedZoneIDs" :disabled="selectedBusy || busy" @change="limitSelectedZones"><option v-for="zone in dnsZones.items" :key="zone.id" :value="zone.id">{{ zone.name }}</option></select></label>
+        <div class="form-actions"><button type="button" :disabled="selectedBusy || busy || selectedZoneIDs.length === 0 || !selectedAccount?.dnsToken?.configured" @click="discoverDNS"><Search :size="18"/>扫描旧 CNAME</button><span v-if="dnsZones" class="meta">已选 {{ selectedZoneIDs.length }} 个 · 第 {{ dnsZones.page }} / {{ dnsZones.totalPages || 1 }} 页 · {{ dnsZones.totalCount }} 个区域</span></div>
+        <p v-if="dnsDiscoveryTask?.state === 'running' || dnsDiscoveryTask?.state === 'queued'" class="notice">正在扫描所选区域</p>
+        <p v-else-if="dnsDiscoveryTask?.state === 'succeeded'" class="notice">完整扫描完成，找到 {{ dnsCandidates.length }} 条指向此隧道的 CNAME</p>
+        <div v-for="candidate in dnsCandidates" :key="`${candidate.zoneId}:${candidate.recordId}`" class="ingress-rule">
+          <div class="section-title"><strong>{{ candidate.name }}</strong><button type="button" :disabled="selectedBusy || busy || isDNSBound(candidate)" @click="bindDNS(candidate)"><Globe :size="18"/>{{ isDNSBound(candidate) ? '已关联' : '关联此记录' }}</button></div>
+          <span class="meta">{{ candidate.zoneName }} · {{ candidate.target }} · {{ candidate.proxied ? '已代理' : '仅 DNS' }}</span>
+        </div>
+        <form class="form-stack" @submit.prevent="createDNSBinding"><h3>创建 ingress 路由</h3><label>DNS 区域<select v-model="routeZoneID" :disabled="selectedBusy || busy || !dnsZones?.items.length" required><option value="">选择区域</option><option v-for="zone in dnsZones?.items || []" :key="zone.id" :value="zone.id">{{ zone.name }}</option></select></label><label>Hostname 候选<select :value="routeDomain" :disabled="selectedBusy || busy || !selected.ingressHosts?.length" @change="routeDomain = ($event.target as HTMLSelectElement).value"><option value="">手动输入</option><option v-for="host in selected.ingressHosts || []" :key="host" :value="host">{{ host }}</option></select></label><label>DNS 名称<input v-model="routeDomain" required spellcheck="false" placeholder="例如 app.example.com 或 *.example.com"/></label><label class="check-label"><input v-model="dns.proxied" type="checkbox"/>Cloudflare 代理</label><button :disabled="selectedBusy || busy || !routeZoneID || !routeDomain || !selectedAccount?.dnsToken?.configured"><Plus :size="18"/>创建并核验 CNAME</button></form>
+        <div v-if="selected.dnsBindings?.length"><h3>已关联记录</h3><div v-for="binding in selected.dnsBindings" :key="`${binding.zoneId}:${binding.recordId}`" class="meta mono">{{ binding.name }} · {{ binding.zoneId }} · {{ binding.source === 'panel' ? '面板创建' : '扫描发现' }} · {{ binding.verificationState === 'verified' ? '已核验' : binding.verificationState }}</div></div>
+      </div>
+    </div>
     <div v-if="mode === 'logs'" class="tunnel-log"><div class="section-title"><h2>最近日志</h2><div class="row"><button class="icon-button quiet" title="刷新日志" aria-label="刷新日志" @click="loadLogs"><RefreshCw :size="18"/></button><button class="icon-button quiet" :title="following ? '暂停跟随' : '跟随日志'" :aria-label="following ? '暂停跟随' : '跟随日志'" @click="following ? stopFollowing() : followLogs()"><Square v-if="following" :size="18"/><Play v-else :size="18"/></button><button class="icon-button quiet" title="复制日志" aria-label="复制日志" :disabled="!logs.length" @click="copyLogs"><Copy :size="18"/></button><button class="icon-button quiet" title="清空显示" aria-label="清空显示" :disabled="!logs.length" @click="clearLogs"><Eraser :size="18"/></button></div></div><p v-if="logError" class="error" role="alert">{{ logError }}</p><pre>{{ logs.length ? logs.join('\n') : '暂无日志' }}</pre></div>
     <form v-if="mode === 'credentials'" class="form-stack" @submit.prevent="importCredentials"><label>凭据 JSON<input type="file" accept=".json" :disabled="selectedBusy" @change="selectedFile = ($event.target as HTMLInputElement).files?.[0]"/></label><label v-if="(selected.configMode || 'simple') === 'simple'">源站地址<input v-model="edit.originUrl" type="url" required/></label><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label v-if="selected.ownership !== 'managed'" class="check-label"><input v-model="confirmAdopt" type="checkbox" required/>确认接管此隧道的本机配置</label><button :disabled="selectedBusy || accountBusy || !selectedFile || ['running', 'starting', 'backoff', 'stopping'].includes(selected.localRuntimeState) || (selected.ownership !== 'managed' && !confirmAdopt)"><FileUp :size="18"/>验证并导入</button></form>
     <ErrorNotice v-if="error" :error="errorDetail || error" :message="error"/>

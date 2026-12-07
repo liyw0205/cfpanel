@@ -25,6 +25,8 @@ const dnsZoneCacheEntries = 16
 
 var dnsZoneIDPattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 
+func ValidDNSResourceID(id string) bool { return dnsZoneIDPattern.MatchString(id) }
+
 var (
 	ErrDNSNotConfigured    = errors.New("a verified DNS API token is required")
 	ErrDNSUnauthorized     = errors.New("Cloudflare rejected the DNS API token")
@@ -33,6 +35,7 @@ var (
 	ErrDNSUpstream         = errors.New("Cloudflare DNS API request failed")
 	ErrDNSUnavailable      = errors.New("DNS API request timed out or could not reach Cloudflare")
 	ErrDNSInvalidResponse  = errors.New("Cloudflare returned an invalid DNS response")
+	ErrDNSTunnelScanLimit  = errors.New("DNS scan exceeded the supported zone or record page limit")
 	ErrDNSInvalidSearch    = errors.New("invalid DNS search filter")
 	ErrDNSZoneNotFound     = errors.New("zone is not present in this account's verified zone list")
 	ErrDNSRevision         = errors.New("DNS API token revision conflict")

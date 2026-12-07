@@ -107,7 +107,16 @@ func validDomain(domain string) bool {
 	}
 	return true
 }
-func ValidDomain(domain string) bool { return validDomain(domain) }
+
+func validDNSHostname(domain string) bool {
+	if strings.HasPrefix(domain, "*.") {
+		domain = strings.TrimPrefix(domain, "*.")
+	}
+	return validDomain(domain)
+}
+
+func ValidDNSHostname(domain string) bool { return validDNSHostname(domain) }
+func ValidDomain(domain string) bool      { return validDomain(domain) }
 func ValidateInput(in Input) error {
 	if !namePattern.MatchString(in.Name) || cloudflared.ValidUUID(strings.ToLower(in.Name)) {
 		return errors.New("invalid tunnel name")
@@ -454,6 +463,11 @@ func (m *Manager) List() []View {
 				if !slices.Contains(view.DNSRoutes, domain) {
 					view.DNSRoutes = append(view.DNSRoutes, domain)
 				}
+			}
+		}
+		for _, binding := range view.DNSBindings {
+			if !slices.ContainsFunc(view.DNSRoutes, func(domain string) bool { return strings.EqualFold(domain, binding.Name) }) {
+				view.DNSRoutes = append(view.DNSRoutes, binding.Name)
 			}
 		}
 		items = append(items, view)
@@ -1176,6 +1190,165 @@ func (m *Manager) DNS(ctx context.Context, run *tasks.Run, id string, revision i
 	}
 	return map[string]any{"id": id, "domain": domain, "dnsConfigured": true}, nil
 }
+
+func (m *Manager) DiscoverDNS(ctx context.Context, run *tasks.Run, id string, revision int64, zoneIDs []string) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if m.accounts == nil {
+		return nil, cloudflared.ErrDNSNotConfigured
+	}
+	candidates, err := m.accounts.DiscoverTunnelDNS(ctx, run, item.AccountID, id, zoneIDs)
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"id": id, "accountId": item.AccountID, "zoneCount": len(zoneIDs), "complete": true, "items": candidates}
+	state, stateErr := readState(m.store, id)
+	if errors.Is(stateErr, os.ErrNotExist) {
+		state, stateErr = item.State, nil
+	}
+	if stateErr != nil {
+		return result, tasks.Partial(stateErr, result)
+	}
+	selectedZones := make(map[string]bool, len(zoneIDs))
+	for _, zoneID := range zoneIDs {
+		selectedZones[zoneID] = true
+	}
+	found := make(map[string]cloudflared.TunnelDNSCandidate, len(candidates))
+	for _, candidate := range candidates {
+		found[candidate.ZoneID+":"+candidate.RecordID] = candidate
+	}
+	checkedAt := time.Now().UTC()
+	changed := false
+	for index := range state.DNSBindings {
+		binding := &state.DNSBindings[index]
+		if binding.AccountID != item.AccountID || !selectedZones[binding.ZoneID] {
+			continue
+		}
+		if candidate, exists := found[binding.ZoneID+":"+binding.RecordID]; exists {
+			binding.Name, binding.Type, binding.Target = candidate.Name, candidate.Type, candidate.Target
+			binding.Proxied = candidate.Proxied
+			binding.VerificationState = "verified"
+		} else {
+			binding.VerificationState = "missing"
+		}
+		binding.CheckedAt = checkedAt
+		changed = true
+	}
+	if changed {
+		state.Revision++
+		state.UpdatedAt = checkedAt
+		if err := writeState(m.store, state); err != nil {
+			result["stateSaved"] = false
+			return result, tasks.Partial(err, result)
+		}
+	}
+	result["stateSaved"] = true
+	return result, nil
+}
+
+func (m *Manager) BindDNSCandidate(ctx context.Context, run *tasks.Run, id string, revision int64, zoneID, recordID string) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if m.accounts == nil {
+		return nil, cloudflared.ErrDNSNotConfigured
+	}
+	candidate, err := m.accounts.VerifyTunnelDNSRecord(ctx, run, item.AccountID, id, zoneID, recordID)
+	if err != nil {
+		return nil, err
+	}
+	binding := DNSBinding{
+		AccountID: item.AccountID, ZoneID: candidate.ZoneID, RecordID: candidate.RecordID,
+		Name: candidate.Name, Type: candidate.Type, Target: candidate.Target,
+		Proxied: candidate.Proxied, Source: "discovered", VerificationState: "verified", CheckedAt: candidate.CheckedAt,
+	}
+	if err := m.saveDNSBinding(item.State, binding); err != nil {
+		result := map[string]any{"id": id, "recordId": candidate.RecordID, "name": candidate.Name, "remoteVerified": true, "stateSaved": false}
+		return result, tasks.Partial(err, result)
+	}
+	return map[string]any{"id": id, "recordId": candidate.RecordID, "name": candidate.Name, "bound": true, "source": binding.Source}, nil
+}
+
+func (m *Manager) CreateDNSBinding(ctx context.Context, run *tasks.Run, id string, revision int64, zoneID, domain string, proxied bool) (map[string]any, error) {
+	unlock := m.tunnelLock(id)
+	defer unlock()
+	item, err := m.checkRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	if m.accounts == nil {
+		return nil, cloudflared.ErrDNSNotConfigured
+	}
+	if !validDNSHostname(domain) {
+		return nil, ErrInvalidInput
+	}
+	zone, err := m.accounts.CachedZone(item.AccountID, zoneID)
+	if err != nil {
+		return nil, err
+	}
+	name, err := cloudflared.NormalizeTunnelDNSNameInput(domain, zone.Name)
+	if err != nil {
+		return nil, err
+	}
+	request := cloudflared.DNSRecordWriteRequest{
+		Input: cloudflared.DNSRecordInput{Type: "CNAME", Name: name, Content: id + ".cfargotunnel.com", TTL: 1, Proxied: proxied},
+		Page:  1,
+	}
+	result, err := m.accounts.MutateDNSRecord(ctx, run, item.AccountID, zoneID, "create", "", request)
+	if err != nil {
+		return result, err
+	}
+	recordID, _ := result["recordId"].(string)
+	if !cloudflared.ValidDNSResourceID(recordID) || result["verified"] != true {
+		return result, cloudflared.ErrDNSWriteUncertain
+	}
+	binding := DNSBinding{
+		AccountID: item.AccountID, ZoneID: zoneID, RecordID: recordID,
+		Name: name, Type: "CNAME", Target: id + ".cfargotunnel.com",
+		Proxied: proxied, Source: "panel", VerificationState: "verified", CheckedAt: time.Now().UTC(),
+	}
+	if err := m.saveDNSBinding(item.State, binding); err != nil {
+		partial := map[string]any{"id": id, "recordId": recordID, "name": name, "remoteVerified": true, "stateSaved": false}
+		return partial, tasks.Partial(err, partial)
+	}
+	return map[string]any{"id": id, "recordId": recordID, "zoneId": zoneID, "name": name, "verified": true, "bound": true}, nil
+}
+
+func (m *Manager) saveDNSBinding(state State, binding DNSBinding) error {
+	current, err := readState(m.store, state.ID)
+	if errors.Is(err, os.ErrNotExist) {
+		current, err = state, nil
+	}
+	if err != nil {
+		return err
+	}
+	for index, existing := range current.DNSBindings {
+		if existing.AccountID == binding.AccountID && existing.ZoneID == binding.ZoneID && existing.RecordID == binding.RecordID {
+			current.DNSBindings[index] = binding
+			current.Revision++
+			current.UpdatedAt = time.Now().UTC()
+			return writeState(m.store, current)
+		}
+	}
+	if len(current.DNSBindings) >= 256 {
+		return ErrInvalidInput
+	}
+	current.DNSBindings = append(current.DNSBindings, binding)
+	if !slices.ContainsFunc(current.DNSRoutes, func(domain string) bool { return strings.EqualFold(domain, binding.Name) }) {
+		current.DNSRoutes = append(current.DNSRoutes, binding.Name)
+	}
+	current.Revision++
+	current.UpdatedAt = time.Now().UTC()
+	return writeState(m.store, current)
+}
+
 func (m *Manager) Logs(id string, limit int) (map[string]any, error) {
 	if !cloudflared.ValidUUID(id) {
 		return nil, errors.New("invalid tunnel UUID")

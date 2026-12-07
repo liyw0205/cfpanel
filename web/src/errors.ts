@@ -27,6 +27,7 @@ const messages: Record<string, string> = {
   dns_write_review: '同名 DNS 写入尚待核验，请先处理待核验操作。',
   dns_write_rejected: 'Cloudflare 拒绝了 DNS 记录变更，请检查记录类型和区域规则。',
   dns_write_forbidden: 'DNS API Token 缺少目标区域的 DNS Edit 权限。',
+  dns_scan_incomplete: 'DNS 扫描达到安全上限，结果不完整；请选择更少区域后重试。',
   cloudflare_rate_limited: 'Cloudflare DNS API 请求过于频繁，请稍后重试。',
   tunnel_not_ready: '隧道配置或凭据尚未就绪，请检查本机配置。',
   upstream_timeout: '远端核验超时，授权是否有效尚不能确定，请检查网络。',

@@ -5,7 +5,7 @@ export const activeTaskStates = ['queued', 'running', 'waiting_user', 'cancellin
 export const taskCategories = { tunnel: '隧道', authorization: '授权', dns: 'DNS', binary: 'cloudflared', backup: '备份', other: '其他' }
 export type TaskCategory = keyof typeof taskCategories
 export function taskCategory(kind: string): TaskCategory {
-  if (kind.startsWith('cloudflare.dns-token.') || kind.startsWith('cloudflare.zones.') || kind.startsWith('cloudflare.records.')) return 'dns'
+  if (kind.startsWith('cloudflare.dns-token.') || kind.startsWith('cloudflare.zones.') || kind.startsWith('cloudflare.records.') || kind.startsWith('tunnel.dns.')) return 'dns'
   if (kind.startsWith('tunnel.') || ['cloudflare.refresh', 'cloudflare.dns'].includes(kind)) return 'tunnel'
   if (kind.startsWith('cloudflare.')) return 'authorization'
   if (kind.startsWith('cloudflared.')) return 'binary'
@@ -25,6 +25,7 @@ export const taskNames: Record<string, string> = {
   'tunnel.ingress.validate': '验证 ingress', 'tunnel.ingress.import.preview': '预览 ingress 导入',
   'tunnel.start': '启动隧道', 'tunnel.stop': '停止隧道', 'tunnel.restart': '重启隧道',
   'tunnel.autostart': '更新自启策略', 'tunnel.credentials': '导入隧道凭据', 'tunnel.dns': '设置 DNS 路由',
+  'tunnel.dns.discover': '扫描旧 CNAME', 'tunnel.dns.bind': '关联 DNS 记录', 'tunnel.dns.create': '创建隧道路由记录',
   'tunnel.delete': '删除隧道', 'tunnel.cleanup': '清理隧道本地残留', 'tunnel.migrate': '导入隧道配置',
   'backup.create': '创建配置备份', 'backup.upload': '导入配置备份', 'backup.restore': '恢复配置备份',
 }
@@ -37,6 +38,7 @@ const successMessages: Record<string, string> = {
   'cloudflare.import': '授权证书导入成功', 'cloudflare.clear': '本机授权已清除',
   'tunnel.credentials': '隧道凭据导入成功', 'tunnel.migrate': '隧道配置导入成功',
   'tunnel.ingress.validate': 'ingress 校验成功', 'tunnel.ingress.import.preview': 'ingress 导入预览成功', 'tunnel.configure': '隧道配置保存成功',
+  'tunnel.dns.discover': '区域扫描成功', 'tunnel.dns.bind': 'DNS 记录关联成功', 'tunnel.dns.create': '隧道路由记录创建并核验成功',
   'backup.create': '备份已保存', 'backup.upload': '备份已保存', 'backup.restore': '配置恢复完成',
 }
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }

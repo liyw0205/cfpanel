@@ -43,11 +43,21 @@ func dnsAPIFixture(t *testing.T, accountID string) (*Account, *httptest.Server, 
 			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"` + dnsFixtureZoneID + `","name":"` + name + `","status":"active","paused":false,"account":{"id":"` + accountID + `"}}],"result_info":{"page":` + page + `,"per_page":20,"total_pages":1,"total_count":1}}`))
 		case r.URL.Path == "/client/v4/zones/"+dnsFixtureZoneID+"/dns_records":
 			recordRequests.Add(1)
-			if r.URL.Query().Get("per_page") != "50" || r.URL.Query().Get("type") != "TXT" {
+			if r.URL.Query().Get("per_page") != "50" {
+				http.Error(w, "fixture received an unexpected record filter", http.StatusBadRequest)
+				return
+			}
+			if r.URL.Query().Get("type") == "CNAME" {
+				_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"` + dnsFixtureRecordID + `","type":"CNAME","name":"old.example.com","content":"11111111-2222-4333-8444-555555555555.cfargotunnel.com","ttl":1,"proxied":true},{"id":"dddddddddddddddddddddddddddddddd","type":"CNAME","name":"other.example.com","content":"other-tunnel.cfargotunnel.com","ttl":1,"proxied":false}],"result_info":{"page":1,"per_page":50,"total_pages":1,"total_count":2}}`))
+				return
+			}
+			if r.URL.Query().Get("type") != "TXT" {
 				http.Error(w, "fixture received an unexpected record filter", http.StatusBadRequest)
 				return
 			}
 			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"` + dnsFixtureRecordID + `","type":"TXT","name":"_acme-challenge.example.com","content":"fixture text","ttl":1,"proxied":false}],"result_info":{"page":1,"per_page":50,"total_pages":1,"total_count":1}}`))
+		case r.URL.Path == "/client/v4/zones/"+dnsFixtureZoneID+"/dns_records/"+dnsFixtureRecordID:
+			_, _ = w.Write([]byte(`{"success":true,"result":{"id":"` + dnsFixtureRecordID + `","type":"CNAME","name":"old.example.com","content":"11111111-2222-4333-8444-555555555555.cfargotunnel.com","ttl":1,"proxied":true}}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -107,6 +117,38 @@ func TestDNSRecordReadRequiresCachedAccountZoneAndCachesBoundedPage(t *testing.T
 	}
 	if requests.Load() != 1 {
 		t.Fatalf("unlisted zone reached the upstream API: %d requests", requests.Load())
+	}
+}
+
+func TestTunnelDNSDiscoveryScansOnlySelectedVerifiedZones(t *testing.T) {
+	a, _, requests := dnsAPIFixture(t, dnsFixtureAccountID)
+	if _, _, err := a.ConfigureDNSToken(context.Background(), dnsFixtureAccountID, "fixture-dns-token", 0); err != nil {
+		t.Fatal(err)
+	}
+	tunnelID := "11111111-2222-4333-8444-555555555555"
+	items, err := a.DiscoverTunnelDNS(context.Background(), dnsFixtureAccountID, tunnelID, []string{dnsFixtureZoneID})
+	if err != nil || len(items) != 1 {
+		t.Fatalf("selected zone scan failed: items=%+v err=%v", items, err)
+	}
+	if items[0].ZoneID != dnsFixtureZoneID || items[0].RecordID != dnsFixtureRecordID || items[0].Name != "old.example.com" || !items[0].Proxied {
+		t.Fatalf("unexpected discovered tunnel record: %+v", items[0])
+	}
+	if _, err := a.DiscoverTunnelDNS(context.Background(), dnsFixtureAccountID, tunnelID, []string{strings.Repeat("e", 32)}); !errors.Is(err, ErrDNSZoneNotFound) {
+		t.Fatalf("unverified zone scan was accepted: %v", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("unverified zone reached Cloudflare: %d requests", requests.Load())
+	}
+}
+
+func TestTunnelDNSBindingVerificationRechecksCurrentRecord(t *testing.T) {
+	a, _, _ := dnsAPIFixture(t, dnsFixtureAccountID)
+	if _, _, err := a.ConfigureDNSToken(context.Background(), dnsFixtureAccountID, "fixture-dns-token", 0); err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := a.VerifyTunnelDNSRecord(context.Background(), dnsFixtureAccountID, "11111111-2222-4333-8444-555555555555", dnsFixtureZoneID, dnsFixtureRecordID)
+	if err != nil || candidate.Name != "old.example.com" || candidate.Target != "11111111-2222-4333-8444-555555555555.cfargotunnel.com" {
+		t.Fatalf("valid tunnel DNS record was not verified: %+v %v", candidate, err)
 	}
 }
 

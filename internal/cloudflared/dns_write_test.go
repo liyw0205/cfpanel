@@ -218,6 +218,15 @@ func TestDNSWriteInputAndMetadataSafety(t *testing.T) {
 	if _, err := NormalizeDNSRecordNameInput("foreign.example.net.", "example.com"); err == nil {
 		t.Fatal("an absolute name outside the zone was accepted")
 	}
+	for _, tc := range []struct{ name, expected string }{{"app", "app.example.com"}, {"*.api.example.com", "*.api.example.com"}} {
+		got, err := NormalizeTunnelDNSNameInput(tc.name, "example.com")
+		if err != nil || got != tc.expected {
+			t.Fatalf("tunnel hostname %q normalized to %q: %v", tc.name, got, err)
+		}
+	}
+	if _, err := NormalizeTunnelDNSNameInput("app.other.test", "example.com"); !errors.Is(err, ErrDNSInvalidSearch) {
+		t.Fatalf("ingress hostname outside the selected zone was silently rewritten: %v", err)
+	}
 	priority := 10
 	for _, input := range []DNSRecordInput{
 		{Type: "A", Name: "www", Content: "203.0.113.10", TTL: 300},

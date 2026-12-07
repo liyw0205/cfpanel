@@ -119,6 +119,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 404, "not_found", "DNS 记录不存在或待核验操作已处理"
 	case errors.Is(err, cloudflared.ErrDNSZoneNotFound):
 		status, code, message = 404, "not_found", "请先刷新此账号可访问的区域列表，再打开该区域"
+	case errors.Is(err, cloudflared.ErrDNSTunnelScanLimit):
+		status, code, message = 422, "dns_scan_incomplete", "所选区域记录过多，扫描达到安全上限；不能据此确认其他记录是否存在"
 	case errors.Is(err, cloudflared.ErrDNSIdentity):
 		status, code, message = 422, "account_identity_unverified", "请先验证此 Cloudflare 账号的固定身份"
 	case errors.Is(err, cloudflared.ErrDNSNotConfigured):
