@@ -1,0 +1,26 @@
+[
+  {
+    "id": "cccccccccccccccccccccccccccccccc",
+    "type": "CAA", "name": "example.com",
+    "content": "0 issue \"letsencrypt.org\"",
+    "data": { "flags": 0, "tag": "issue", "value": "letsencrypt.org" },
+    "ttl": 300, "proxied": false, "proxiable": false,
+    "comment": "Certificate authority", "tags": ["owner:fixture"],
+    "settings": {}, "meta": {}, "modified_on": "2026-12-07T00:00:00Z"
+  },
+  {
+    "id": "dddddddddddddddddddddddddddddddd",
+    "type": "SRV", "name": "_sip._tcp.example.com",
+    "content": "10 5 5060 sip.example.net",
+    "data": { "priority": 10, "weight": 5, "port": 5060, "target": "sip.example.net" },
+    "ttl": 300, "proxied": false, "proxiable": false,
+    "settings": {}, "meta": {}, "modified_on": "2026-12-07T00:00:00Z"
+  },
+  {
+    "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "type": "NS", "name": "delegated.example.com", "content": "ns1.example.net",
+    "ttl": 3600, "proxied": false, "proxiable": false,
+    "settings": {}, "meta": { "shadowed_records_count": 2 },
+    "modified_on": "2026-12-07T00:00:00Z"
+  }
+]

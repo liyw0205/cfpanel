@@ -193,7 +193,10 @@ func TestBackupPendingDNSIntentsBlockRestoreAndSurviveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	intent := []byte(`{"schema":1,"items":[{"id":"111111111111111111111111","accountId":"` + identity + `","zoneId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","zoneName":"example.com","operation":"create","name":"www.example.com","type":"A","desired":{"type":"A","name":"www.example.com","content":"203.0.113.10","ttl":1,"proxied":false},"createdAt":"2026-01-01T00:00:00Z","state":"needs_review"}]}`)
+	intent := []byte(`{"schema":1,"items":[
+{"id":"111111111111111111111111","accountId":"` + identity + `","zoneId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","zoneName":"example.com","operation":"create","name":"www.example.com","type":"A","desired":{"type":"A","name":"www.example.com","content":"203.0.113.10","ttl":1,"proxied":false},"createdAt":"2026-01-01T00:00:00Z","state":"needs_review"},
+{"id":"222222222222222222222222","accountId":"` + identity + `","zoneId":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","zoneName":"example.com","recordId":"cccccccccccccccccccccccccccccccc","operation":"update","name":"_sip._tcp.example.com","type":"SRV","expectedFingerprint":"` + strings.Repeat("d", 64) + `","desired":{"type":"SRV","name":"_sip._tcp.example.com","data":{"target":".","port":0,"weight":0,"priority":0},"ttl":300,"proxied":false},"preserved":{"comment":"fixture owner","tags":["owner:fixture"],"settings":{}},"createdAt":"2026-01-01T00:00:00Z","state":"needs_review"}
+]}`)
 	if err := a.Store.Write("cloudflare/dns-write-intents.json", intent); err != nil {
 		t.Fatal(err)
 	}

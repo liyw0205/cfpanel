@@ -31,16 +31,25 @@ var supportedDNSRecordTypes = map[string]bool{
 }
 
 type DNSRecord struct {
-	ID          string `json:"id"`
-	Type        string `json:"type"`
-	Name        string `json:"name"`
-	Content     string `json:"content"`
-	TTL         int    `json:"ttl"`
-	Proxied     bool   `json:"proxied"`
-	Priority    *int   `json:"priority,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	ModifiedOn  string `json:"modifiedOn,omitempty"`
-	ReadOnly    bool   `json:"readOnly,omitempty"`
+	ID                string          `json:"id"`
+	Type              string          `json:"type"`
+	Name              string          `json:"name"`
+	Content           string          `json:"content"`
+	Data              json.RawMessage `json:"data,omitempty"`
+	Settings          json.RawMessage `json:"settings,omitempty"`
+	Meta              json.RawMessage `json:"meta,omitempty"`
+	Extra             json.RawMessage `json:"extra,omitempty"`
+	OpaqueFingerprint string          `json:"opaqueFingerprint,omitempty"`
+	Comment           *string         `json:"comment,omitempty"`
+	Tags              []string        `json:"tags,omitempty"`
+	TTL               int             `json:"ttl"`
+	Proxied           bool            `json:"proxied"`
+	Proxiable         *bool           `json:"proxiable,omitempty"`
+	Priority          *int            `json:"priority,omitempty"`
+	Fingerprint       string          `json:"fingerprint,omitempty"`
+	ModifiedOn        string          `json:"modifiedOn,omitempty"`
+	ReadOnly          bool            `json:"readOnly,omitempty"`
+	ReadOnlyReason    string          `json:"readOnlyReason,omitempty"`
 }
 
 type DNSRecordPage struct {
@@ -145,7 +154,7 @@ func validDNSRecordPage(page DNSRecordPage, zone DNSZone, accountID string, expe
 	seen := map[string]bool{}
 	for _, record := range page.Items {
 		recordName, err := normalizeDNSRecordName(record.Name, zone.Name)
-		if err != nil || record.Name == "" || !dnsZoneIDPattern.MatchString(record.ID) || recordName != record.Name || !supportedDNSRecordTypes[record.Type] || !dnsRecordTypePattern.MatchString(record.Type) || len(record.Content) > 8192 || strings.ContainsRune(record.Content, '\x00') || record.TTL < 1 || record.TTL > 86400 || seen[record.ID] || record.Priority != nil && (*record.Priority < 0 || *record.Priority > 65535) || record.Fingerprint != "" && record.Fingerprint != DNSRecordFingerprint(record) {
+		if err != nil || record.Name == "" || !dnsZoneIDPattern.MatchString(record.ID) || recordName != record.Name || !dnsRecordTypePattern.MatchString(record.Type) || len(record.Content) > 8192 || strings.ContainsRune(record.Content, '\x00') || !validOptionalDNSJSON(record.Data) || !validOptionalDNSJSON(record.Settings) || !validOptionalDNSJSON(record.Meta) || !validOptionalDNSJSON(record.Extra) || len(record.OpaqueFingerprint) > 64 || len(record.OpaqueFingerprint) > 0 && !validDNSFingerprint(record.OpaqueFingerprint) || record.TTL < 1 || record.TTL > 86400 || seen[record.ID] || record.Priority != nil && (*record.Priority < 0 || *record.Priority > 65535) || record.Fingerprint != "" && record.Fingerprint != DNSRecordFingerprint(record) {
 			return false
 		}
 		if recordType != "" && record.Type != recordType {
@@ -446,7 +455,7 @@ func (a *Account) fetchRecords(ctx context.Context, token, accountID string, zon
 	for _, item := range response.Result {
 		actualType := strings.ToUpper(item.Type)
 		recordName, nameErr := normalizeDNSRecordName(item.Name, zone.Name)
-		if !dnsZoneIDPattern.MatchString(item.ID) || !supportedDNSRecordTypes[actualType] || actualType != item.Type || recordType != "" && actualType != recordType || nameErr != nil || item.Name == "" || recordName != strings.ToLower(item.Name) || len(item.Content) > 8192 || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || seen[item.ID] || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
+		if !dnsZoneIDPattern.MatchString(item.ID) || !dnsRecordTypePattern.MatchString(actualType) || actualType != item.Type || recordType != "" && actualType != recordType || nameErr != nil || item.Name == "" || recordName != strings.ToLower(item.Name) || len(item.Content) > 8192 || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || seen[item.ID] || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
 			return DNSRecordPage{}, ErrDNSInvalidResponse
 		}
 		seen[item.ID] = true

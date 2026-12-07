@@ -5,7 +5,11 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
   const now = new Date().toISOString(), zoneId = 'b'.repeat(32), otherId = 'd'.repeat(32), recordId = 'c'.repeat(32);
   const authorization = { state: 'authorized', certificatePresent: true, checkedAt: now, stale: false };
   const accounts = [{ id: 'legacy', name: 'Fixture A', accountId: 'a'.repeat(32) }, { id: otherId, name: 'Fixture B', accountId: 'e'.repeat(32) }].map(item => ({ ...item, ...authorization, revision: 1, dnsToken: { configured: true, state: 'verified', revision: 1, checkedAt: now, writeState: 'unknown' } }));
-  let records = [{ id: recordId, name: 'www.example.com', type: 'A', content: '203.0.113.10', ttl: 300, proxied: false, fingerprint: 'f'.repeat(64) }], pending = [], tasks = [], sequence = 0, uncertain = false;
+  let records = [
+    { id: recordId, name: 'www.example.com', type: 'A', content: '203.0.113.10', ttl: 300, proxied: false, fingerprint: 'f'.repeat(64) },
+    { id: 'a'.repeat(32), name: 'example.com', type: 'NS', content: 'ns1.example.net', ttl: 86400, proxied: false, readOnly: true, readOnlyReason: 'zone_apex_nameserver_managed_by_cloudflare', fingerprint: 'a'.repeat(64) },
+    { id: 'b'.repeat(32), name: 'future.example.com', type: 'TYPE99', content: 'future payload', data: { future: 'value' }, ttl: 300, proxied: false, readOnly: true, readOnlyReason: 'unsupported_record_type', fingerprint: 'b'.repeat(64) },
+  ], pending = [], tasks = [], sequence = 0, uncertain = false;
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const makeTask = (kind, result, state = 'succeeded') => ({ taskId: (++sequence).toString(16).padStart(24, '0'), kind, result, targetId: 'account:legacy', state, phase: 'complete', startedAt: now, finishedAt: now, canCancel: false, bytes: 0, total: 0 });
   view.on('pageerror', error => errors.push(error.message));
@@ -40,14 +44,20 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
       pending = [];
       task = makeTask('cloudflare.records.verify', { zoneId, verified: true, needsReview: false, cacheRefreshed: true, viewPage: 1, viewSearch: '', viewType: '' });
     } else if (method === 'POST' && path.endsWith('/records')) {
-      check(body.input.type === 'TXT' && body.input.content === 'fixture text', 'TXT content was changed by the form');
       check(!!request.headers()['idempotency-key'], 'DNS create has no idempotency key');
-      records = [...records, { ...body.input, name: 'test.example.com', id: '8'.repeat(32), fingerprint: '7'.repeat(64) }];
+      const input = body.input;
+      if (input.type === 'TXT') check(input.content === 'fixture text', 'TXT content was changed by the form');
+      if (input.type === 'CAA') check(JSON.stringify(input.data) === JSON.stringify({ flags: 128, tag: 'issuewild', value: '' }) && input.content === undefined, 'CAA data was not sent as structured fields');
+      if (input.type === 'SRV') check(JSON.stringify(input.data) === JSON.stringify({ priority: 10, weight: 5, port: 5060, target: 'sip.example.net' }) && input.content === undefined, 'SRV data was not sent as structured fields');
+      if (input.type === 'NS') check(input.content === 'ns1.example.net' && input.data === undefined, 'NS target was not sent as content');
+      const names = { CAA: 'example.com', SRV: '_sip._tcp.example.com', NS: 'delegated.example.com' };
+      records = [...records, { ...input, name: names[input.type] || 'test.example.com', id: String(records.length + 8).padStart(32, '0'), fingerprint: '7'.repeat(64) }];
       task = makeTask('cloudflare.records.create', { zoneId, verified: true, cacheRefreshed: true, viewPage: 1, viewSearch: '', viewType: '' });
     } else if (method === 'PATCH') {
-      check(body.expectedFingerprint === 'f'.repeat(64), 'Edit did not send the read fingerprint');
-      records = records.map(item => item.id === recordId ? { ...item, ...body.input } : item);
-      if (uncertain) {
+      const edited = records.find(item => path.endsWith(`/${item.id}`));
+      check(edited && body.expectedFingerprint === edited.fingerprint, 'Edit did not send the read fingerprint');
+      records = records.map(item => item === edited ? { ...item, ...body.input } : item);
+      if (uncertain && edited.id === recordId) {
         task = makeTask('cloudflare.records.update', { zoneId, needsReview: true }, 'partial');
         pending = [{ id: task.taskId, zoneId, recordId, name: 'www.example.com', type: 'A', operation: 'update', state: 'needs_review', createdAt: now }];
       } else task = makeTask('cloudflare.records.update', { zoneId, verified: true, cacheRefreshed: true, viewPage: 1, viewSearch: '', viewType: '' });
@@ -63,6 +73,10 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
     await view.goto(`${baseURL}/dns`);
     await view.getByRole('button', { name: 'example.com', exact: true }).click();
     await view.getByRole('cell', { name: '203.0.113.10', exact: true }).waitFor();
+    const apexRow = view.getByRole('row').filter({ has: view.getByRole('cell', { name: 'example.com', exact: true }) });
+    check(await apexRow.getByRole('button', { name: '删除记录', exact: true }).isDisabled(), 'Zone apex NS deletion was enabled');
+    const futureRow = view.getByRole('row').filter({ has: view.getByRole('cell', { name: 'future.example.com', exact: true }) });
+    check(await futureRow.getByText('只读', { exact: true }).count() === 1, 'Unknown DNS type is not shown read-only');
     await view.getByRole('button', { name: '新增记录', exact: true }).click();
     let dialog = view.getByRole('dialog');
     await dialog.locator('form select').first().selectOption('TXT');
@@ -71,6 +85,62 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
     await dialog.getByRole('button', { name: '创建并核验', exact: true }).click();
     await view.getByRole('cell', { name: 'test.example.com', exact: true }).waitFor();
     check(await view.getByRole('dialog').count() === 0, 'Create dialog did not close');
+
+    await view.getByRole('button', { name: '新增记录', exact: true }).click();
+    let structuredDialog = view.getByRole('dialog');
+    await structuredDialog.getByLabel('记录类型').selectOption('CAA');
+    await structuredDialog.getByLabel('名称').fill('@');
+    await structuredDialog.getByLabel('Flags').fill('128');
+    await structuredDialog.getByLabel('Tag').selectOption('issuewild');
+    await structuredDialog.getByLabel('Value').fill('');
+    await structuredDialog.getByRole('button', { name: '创建并核验', exact: true }).click();
+    await view.getByRole('cell', { name: 'flags 128 · issuewild · 空值', exact: true }).waitFor();
+
+    await view.getByRole('button', { name: '新增记录', exact: true }).click();
+    structuredDialog = view.getByRole('dialog');
+    await structuredDialog.getByLabel('记录类型').selectOption('SRV');
+    await structuredDialog.getByLabel('名称').fill('sip._tcp');
+    await structuredDialog.getByLabel('Target').fill('sip.example.net');
+    const beforeInvalid = requests.length;
+    await structuredDialog.getByRole('button', { name: '创建并核验', exact: true }).click();
+    await structuredDialog.getByText('SRV 名称须以 _service._proto 开头并位于当前区域内', { exact: true }).waitFor();
+    check(requests.length === beforeInvalid, 'Invalid SRV name reached the API');
+    await structuredDialog.getByLabel('名称').fill('_sip._tcp');
+    await structuredDialog.getByLabel('Priority').fill('10');
+    await structuredDialog.getByLabel('Weight').fill('5');
+    await structuredDialog.getByLabel('Port').fill('5060');
+    await structuredDialog.getByLabel('Target').fill('sip.example.net');
+    await structuredDialog.getByRole('button', { name: '创建并核验', exact: true }).click();
+    await view.getByRole('cell', { name: '10 · 5 · 5060 · sip.example.net', exact: true }).waitFor();
+
+    const srvRow = view.getByRole('row').filter({ has: view.getByRole('cell', { name: '_sip._tcp.example.com', exact: true }) });
+    await srvRow.getByRole('button', { name: '编辑记录', exact: true }).click();
+    structuredDialog = view.getByRole('dialog');
+    check(await structuredDialog.getByLabel('Port').inputValue() === '5060', 'SRV editor did not restore structured fields');
+    await structuredDialog.getByLabel('Target').fill('.');
+    await structuredDialog.getByRole('button', { name: '保存并核验', exact: true }).click();
+    await view.getByRole('cell', { name: '10 · 5 · 5060 · .', exact: true }).waitFor();
+
+    await view.getByRole('button', { name: '新增记录', exact: true }).click();
+    structuredDialog = view.getByRole('dialog');
+    await structuredDialog.getByLabel('记录类型').selectOption('NS');
+    await structuredDialog.getByLabel('名称').fill('delegated');
+    await structuredDialog.getByLabel('Nameserver').fill('ns1.example.net');
+    await structuredDialog.getByRole('button', { name: '创建并核验', exact: true }).click();
+    await view.getByRole('row').filter({ has: view.getByRole('cell', { name: 'delegated.example.com', exact: true }) }).getByRole('cell', { name: 'ns1.example.net', exact: true }).waitFor();
+    const nsRow = view.getByRole('row').filter({ has: view.getByRole('cell', { name: 'delegated.example.com', exact: true }) });
+    await nsRow.getByRole('button', { name: '编辑记录', exact: true }).click();
+    structuredDialog = view.getByRole('dialog');
+    await structuredDialog.getByLabel('Nameserver').fill('ns2.example.net');
+    check(await structuredDialog.getByRole('button', { name: '保存并核验', exact: true }).isDisabled(), 'NS edit did not require delegation confirmation');
+    await structuredDialog.getByLabel('确认修改此子域的 NS 委派').check();
+    await structuredDialog.getByRole('button', { name: '保存并核验', exact: true }).click();
+    await nsRow.getByRole('cell', { name: 'ns2.example.net', exact: true }).waitFor();
+    await nsRow.getByRole('button', { name: '删除记录', exact: true }).click();
+    await view.getByRole('dialog').getByText('删除此 NS 将移除一个委派目标，可能中断该子域及其下级域名的解析。', { exact: true }).waitFor();
+    await view.getByRole('dialog').getByRole('button', { name: '确认删除', exact: true }).click();
+    await nsRow.waitFor({ state: 'detached' });
+
     const row = view.getByRole('row').filter({ has: view.getByRole('cell', { name: 'www.example.com', exact: true }) });
     const editButton = row.getByRole('button', { name: '编辑记录', exact: true });
     const rowCount = await row.count();
@@ -106,6 +176,7 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
     for (const width of [1440, 390]) {
       await view.setViewportSize({ width, height: 960 });
       await view.getByRole('button', { name: '新增记录', exact: true }).click();
+      await view.getByRole('dialog').getByLabel('记录类型').selectOption('SRV');
       const dimensions = await view.evaluate(() => ({ width: innerWidth, body: document.documentElement.scrollWidth }));
       check(dimensions.body <= dimensions.width, `Horizontal overflow at ${width}`);
       await view.screenshot({ path: `${screenshotDir}/dns-create-${width}.png`, fullPage: true });

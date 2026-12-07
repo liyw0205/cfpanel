@@ -166,6 +166,7 @@ td .badge { margin-left: 0; }
 .dns-toolbar select { width: min(100%, 240px); }
 .dns-page-footer { margin: 12px 0 0; }
 .dns-table td:first-child { min-width: 160px; }
+.dns-table th, .dns-table td:nth-child(2) { white-space: nowrap; }
 .dns-table .dns-content { min-width: 240px; max-width: 520px; }
 .dns-record-actions { gap: 4px; }
 .dns-pending-list { margin: 16px 0; border-top: 1px solid var(--line); }

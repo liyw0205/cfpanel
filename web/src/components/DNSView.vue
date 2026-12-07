@@ -15,7 +15,8 @@ const zoneBusy = ref(false), recordBusy = ref(false), zoneRefreshing = ref(false
 const pendingWrites = ref<DNSPendingWrite[]>([]), pendingBusy = ref(false), writeBusy = ref(false), writeError = ref('')
 const dialogMode = ref<'create' | 'edit' | 'delete' | 'dismiss' | ''>('')
 const editingRecord = ref<DNSRecord>(), dismissingWrite = ref<DNSPendingWrite>(), confirmDismiss = ref(false)
-const draft = ref({ type: 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10 })
+const confirmDelegation = ref(false)
+const draft = ref({ type: 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10, caaFlags: 0, caaTag: 'issue', caaValue: '', srvPriority: 10, srvWeight: 5, srvPort: 5060, srvTarget: '' })
 const account = computed(() => props.accounts.find(item => item.id === accountId.value))
 const selectedZone = computed(() => zones.value?.items.find(item => item.id === zoneId.value))
 const zoneWriteState = computed(() => zoneId.value && account.value?.dnsToken?.writeZoneId === zoneId.value ? account.value.dnsToken.writeState : 'unknown')
@@ -25,7 +26,7 @@ const busy = computed(() => props.maintenance || !!activeTask.value)
 const canWrite = computed(() => !!selectedZone.value && account.value?.dnsToken?.state === 'verified' && !busy.value && !writeBusy.value)
 const zoneMaxPage = computed(() => Math.max(1, zones.value?.totalPages || 1))
 const recordMaxPage = computed(() => Math.max(1, records.value?.totalPages || 1))
-const writeTypes = ['A', 'AAAA', 'CNAME', 'TXT', 'MX']
+const writeTypes = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'CAA', 'SRV', 'NS']
 let zoneAbort: AbortController | undefined, recordAbort: AbortController | undefined, pendingAbort: AbortController | undefined
 let zoneGeneration = 0, recordGeneration = 0, pendingGeneration = 0
 const observedTasks = new Map<string, string>()
@@ -150,6 +151,7 @@ watch(() => draft.value.type, type => {
   if (type === 'MX' && draft.value.priority < 0) draft.value.priority = 10
   if (type !== 'A' && type !== 'AAAA' && type !== 'CNAME') draft.value.proxied = false
 })
+watch(() => [draft.value.name, draft.value.content], () => { confirmDelegation.value = false })
 onMounted(() => {
   props.tasks.forEach(task => observedTasks.set(task.taskId, task.state))
   if (!props.accounts.some(item => item.id === accountId.value)) accountId.value = props.accounts[0]?.id || ''
@@ -158,6 +160,7 @@ onMounted(() => {
 onUnmounted(() => { zoneGeneration++; recordGeneration++; pendingGeneration++; zoneAbort?.abort(); recordAbort?.abort(); pendingAbort?.abort() })
 
 function closeDialog() {
+  confirmDelegation.value = false
   dialogMode.value = ''; writeError.value = ''; editingRecord.value = undefined; dismissingWrite.value = undefined
   draft.value.content = ''
 }
@@ -165,19 +168,31 @@ function closeDialog() {
 function openCreate() {
   editingRecord.value = undefined
   writeError.value = ''
-  draft.value = { type: writeTypes.includes(recordType.value) ? recordType.value : 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10 }
+  draft.value = { type: writeTypes.includes(recordType.value) ? recordType.value : 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10, caaFlags: 0, caaTag: 'issue', caaValue: '', srvPriority: 10, srvWeight: 5, srvPort: 5060, srvTarget: '' }
   dialogMode.value = 'create'
 }
 
 function openEdit(record: DNSRecord) {
   if (record.readOnly || !record.fingerprint) return
   editingRecord.value = record
+  confirmDelegation.value = false
   writeError.value = ''
-  draft.value = { type: record.type, name: record.name, content: record.content, ttl: record.ttl, proxied: record.proxied, priority: record.priority ?? 10 }
+  const data = record.data || {}
+  draft.value = {
+    type: record.type, name: record.name, content: record.content, ttl: record.ttl, proxied: record.proxied, priority: record.priority ?? 10,
+    caaFlags: typeof data.flags === 'number' ? data.flags : 0,
+    caaTag: typeof data.tag === 'string' ? data.tag : 'issue',
+    caaValue: typeof data.value === 'string' ? data.value : '',
+    srvPriority: typeof data.priority === 'number' ? data.priority : 10,
+    srvWeight: typeof data.weight === 'number' ? data.weight : 5,
+    srvPort: typeof data.port === 'number' ? data.port : 5060,
+    srvTarget: typeof data.target === 'string' ? data.target : '',
+  }
   dialogMode.value = 'edit'
 }
 
 function openDelete(record: DNSRecord) {
+  if (record.readOnly || !record.fingerprint) return
   editingRecord.value = record
   writeError.value = ''
   dialogMode.value = 'delete'
@@ -190,12 +205,22 @@ function makeIdempotencyKey() {
 async function submitWrite() {
   if (!canWrite.value || !selectedZone.value || !['create', 'edit', 'delete'].includes(dialogMode.value)) return
   const action = dialogMode.value
+  if (action !== 'delete') {
+    const validation = validateStructuredDraft()
+    if (validation) { writeError.value = validation; return }
+    if (action === 'edit' && draft.value.type === 'NS' && !confirmDelegation.value) return
+  }
   const page = recordPage.value, search = recordSearch.value, filterType = recordType.value
   const body: Record<string, unknown> = { page, search, filterType }
   let path = `cloudflare/accounts/${accountId.value}/zones/${zoneId.value}/records`
   let method = 'POST'
   if (action === 'create' || action === 'edit') {
-    body.input = { type: draft.value.type, name: draft.value.name, content: draft.value.content, ttl: draft.value.ttl, proxied: draft.value.proxied, ...(draft.value.type === 'MX' ? { priority: draft.value.priority } : {}) }
+    const input: Record<string, unknown> = { type: draft.value.type, name: draft.value.name, ttl: draft.value.ttl, proxied: draft.value.proxied }
+    if (draft.value.type === 'CAA') input.data = { flags: draft.value.caaFlags, tag: draft.value.caaTag, value: draft.value.caaValue }
+    else if (draft.value.type === 'SRV') input.data = { priority: draft.value.srvPriority, weight: draft.value.srvWeight, port: draft.value.srvPort, target: draft.value.srvTarget }
+    else input.content = draft.value.content
+    if (draft.value.type === 'MX') input.priority = draft.value.priority
+    body.input = input
   }
   if (action === 'edit' && editingRecord.value) {
     method = 'PATCH'
@@ -255,6 +280,66 @@ async function dismissPending() {
   finally { writeBusy.value = false }
 }
 
+function recordSummary(record: DNSRecord) {
+  if (record.type === 'CAA' && record.data) {
+    const value = typeof record.data.value === 'string' ? record.data.value : ''
+    return `flags ${record.data.flags ?? '—'} · ${record.data.tag ?? '—'} · ${value || '空值'}`
+  }
+  if (record.type === 'SRV' && record.data) return `${record.data.priority ?? '—'} · ${record.data.weight ?? '—'} · ${record.data.port ?? '—'} · ${record.data.target ?? '—'}`
+  if (record.content) return record.content
+  const detail = record.data || record.settings || record.meta || record.extra
+  if (detail) {
+    const summary = JSON.stringify(detail)
+    return summary.length > 240 ? `${summary.slice(0, 237)}...` : summary
+  }
+  return '—'
+}
+
+function fullDraftName() {
+  const zone = selectedZone.value?.name || ''
+  let name = draft.value.name.trim().toLowerCase()
+  if (name === '@') return zone
+  const absolute = name.endsWith('.')
+  if (absolute) name = name.slice(0, -1)
+  if (!absolute && name !== zone && !name.endsWith(`.${zone}`)) name += `.${zone}`
+  return name
+}
+
+function validateStructuredDraft() {
+  const type = draft.value.type
+  if (!['CAA', 'SRV', 'NS'].includes(type)) return ''
+  const name = fullDraftName(), zone = selectedZone.value?.name || ''
+  const labels = name.replace(/^\*\./, '').split('.')
+  if (!draft.value.name.trim() || name.length > 253 || (name !== zone && !name.endsWith(`.${zone}`)) || labels.some(label => !/^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label))) return '请输入当前区域内的有效记录名称'
+  const validTarget = (value: string) => {
+    const target = value.trim().toLowerCase().replace(/\.$/, '')
+    return target.length > 0 && target.length <= 253 && target.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))
+  }
+  if (type === 'NS' && (name === zone || name.startsWith('*.'))) return 'NS 仅支持子域委派，不能修改区域根或通配名称'
+  if (type === 'NS' && !validTarget(draft.value.content)) return '请输入有效的 Nameserver 域名'
+  if (type === 'SRV') {
+    if (name.startsWith('*.') || !labels.slice(0, 2).every(label => /^_[a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?$/.test(label)) || !(labels.slice(2).join('.') === zone || labels.slice(2).join('.').endsWith(`.${zone}`))) return 'SRV 名称须以 _service._proto 开头并位于当前区域内'
+    if (![draft.value.srvPriority, draft.value.srvWeight, draft.value.srvPort].every(value => Number.isInteger(value) && value >= 0 && value <= 65535)) return 'SRV 数值须为 0 至 65535 的整数'
+    if (draft.value.srvTarget.trim() !== '.' && !validTarget(draft.value.srvTarget)) return '请输入有效的 Target 域名或 .'
+  }
+  if (type === 'CAA' && (!Number.isInteger(draft.value.caaFlags) || draft.value.caaFlags < 0 || draft.value.caaFlags > 255 || new TextEncoder().encode(draft.value.caaValue).length > 8192 || draft.value.caaValue.includes('\0'))) return 'CAA Flags 须为 0 至 255 的整数，Value 不得超过 8192 字节或包含空字符'
+  return ''
+}
+
+function readOnlyMessage(record: DNSRecord) {
+  const messages: Record<string, string> = {
+    unsupported_record_type: '记录类型暂不支持编辑',
+    unsupported_record_data: '记录包含尚未支持的数据字段',
+    record_fields_exceed_limit: '记录字段超出安全展示上限',
+    unsupported_record_settings: '记录包含尚未支持的设置',
+    record_metadata_requires_review: '记录元数据需要人工核对',
+    unknown_record_fields: 'Cloudflare 返回了尚未识别的字段',
+    zone_apex_nameserver_managed_by_cloudflare: '区域根 NS 由 Cloudflare 管理',
+    unsupported_nameserver_target: 'NS 目标无法安全识别',
+  }
+  return messages[record.readOnlyReason || ''] || '记录处于只读保护'
+}
+
 const dialogTitle = computed(() => {
   if (!dialogMode.value) return 'DNS 记录'
   return { create: '新增 DNS 记录', edit: '编辑 DNS 记录', delete: '删除 DNS 记录', dismiss: '解除待核验状态' }[dialogMode.value]
@@ -267,7 +352,7 @@ const dialogTitle = computed(() => {
     <dl class="details"><div><dt>账号身份</dt><dd>{{ account?.accountId ? '已固定' : '待验证' }}</dd></div><div><dt>DNS Token</dt><dd>{{ account?.dnsToken?.state === 'verified' ? '已验证' : account?.dnsToken?.state === 'invalid' ? '状态异常' : '未配置' }}</dd></div><div><dt>当前区域写入权限</dt><dd>{{ zoneWriteState === 'verified' ? '已验证' : zoneWriteState === 'forbidden' ? '缺少 DNS Edit' : '尚未核验' }}</dd></div></dl>
     <p v-if="!account?.dnsToken?.configured" class="notice">该账号尚未配置 DNS API Token。<button class="quiet" @click="emit('navigateCloudflare')">前往 Cloudflare 授权配置</button></p>
     <form v-else class="dns-search" @submit.prevent="submitZoneSearch"><label class="search-input"><Search :size="18"/><input v-model="zoneSearchDraft" aria-label="搜索托管区域" placeholder="按完整域名搜索区域"/></label><button :disabled="busy || zoneBusy"><Search :size="17"/>搜索</button></form>
-    <ErrorNotice v-if="error" :message="error"/>
+    <ErrorNotice v-if="error" :error="error"/>
     <div v-if="account?.dnsToken?.configured" class="table-scroll dns-zone-scroll">
       <table class="dns-table"><thead><tr><th>托管区域</th><th>状态</th><th>区域 ID</th></tr></thead><tbody>
         <tr v-for="zone in zones?.items || []" :key="zone.id" :class="{ 'dns-selected-row': zone.id === zoneId }"><td><button class="dns-zone-button" :aria-pressed="zone.id === zoneId" @click="chooseZone(zone.id)">{{ zone.name }}</button></td><td>{{ zone.paused ? '已暂停' : zone.status }}</td><td class="mono">{{ zone.id }}</td></tr>
@@ -289,7 +374,7 @@ const dialogTitle = computed(() => {
     <p v-if="pendingBusy" class="meta">正在读取待核验操作…</p>
     <div v-if="selectedZone" class="table-scroll">
       <table class="dns-table"><thead><tr><th>名称</th><th>类型</th><th>内容</th><th>TTL</th><th>代理</th><th v-if="records?.items.some(item => item.priority !== undefined)">优先级</th><th>操作</th></tr></thead><tbody>
-        <tr v-for="record in records?.items || []" :key="record.id"><td class="mono">{{ record.name }}</td><td>{{ record.type }}</td><td class="dns-content mono" :title="record.content">{{ record.content }}</td><td>{{ record.ttl === 1 ? '自动' : record.ttl }}</td><td>{{ ['A', 'AAAA', 'CNAME'].includes(record.type) ? record.proxied ? '已启用' : '关闭' : '不适用' }}</td><td v-if="records?.items.some(item => item.priority !== undefined)">{{ record.priority ?? '—' }}</td><td><div v-if="writeTypes.includes(record.type)" class="row dns-record-actions"><button class="icon-button quiet" :title="record.readOnly ? '高级记录设置暂不支持编辑' : !record.fingerprint ? '请先刷新记录' : '编辑记录'" aria-label="编辑记录" :disabled="!canWrite || record.readOnly || !record.fingerprint" @click="openEdit(record)"><Pencil :size="17"/></button><button class="icon-button quiet danger" title="删除记录" aria-label="删除记录" :disabled="!canWrite || !record.fingerprint" @click="openDelete(record)"><Trash2 :size="17"/></button></div><span v-else class="meta">只读</span></td></tr>
+        <tr v-for="record in records?.items || []" :key="record.id"><td class="mono">{{ record.name }}</td><td>{{ record.type }}</td><td class="dns-content mono" :title="recordSummary(record)">{{ recordSummary(record) }}</td><td>{{ record.ttl === 1 ? '自动' : record.ttl }}</td><td>{{ ['A', 'AAAA', 'CNAME'].includes(record.type) ? record.proxied ? '已启用' : '关闭' : '不适用' }}</td><td v-if="records?.items.some(item => item.priority !== undefined)">{{ record.priority ?? '—' }}</td><td><div v-if="writeTypes.includes(record.type)" class="row dns-record-actions"><button class="icon-button quiet" :title="record.readOnly ? readOnlyMessage(record) : !record.fingerprint ? '请先刷新记录' : '编辑记录'" aria-label="编辑记录" :disabled="!canWrite || record.readOnly || !record.fingerprint" @click="openEdit(record)"><Pencil :size="17"/></button><button class="icon-button quiet danger" :title="record.readOnly ? readOnlyMessage(record) : '删除记录'" aria-label="删除记录" :disabled="!canWrite || record.readOnly || !record.fingerprint" @click="openDelete(record)"><Trash2 :size="17"/></button><span v-if="record.readOnly" class="meta" :title="readOnlyMessage(record)">只读</span></div><span v-else class="meta" :title="readOnlyMessage(record)">只读</span></td></tr>
       </tbody></table>
       <p v-if="!recordBusy && records?.items.length === 0" class="empty">{{ records?.cacheMiss ? '尚无记录缓存，请刷新当前记录页' : '没有匹配的 DNS 记录' }}</p>
     </div>
@@ -301,24 +386,33 @@ const dialogTitle = computed(() => {
     <p class="meta">{{ account?.name }} · {{ selectedZone?.name }}</p>
     <form v-if="dialogMode === 'create' || dialogMode === 'edit'" class="form-stack" @submit.prevent="submitWrite">
       <label>记录类型<select v-model="draft.type" :disabled="dialogMode === 'edit'"><option v-for="type in writeTypes" :key="type" :value="type">{{ type }}</option></select></label>
-      <label>名称<input v-model="draft.name" required maxlength="253" spellcheck="false" placeholder="@、www 或完整域名"/></label>
-      <label>{{ draft.type === 'TXT' ? '文本内容' : draft.type === 'CNAME' || draft.type === 'MX' ? '目标域名' : 'IP 地址' }}<textarea v-if="draft.type === 'TXT'" v-model="draft.content" required maxlength="8192" rows="4" spellcheck="false"/><input v-else v-model="draft.content" required spellcheck="false" :placeholder="draft.type === 'A' ? '203.0.113.10' : draft.type === 'AAAA' ? '2001:db8::10' : 'target.example.net'"/></label>
+      <label>名称<input v-model="draft.name" required maxlength="253" spellcheck="false" :placeholder="draft.type === 'SRV' ? '_sip._tcp 或完整域名' : '@、www 或完整域名'"/></label>
+      <template v-if="draft.type === 'CAA'"><label>Flags<input v-model.number="draft.caaFlags" type="number" min="0" max="255" required/></label><label>Tag<select v-model="draft.caaTag"><option value="issue">issue</option><option value="issuewild">issuewild</option><option value="iodef">iodef</option></select></label><label>Value<input v-model="draft.caaValue" maxlength="8192" spellcheck="false" placeholder="CA 域名或留空以禁止签发"/></label></template>
+      <template v-else-if="draft.type === 'SRV'"><label>Priority<input v-model.number="draft.srvPriority" type="number" min="0" max="65535" required/></label><label>Weight<input v-model.number="draft.srvWeight" type="number" min="0" max="65535" required/></label><label>Port<input v-model.number="draft.srvPort" type="number" min="0" max="65535" required/></label><label>Target<input v-model="draft.srvTarget" required spellcheck="false" placeholder="sip.example.net 或 ."/></label></template>
+      <label v-else-if="draft.type === 'TXT'">文本内容<textarea v-model="draft.content" required maxlength="8192" rows="4" spellcheck="false"/></label>
+      <label v-else-if="draft.type === 'A' || draft.type === 'AAAA'">IP 地址<input v-model="draft.content" required spellcheck="false" :placeholder="draft.type === 'A' ? '203.0.113.10' : '2001:db8::10'"/></label>
+      <label v-else>{{ draft.type === 'NS' ? 'Nameserver' : '目标域名' }}<input v-model="draft.content" required spellcheck="false" placeholder="target.example.net"/></label>
       <label>TTL<select v-model.number="draft.ttl" :disabled="draft.proxied"><option :value="1">自动</option><option :value="60">1 分钟</option><option :value="120">2 分钟</option><option :value="300">5 分钟</option><option :value="600">10 分钟</option><option :value="900">15 分钟</option><option :value="1800">30 分钟</option><option :value="3600">1 小时</option><option :value="7200">2 小时</option><option :value="18000">5 小时</option><option :value="43200">12 小时</option><option :value="86400">1 天</option></select></label>
       <label v-if="draft.type === 'MX'">优先级<input v-model.number="draft.priority" type="number" min="0" max="65535" required/></label>
       <label v-if="['A', 'AAAA', 'CNAME'].includes(draft.type)" class="check-label"><input v-model="draft.proxied" type="checkbox"/>启用 Cloudflare 代理</label>
-      <ErrorNotice :message="writeError"/>
-      <div class="form-actions"><button class="primary" :disabled="writeBusy || !canWrite"><Plus v-if="dialogMode === 'create'" :size="18"/><Pencil v-else :size="18"/>{{ dialogMode === 'create' ? '创建并核验' : '保存并核验' }}</button></div>
+      <template v-if="draft.type === 'NS' && dialogMode === 'edit'">
+        <p class="notice">委派变更会影响子域及其下级域名的解析。{{ editingRecord?.name }} → {{ fullDraftName() }} · {{ draft.content }}</p>
+        <label class="check-label"><input v-model="confirmDelegation" type="checkbox"/>确认修改此子域的 NS 委派</label>
+      </template>
+      <ErrorNotice :error="writeError"/>
+      <div class="form-actions"><button class="primary" :disabled="writeBusy || !canWrite || (dialogMode === 'edit' && draft.type === 'NS' && !confirmDelegation)"><Plus v-if="dialogMode === 'create'" :size="18"/><Pencil v-else :size="18"/>{{ dialogMode === 'create' ? '创建并核验' : '保存并核验' }}</button></div>
     </form>
     <template v-else-if="dialogMode === 'delete'">
-      <p>确认删除 {{ editingRecord?.name }}（{{ editingRecord?.type }}）？CFPanel 会先核对记录指纹，再向 Cloudflare 提交删除并读取结果。</p>
-      <ErrorNotice :message="writeError"/>
+      <p>确认删除 {{ editingRecord?.name }}（{{ editingRecord?.type }} · {{ editingRecord ? recordSummary(editingRecord) : '' }}）？CFPanel 会先核对记录指纹，再向 Cloudflare 提交删除并读取结果。</p>
+      <p v-if="editingRecord?.type === 'NS'" class="notice">删除此 NS 将移除一个委派目标，可能中断该子域及其下级域名的解析。</p>
+      <ErrorNotice :error="writeError"/>
       <div class="form-actions"><button class="danger" :disabled="writeBusy || !canWrite" @click="submitWrite"><Trash2 :size="18"/>确认删除</button><button class="quiet" :disabled="writeBusy" @click="dialogMode = ''">取消</button></div>
     </template>
     <template v-else-if="dialogMode === 'dismiss' && dismissingWrite">
       <p class="notice">这只会解除本机待核验保护，不会修改 Cloudflare DNS。仅在你已确认 Cloudflare 上没有尚未完成的变更时继续。</p>
       <p class="mono">{{ dismissingWrite.name }} · {{ dismissingWrite.type }}</p>
       <label class="check-label"><input v-model="confirmDismiss" type="checkbox"/>我已手动核对远端记录状态</label>
-      <ErrorNotice :message="writeError"/>
+      <ErrorNotice :error="writeError"/>
       <div class="form-actions"><button class="danger" :disabled="writeBusy || !confirmDismiss || busy" @click="dismissPending"><ShieldCheck :size="18"/>解除本地保护</button><button class="quiet" :disabled="writeBusy" @click="dialogMode = ''">返回</button></div>
     </template>
   </EditorDialog>

@@ -72,7 +72,7 @@ const diagnostics: Record<string, string> = {
   'Cloudflare rejected the DNS write request': messages.dns_write_rejected,
   'DNS API token cannot edit records in this zone': messages.dns_write_forbidden,
   'DNS record was not found in the selected zone': messages.not_found,
-  'DNS record type or fields are not supported for editing': '首批仅支持 A、AAAA、CNAME、TXT、MX 记录及其有效字段。',
+  'DNS record type or fields are not supported for editing': '仅支持 A、AAAA、CNAME、TXT、MX、CAA、SRV 和子域 NS 的有效字段；未知设置或区域根 NS 保持只读。',
   'DNS write result is uncertain; verify the remote record before retrying': 'DNS 写入结果暂时不能确认。系统没有重试，请先核验远端记录。',
   'operation timed out': messages.upstream_timeout,
   'a conflicting task is already running': messages.task_conflict,

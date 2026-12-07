@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.9.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.10.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -125,7 +125,9 @@ const overview = await response.json();
 
 账号 ID 必须属于 Token 所在的已核验 Cloudflare 账号。区域列表只表示该 Token 可访问的区域，不代表账号拥有的全部区域。DNS Token 与隧道 cert 分离；只读操作需要目标区域的 `Zone Read` 和 `DNS Read`，写入还需要 `DNS Edit`。Token 状态字段 `writeState` 为 `unknown`、`verified` 或 `forbidden`，只会由用户触发的真实写入响应更新，不创建测试记录探测权限。区域、记录查询需先配置并验证 DNS Token，缓存按账号、Token 指纹/修订号、区域及分页筛选隔离。状态中的 `stale` 表示需要刷新缓存，不表示授权过期。
 
-首批只允许 A、AAAA、CNAME、TXT、MX。记录名称会按区域归一化；新增检查同名记录冲突，修改和删除要求旧指纹。写入后由只读 GET 核验，不自动重试。超时或中断会持久化待核验意图并锁住相关名称；可再次只读核验，或在人工确认远端状态后解除本地保护。待核验期间不能更换/清除该账号 DNS Token、删除账号或恢复备份。备份包含待核验意图，恢复不会静默清除它。
+可写类型为 A、AAAA、CNAME、TXT、MX、CAA、SRV 和子域委派 NS。CAA 使用结构化 `data: { "flags": 0, "tag": "issue", "value": "letsencrypt.org" }`；首批仅接受 `issue`、`issuewild`、`iodef`。SRV 使用结构化 `data: { "priority": 10, "weight": 5, "port": 5060, "target": "sip.example.net" }`，服务与协议从记录名的 `_service._proto` 标签读取。NS 将目标 nameserver 放在 `content`，仅允许非区域根记录；区域根 NS 由 Cloudflare 管理，不提供编辑和删除。CAA、SRV、NS 不支持代理。
+
+名称会按区域归一化；新增检查同名记录冲突，修改和删除要求旧指纹。指纹包含结构化数据、记录设置、Cloudflare 元数据、注释和标签；出现未知字段、无法安全表示的设置或超出展示上限的结构化字段时，该记录保持只读，列表中的其他记录仍可正常查看。写入后由只读 GET 核验，不自动重试。超时或中断会持久化待核验意图并锁住相关名称；可再次只读核验，或在人工确认远端状态后解除本地保护。待核验期间不能更换/清除该账号 DNS Token、删除账号或恢复备份。备份包含待核验意图，恢复不会静默清除它。
 
 `cloudflare.dns-token.*`、`cloudflare.zones.refresh`、`cloudflare.records.*` 和 `tunnel.dns.*` 任务进入日志页的 DNS 分类。请求摘要不记录 TXT 内容，结果 JSON 不返回记录内容或 Token；记录列表本身会显示 Cloudflare 返回的内容。清除 Token 不会撤销 Cloudflare 上的 Token，也不影响隧道授权。
 

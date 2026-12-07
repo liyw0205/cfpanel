@@ -39,12 +39,13 @@ var (
 )
 
 type DNSRecordInput struct {
-	Type     string `json:"type"`
-	Name     string `json:"name"`
-	Content  string `json:"content"`
-	TTL      int    `json:"ttl"`
-	Proxied  bool   `json:"proxied"`
-	Priority *int   `json:"priority,omitempty"`
+	Type     string          `json:"type"`
+	Name     string          `json:"name"`
+	Content  string          `json:"content,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"`
+	TTL      int             `json:"ttl"`
+	Proxied  bool            `json:"proxied"`
+	Priority *int            `json:"priority,omitempty"`
 }
 
 type DNSRecordWriteRequest struct {
@@ -68,19 +69,26 @@ type DNSPendingWrite struct {
 }
 
 type dnsWriteIntent struct {
-	ID                  string          `json:"id"`
-	AccountID           string          `json:"accountId"`
-	ZoneID              string          `json:"zoneId"`
-	ZoneName            string          `json:"zoneName"`
-	Operation           string          `json:"operation"`
-	RecordID            string          `json:"recordId,omitempty"`
-	Name                string          `json:"name"`
-	RecordType          string          `json:"type"`
-	PreviousName        string          `json:"previousName,omitempty"`
-	ExpectedFingerprint string          `json:"expectedFingerprint,omitempty"`
-	Desired             *DNSRecordInput `json:"desired,omitempty"`
-	CreatedAt           time.Time       `json:"createdAt"`
-	State               string          `json:"state"`
+	ID                  string              `json:"id"`
+	AccountID           string              `json:"accountId"`
+	ZoneID              string              `json:"zoneId"`
+	ZoneName            string              `json:"zoneName"`
+	Operation           string              `json:"operation"`
+	RecordID            string              `json:"recordId,omitempty"`
+	Name                string              `json:"name"`
+	RecordType          string              `json:"type"`
+	PreviousName        string              `json:"previousName,omitempty"`
+	ExpectedFingerprint string              `json:"expectedFingerprint,omitempty"`
+	Desired             *DNSRecordInput     `json:"desired,omitempty"`
+	Preserved           *dnsPreservedFields `json:"preserved,omitempty"`
+	CreatedAt           time.Time           `json:"createdAt"`
+	State               string              `json:"state"`
+}
+
+type dnsPreservedFields struct {
+	Comment  *string         `json:"comment,omitempty"`
+	Tags     []string        `json:"tags,omitempty"`
+	Settings json.RawMessage `json:"settings,omitempty"`
 }
 
 type dnsWriteIntentFile struct {
@@ -89,15 +97,47 @@ type dnsWriteIntentFile struct {
 }
 
 type dnsAPIRecord struct {
-	ID         string                     `json:"id"`
-	Type       string                     `json:"type"`
-	Name       string                     `json:"name"`
-	Content    string                     `json:"content"`
-	TTL        int                        `json:"ttl"`
-	Proxied    bool                       `json:"proxied"`
-	Priority   *int                       `json:"priority"`
-	ModifiedOn string                     `json:"modified_on"`
-	Settings   map[string]json.RawMessage `json:"settings"`
+	ID                string                     `json:"id"`
+	Type              string                     `json:"type"`
+	Name              string                     `json:"name"`
+	Content           string                     `json:"content"`
+	Data              json.RawMessage            `json:"data"`
+	TTL               int                        `json:"ttl"`
+	Proxied           bool                       `json:"proxied"`
+	Proxiable         *bool                      `json:"proxiable"`
+	Priority          *int                       `json:"priority"`
+	ModifiedOn        string                     `json:"modified_on"`
+	Comment           *string                    `json:"comment"`
+	CommentModifiedOn string                     `json:"comment_modified_on"`
+	CreatedOn         string                     `json:"created_on"`
+	Tags              []string                   `json:"tags"`
+	TagsModifiedOn    string                     `json:"tags_modified_on"`
+	Settings          json.RawMessage            `json:"settings"`
+	Meta              json.RawMessage            `json:"meta"`
+	UnknownFields     map[string]json.RawMessage `json:"-"`
+}
+
+func (record *dnsAPIRecord) UnmarshalJSON(data []byte) error {
+	type plain dnsAPIRecord
+	var decoded plain
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*record = dnsAPIRecord(decoded)
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range []string{
+		"id", "type", "name", "content", "data", "ttl", "proxied", "priority", "modified_on",
+		"comment", "comment_modified_on", "created_on", "tags", "tags_modified_on", "settings", "meta", "proxiable",
+	} {
+		delete(fields, key)
+	}
+	if len(fields) > 0 {
+		record.UnknownFields = fields
+	}
+	return nil
 }
 
 func NormalizeDNSRecordNameInput(name, zoneName string) (string, error) {
@@ -141,7 +181,8 @@ func NormalizeTunnelDNSNameInput(name, zoneName string) (string, error) {
 
 func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordInput, error) {
 	input.Type = strings.ToUpper(strings.TrimSpace(input.Type))
-	if input.Type != "A" && input.Type != "AAAA" && input.Type != "CNAME" && input.Type != "TXT" && input.Type != "MX" {
+	zoneName = strings.ToLower(strings.TrimSpace(zoneName))
+	if !dnsRecordWriteType(input.Type) {
 		return DNSRecordInput{}, ErrDNSWriteUnsupported
 	}
 	name, err := NormalizeDNSRecordNameInput(input.Name, zoneName)
@@ -176,6 +217,24 @@ func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordIn
 		if len(input.Content) == 0 || len(input.Content) > 8192 || strings.ContainsRune(input.Content, '\x00') {
 			return DNSRecordInput{}, ErrDNSWriteUnsupported
 		}
+	case "CAA", "SRV":
+		if input.Content != "" || input.Type == "SRV" && strings.HasPrefix(name, "*.") {
+			return DNSRecordInput{}, ErrDNSWriteUnsupported
+		}
+		data, err := normalizeDNSRecordData(input.Type, name, zoneName, input.Data)
+		if err != nil {
+			return DNSRecordInput{}, err
+		}
+		input.Data = data
+	case "NS":
+		if name == zoneName || strings.HasPrefix(name, "*.") {
+			return DNSRecordInput{}, ErrDNSWriteUnsupported
+		}
+		content, normalizeErr := normalizeDNSRecordTarget(input.Content, false)
+		if normalizeErr != nil {
+			return DNSRecordInput{}, ErrDNSWriteUnsupported
+		}
+		input.Content = content
 	}
 	if input.Type == "MX" {
 		if input.Priority == nil || *input.Priority < 0 || *input.Priority > 65535 {
@@ -184,8 +243,112 @@ func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordIn
 	} else if input.Priority != nil {
 		return DNSRecordInput{}, ErrDNSWriteUnsupported
 	}
+	if input.Type != "CAA" && input.Type != "SRV" && len(input.Data) != 0 {
+		return DNSRecordInput{}, ErrDNSWriteUnsupported
+	}
+	if input.Type != "CAA" && input.Type != "SRV" && input.Type != "NS" && input.Content == "" {
+		return DNSRecordInput{}, ErrDNSWriteUnsupported
+	}
 	input.Name = name
 	return input, nil
+}
+
+func dnsRecordWriteType(recordType string) bool {
+	return slices.Contains([]string{"A", "AAAA", "CNAME", "TXT", "MX", "CAA", "SRV", "NS"}, recordType)
+}
+
+type dnsRecordData struct {
+	Flags    *int    `json:"flags,omitempty"`
+	Tag      string  `json:"tag,omitempty"`
+	Value    *string `json:"value,omitempty"`
+	Priority *int    `json:"priority,omitempty"`
+	Weight   *int    `json:"weight,omitempty"`
+	Port     *int    `json:"port,omitempty"`
+	Target   string  `json:"target,omitempty"`
+}
+
+func normalizeDNSRecordData(recordType, recordName, zoneName string, raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 || len(raw) > 16<<10 {
+		return nil, ErrDNSWriteUnsupported
+	}
+	fields := map[string]json.RawMessage{}
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return nil, ErrDNSWriteUnsupported
+	}
+	data := dnsRecordData{}
+	switch recordType {
+	case "CAA":
+		if !onlyDNSDataFields(fields, "flags", "tag", "value") || json.Unmarshal(raw, &data) != nil || data.Flags == nil || *data.Flags < 0 || *data.Flags > 255 || !slices.Contains([]string{"issue", "issuewild", "iodef"}, strings.ToLower(data.Tag)) || data.Value == nil || len(*data.Value) > 8192 || strings.ContainsRune(*data.Value, '\x00') {
+			return nil, ErrDNSWriteUnsupported
+		}
+		data.Tag = strings.ToLower(data.Tag)
+	case "SRV":
+		allowed := []string{"priority", "weight", "port", "target"}
+		if !onlyDNSDataFields(fields, allowed...) || json.Unmarshal(raw, &data) != nil || data.Priority == nil || data.Weight == nil || data.Port == nil || *data.Priority < 0 || *data.Priority > 65535 || *data.Weight < 0 || *data.Weight > 65535 || *data.Port < 0 || *data.Port > 65535 {
+			return nil, ErrDNSWriteUnsupported
+		}
+		labels := strings.Split(recordName, ".")
+		if len(labels) < 3 || !validSRVLabel(labels[0]) || !validSRVLabel(labels[1]) {
+			return nil, ErrDNSWriteUnsupported
+		}
+		baseName := strings.Join(labels[2:], ".")
+		if baseName != zoneName && !strings.HasSuffix(baseName, "."+zoneName) {
+			return nil, ErrDNSWriteUnsupported
+		}
+		target, targetErr := normalizeDNSRecordTarget(data.Target, true)
+		if targetErr != nil {
+			return nil, ErrDNSWriteUnsupported
+		}
+		data.Target = target
+	default:
+		return nil, ErrDNSWriteUnsupported
+	}
+	canonical, err := json.Marshal(data)
+	if err != nil {
+		return nil, ErrDNSWriteUnsupported
+	}
+	return canonical, nil
+}
+
+func validSRVLabel(label string) bool {
+	if len(label) < 2 || len(label) > 63 || label[0] != '_' || label[1] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, char := range label[1:] {
+		if char < 'a' || char > 'z' {
+			if char < '0' || char > '9' {
+				if char != '-' {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func onlyDNSDataFields(fields map[string]json.RawMessage, allowed ...string) bool {
+	set := make(map[string]bool, len(allowed))
+	for _, key := range allowed {
+		set[key] = true
+	}
+	for key := range fields {
+		if !set[key] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeDNSRecordTarget(target string, allowRoot bool) (string, error) {
+	target = strings.ToLower(strings.TrimSpace(target))
+	if allowRoot && target == "." {
+		return ".", nil
+	}
+	target = strings.TrimSuffix(target, ".")
+	if target == "" {
+		return "", ErrDNSWriteUnsupported
+	}
+	return NormalizeZoneSearch(target)
 }
 
 func ValidateDNSRecordWriteRequest(operation, recordID, zoneName string, request DNSRecordWriteRequest) (DNSRecordWriteRequest, error) {
@@ -220,27 +383,65 @@ func ValidateDNSRecordWriteRequest(operation, recordID, zoneName string, request
 }
 
 func DNSRecordFingerprint(record DNSRecord) string {
+	for _, field := range []*json.RawMessage{&record.Data, &record.Settings, &record.Meta, &record.Extra} {
+		if canonical, ok := canonicalDNSJSON(*field); ok {
+			*field = canonical
+		}
+	}
 	payload, _ := json.Marshal(struct {
-		ID         string `json:"id"`
-		Type       string `json:"type"`
-		Name       string `json:"name"`
-		Content    string `json:"content"`
-		TTL        int    `json:"ttl"`
-		Proxied    bool   `json:"proxied"`
-		Priority   *int   `json:"priority,omitempty"`
-		ModifiedOn string `json:"modifiedOn,omitempty"`
-		ReadOnly   bool   `json:"readOnly,omitempty"`
-	}{record.ID, record.Type, record.Name, record.Content, record.TTL, record.Proxied, record.Priority, record.ModifiedOn, record.ReadOnly})
+		ID                string          `json:"id"`
+		Type              string          `json:"type"`
+		Name              string          `json:"name"`
+		Content           string          `json:"content"`
+		Data              json.RawMessage `json:"data,omitempty"`
+		Settings          json.RawMessage `json:"settings,omitempty"`
+		Meta              json.RawMessage `json:"meta,omitempty"`
+		Extra             json.RawMessage `json:"extra,omitempty"`
+		OpaqueFingerprint string          `json:"opaqueFingerprint,omitempty"`
+		Comment           *string         `json:"comment,omitempty"`
+		Tags              []string        `json:"tags,omitempty"`
+		TTL               int             `json:"ttl"`
+		Proxied           bool            `json:"proxied"`
+		Proxiable         *bool           `json:"proxiable,omitempty"`
+		Priority          *int            `json:"priority,omitempty"`
+		ModifiedOn        string          `json:"modifiedOn,omitempty"`
+		ReadOnly          bool            `json:"readOnly,omitempty"`
+		ReadOnlyReason    string          `json:"readOnlyReason,omitempty"`
+	}{record.ID, record.Type, record.Name, record.Content, record.Data, record.Settings, record.Meta, record.Extra, record.OpaqueFingerprint, record.Comment, record.Tags, record.TTL, record.Proxied, record.Proxiable, record.Priority, record.ModifiedOn, record.ReadOnly, record.ReadOnlyReason})
 	hash := sha256.Sum256(payload)
 	return hex.EncodeToString(hash[:])
 }
 
 func dnsRecordMatchesInput(record DNSRecord, input DNSRecordInput) bool {
+	return !record.ReadOnly && dnsRecordFieldsMatchInput(record, input)
+}
+
+func dnsRecordFieldsMatchInput(record DNSRecord, input DNSRecordInput) bool {
+	if input.Type == "CAA" || input.Type == "SRV" {
+		return record.Type == input.Type && record.Name == input.Name && equalDNSJSON(record.Data, input.Data) && record.TTL == input.TTL && !record.Proxied
+	}
 	return record.Type == input.Type && record.Name == input.Name && record.Content == input.Content && record.TTL == input.TTL && record.Proxied == input.Proxied && equalPriority(record.Priority, input.Priority)
+}
+
+func equalDNSJSON(a, b json.RawMessage) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return len(a) == 0 && len(b) == 0
+	}
+	x, aOK := canonicalDNSJSON(a)
+	y, bOK := canonicalDNSJSON(b)
+	return aOK && bOK && bytes.Equal(x, y)
 }
 
 func equalPriority(a, b *int) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func validOptionalDNSJSON(value json.RawMessage) bool {
+	if len(value) == 0 {
+		return true
+	}
+	_, ok := canonicalDNSJSON(value)
+	return ok
 }
 
 func (a *Account) readDNSWriteIntents() (dnsWriteIntentFile, error) {
@@ -290,6 +491,12 @@ func parseDNSWriteIntentFile(data []byte) (dnsWriteIntentFile, error) {
 	}
 	seen := map[string]bool{}
 	for _, item := range file.Items {
+		if item.Preserved != nil {
+			preserved := item.Preserved
+			if item.Operation != "update" || preserved.Comment != nil && (len(*preserved.Comment) > 1000 || strings.ContainsRune(*preserved.Comment, '\x00')) || len(preserved.Tags) > 100 || slices.ContainsFunc(preserved.Tags, func(tag string) bool { return len(tag) > 100 || strings.ContainsRune(tag, '\x00') }) || len(preserved.Settings) != 0 && !supportedDNSSettings(bytes.TrimSpace(preserved.Settings)) {
+				return dnsWriteIntentFile{}, errLocalState
+			}
+		}
 		zoneName, zoneErr := NormalizeZoneSearch(item.ZoneName)
 		previousName := item.PreviousName
 		if previousName != "" {
@@ -311,7 +518,7 @@ func parseDNSWriteIntentFile(data []byte) (dnsWriteIntentFile, error) {
 				return dnsWriteIntentFile{}, errLocalState
 			}
 			normalized, normalizeErr := NormalizeDNSRecordInput(*item.Desired, item.ZoneName)
-			if normalizeErr != nil || normalized.Type != item.Desired.Type || normalized.Name != item.Desired.Name || normalized.Content != item.Desired.Content || normalized.TTL != item.Desired.TTL || normalized.Proxied != item.Desired.Proxied || !equalPriority(normalized.Priority, item.Desired.Priority) {
+			if normalizeErr != nil || normalized.Type != item.Desired.Type || normalized.Name != item.Desired.Name || normalized.Content != item.Desired.Content || !equalDNSJSON(normalized.Data, item.Desired.Data) || normalized.TTL != item.Desired.TTL || normalized.Proxied != item.Desired.Proxied || !equalPriority(normalized.Priority, item.Desired.Priority) {
 				return dnsWriteIntentFile{}, errLocalState
 			}
 		}
@@ -441,7 +648,7 @@ func (a *Account) MutateDNSRecord(ctx context.Context, run *tasks.Run, taskID, a
 		if DNSRecordFingerprint(current) != request.ExpectedFingerprint {
 			return nil, ErrDNSWriteConflict
 		}
-		if !slices.Contains([]string{"A", "AAAA", "CNAME", "TXT", "MX"}, current.Type) || operation == "update" && current.ReadOnly {
+		if !dnsRecordWriteType(current.Type) || current.ReadOnly {
 			return nil, ErrDNSWriteUnsupported
 		}
 		if operation == "update" {
@@ -450,7 +657,7 @@ func (a *Account) MutateDNSRecord(ctx context.Context, run *tasks.Run, taskID, a
 				return nil, ErrDNSWriteUnsupported
 			}
 		} else {
-			desired = DNSRecordInput{Type: current.Type, Name: current.Name, Content: current.Content, TTL: current.TTL, Proxied: current.Proxied, Priority: current.Priority}
+			desired = DNSRecordInput{Type: current.Type, Name: current.Name, Content: current.Content, Data: current.Data, TTL: current.TTL, Proxied: current.Proxied, Priority: current.Priority}
 		}
 	}
 	if a.hasPendingDNSWrite(file, zone.ID, desired.Name) || operation == "update" && a.hasPendingDNSWrite(file, zone.ID, current.Name) {
@@ -464,6 +671,7 @@ func (a *Account) MutateDNSRecord(ctx context.Context, run *tasks.Run, taskID, a
 	intent := dnsWriteIntent{ID: taskID, AccountID: accountID, ZoneID: zone.ID, ZoneName: zone.Name, Operation: operation, RecordID: recordID, Name: desired.Name, RecordType: desired.Type, ExpectedFingerprint: request.ExpectedFingerprint, CreatedAt: time.Now().UTC(), State: "needs_review"}
 	if operation == "update" {
 		intent.PreviousName = current.Name
+		intent.Preserved = &dnsPreservedFields{Comment: current.Comment, Tags: slices.Clone(current.Tags), Settings: bytes.Clone(current.Settings)}
 	}
 	if operation != "delete" {
 		copyInput := desired
@@ -564,7 +772,10 @@ func (a *Account) checkDNSRecordConflicts(ctx context.Context, token, accountID 
 		if existing.ID == exceptID || !strings.EqualFold(existing.Name, input.Name) {
 			continue
 		}
-		if dnsRecordMatchesInput(existing, input) {
+		if dnsRecordFieldsMatchInput(existing, input) {
+			if existing.ReadOnly {
+				return ErrDNSWriteConflict
+			}
 			return ErrDNSRecordExists
 		}
 		if input.Type == "CNAME" && existing.Type != "RRSIG" && existing.Type != "DNSKEY" && existing.Type != "DS" || existing.Type == "CNAME" && input.Type != "CNAME" {
@@ -617,23 +828,197 @@ func (a *Account) fetchRecord(ctx context.Context, token string, zone DNSZone, r
 
 func normalizeDNSAPIRecord(item dnsAPIRecord, zone DNSZone) (DNSRecord, error) {
 	name, err := normalizeDNSRecordName(item.Name, zone.Name)
-	if err != nil || item.ID == "" || !dnsZoneIDPattern.MatchString(item.ID) || !supportedDNSRecordTypes[item.Type] || item.Type != strings.ToUpper(item.Type) || item.Name == "" || name != strings.ToLower(item.Name) || len(item.Content) > 8192 || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
+	if err != nil || item.ID == "" || !dnsZoneIDPattern.MatchString(item.ID) || !dnsRecordTypePattern.MatchString(item.Type) || item.Type != strings.ToUpper(item.Type) || item.Name == "" || name != strings.ToLower(item.Name) || len(item.Content) > 8192 || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
 		return DNSRecord{}, ErrDNSInvalidResponse
 	}
-	if item.ModifiedOn != "" {
-		if _, err := time.Parse(time.RFC3339Nano, item.ModifiedOn); err != nil {
-			return DNSRecord{}, ErrDNSInvalidResponse
+	for _, timestamp := range []string{item.ModifiedOn, item.CreatedOn, item.CommentModifiedOn, item.TagsModifiedOn} {
+		if timestamp != "" {
+			if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil {
+				return DNSRecord{}, ErrDNSInvalidResponse
+			}
 		}
 	}
-	readOnly := false
-	for _, setting := range item.Settings {
-		if !bytes.Equal(bytes.TrimSpace(setting), []byte("false")) && !bytes.Equal(bytes.TrimSpace(setting), []byte("null")) {
-			readOnly = true
+	if item.Comment != nil && (len(*item.Comment) > 1000 || strings.ContainsRune(*item.Comment, '\x00')) {
+		return DNSRecord{}, ErrDNSInvalidResponse
+	}
+	if len(item.Tags) > 100 || slices.ContainsFunc(item.Tags, func(tag string) bool { return len(tag) > 100 || strings.ContainsRune(tag, '\x00') }) {
+		return DNSRecord{}, ErrDNSInvalidResponse
+	}
+	readOnly := !dnsRecordWriteType(item.Type)
+	readOnlyReason := ""
+	if readOnly {
+		readOnlyReason = "unsupported_record_type"
+	}
+	setReadOnly := func(reason string) {
+		if !readOnly || readOnlyReason == "" || readOnlyReason == "unsupported_record_type" && reason == "record_fields_exceed_limit" {
+			readOnlyReason = reason
+		}
+		readOnly = true
+	}
+	opaqueParts := map[string]string{}
+	data, dataOversized, dataOK := canonicalBoundedDNSJSON(item.Data)
+	settings, settingsOversized, settingsOK := canonicalBoundedDNSJSON(item.Settings)
+	meta, metaOversized, metaOK := canonicalBoundedDNSJSON(item.Meta)
+	extraRaw, extraErr := json.Marshal(item.UnknownFields)
+	var extra json.RawMessage
+	extraOversized := false
+	extraOK := true
+	if extraErr == nil && len(item.UnknownFields) > 0 {
+		extra, extraOversized, extraOK = canonicalBoundedDNSJSON(extraRaw)
+	}
+	if !dataOK || !settingsOK || !metaOK || !extraOK || extraErr != nil {
+		return DNSRecord{}, ErrDNSInvalidResponse
+	}
+	for name, raw := range map[string]json.RawMessage{"data": item.Data, "settings": item.Settings, "meta": item.Meta, "extra": extraRaw} {
+		if len(raw) > 16<<10 {
+			opaqueParts[name] = dnsJSONFingerprint(raw)
 		}
 	}
-	record := DNSRecord{ID: item.ID, Type: item.Type, Name: name, Content: item.Content, TTL: item.TTL, Proxied: item.Proxied, Priority: item.Priority, ModifiedOn: item.ModifiedOn, ReadOnly: readOnly}
+	if dataOversized || settingsOversized || metaOversized || extraOversized {
+		setReadOnly("record_fields_exceed_limit")
+	}
+	if len(settings) > 0 && !supportedDNSSettings(settings) {
+		setReadOnly("unsupported_record_settings")
+	}
+	if len(meta) > 0 && !supportedDNSMetadata(meta) {
+		setReadOnly("record_metadata_requires_review")
+	}
+	if len(extra) > 0 {
+		setReadOnly("unknown_record_fields")
+	}
+	if item.Proxied && !slices.Contains([]string{"A", "AAAA", "CNAME"}, item.Type) || item.Priority != nil && item.Type != "MX" {
+		setReadOnly("unsupported_record_data")
+	}
+	if item.Type == "CAA" || item.Type == "SRV" {
+		if normalized, dataErr := normalizeDNSRecordData(item.Type, name, zone.Name, item.Data); dataErr != nil {
+			setReadOnly("unsupported_record_data")
+		} else {
+			data = normalized
+		}
+	} else if len(data) > 0 && !bytes.Equal(data, []byte("{}")) {
+		setReadOnly("unsupported_record_data")
+	}
+	content := item.Content
+	if item.Type == "NS" {
+		if name == zone.Name {
+			setReadOnly("zone_apex_nameserver_managed_by_cloudflare")
+		} else if normalized, normalizeErr := normalizeDNSRecordTarget(content, false); normalizeErr != nil || strings.HasPrefix(name, "*.") {
+			setReadOnly("unsupported_nameserver_target")
+		} else {
+			content = normalized
+		}
+	}
+	opaqueFingerprint := ""
+	if len(opaqueParts) > 0 {
+		encoded, _ := json.Marshal(opaqueParts)
+		hash := sha256.Sum256(encoded)
+		opaqueFingerprint = hex.EncodeToString(hash[:])
+	}
+	tags := slices.Clone(item.Tags)
+	slices.Sort(tags)
+	comment := item.Comment
+	if comment != nil {
+		value := *comment
+		comment = &value
+	}
+	var proxiable *bool
+	if item.Proxiable != nil {
+		value := *item.Proxiable
+		proxiable = &value
+	}
+	record := DNSRecord{ID: item.ID, Type: item.Type, Name: name, Content: content, Data: data, Settings: settings, Meta: meta, Extra: extra, OpaqueFingerprint: opaqueFingerprint, Comment: comment, Tags: tags, TTL: item.TTL, Proxied: item.Proxied, Proxiable: proxiable, Priority: item.Priority, ModifiedOn: item.ModifiedOn, ReadOnly: readOnly, ReadOnlyReason: readOnlyReason}
 	record.Fingerprint = DNSRecordFingerprint(record)
 	return record, nil
+}
+
+func canonicalBoundedDNSJSON(raw json.RawMessage) (json.RawMessage, bool, bool) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, false, true
+	}
+	if len(raw) > 16<<10 {
+		if _, ok := canonicalDNSJSONWithoutLimit(raw); !ok {
+			return nil, false, false
+		}
+		return nil, true, true
+	}
+	canonical, ok := canonicalDNSJSON(raw)
+	if !ok {
+		return nil, false, false
+	}
+	return canonical, false, true
+}
+
+func canonicalDNSJSONWithoutLimit(raw json.RawMessage) (json.RawMessage, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	var value any
+	if decoder.Decode(&value) != nil || decoder.Decode(new(any)) != io.EOF {
+		return nil, false
+	}
+	canonical, err := json.Marshal(value)
+	return canonical, err == nil
+}
+
+func dnsJSONFingerprint(raw json.RawMessage) string {
+	canonical, ok := canonicalDNSJSONWithoutLimit(raw)
+	if !ok {
+		return ""
+	}
+	hash := sha256.Sum256(canonical)
+	return hex.EncodeToString(hash[:])
+}
+
+func supportedDNSSettings(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return false
+	}
+	for key, value := range fields {
+		if !slices.Contains([]string{"ipv4_only", "ipv6_only", "flatten_cname"}, key) || !bytes.Equal(value, []byte("false")) && !bytes.Equal(value, []byte("null")) {
+			return false
+		}
+	}
+	return true
+}
+
+func supportedDNSMetadata(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return false
+	}
+	for key, value := range fields {
+		switch key {
+		case "is_glue", "dead_glue":
+			var flag bool
+			if json.Unmarshal(value, &flag) != nil {
+				return false
+			}
+		case "shadowed_records_count":
+			var count int
+			if json.Unmarshal(value, &count) != nil || count < 0 || count > 10000 {
+				return false
+			}
+		case "shadowed_by":
+			var ids []string
+			if json.Unmarshal(value, &ids) != nil || len(ids) > DNSRecordPageSize || slices.ContainsFunc(ids, func(id string) bool { return !dnsZoneIDPattern.MatchString(id) }) {
+				return false
+			}
+		case "auto_added", "managed_by_apps", "managed_by_argo_tunnel":
+			if !bytes.Equal(value, []byte("false")) && !bytes.Equal(value, []byte("null")) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalDNSJSON(raw json.RawMessage) (json.RawMessage, bool) {
+	if len(raw) == 0 || len(raw) > 16<<10 {
+		return nil, false
+	}
+	return canonicalDNSJSONWithoutLimit(raw)
 }
 
 func (a *Account) sendDNSRecordWrite(ctx context.Context, token, method, path string, payload any, zone DNSZone) (DNSRecord, string, error) {
@@ -759,6 +1144,15 @@ func (a *Account) verifyDNSWrite(ctx context.Context, token string, zone DNSZone
 		return false, DNSRecord{}, requestID, err
 	}
 	if intent.Desired != nil && dnsRecordMatchesInput(record, *intent.Desired) {
+		if intent.Preserved != nil {
+			preserved := intent.Preserved
+			commentsMatch := preserved.Comment == nil && record.Comment == nil || preserved.Comment != nil && record.Comment != nil && *preserved.Comment == *record.Comment
+			// The API may materialize disabled default settings after a PATCH.
+			settingsMatch := equalDNSJSON(record.Settings, preserved.Settings) || (len(record.Settings) == 0 || supportedDNSSettings(record.Settings)) && (len(preserved.Settings) == 0 || supportedDNSSettings(preserved.Settings))
+			if !commentsMatch || !slices.Equal(record.Tags, preserved.Tags) || !settingsMatch {
+				return false, record, requestID, nil
+			}
+		}
 		return true, record, requestID, nil
 	}
 	return false, record, requestID, nil
