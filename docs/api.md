@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.11.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.12.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -125,7 +125,27 @@ const overview = await response.json();
 
 账号 ID 必须属于 Token 所在的已核验 Cloudflare 账号。区域列表只表示该 Token 可访问的区域，不代表账号拥有的全部区域。DNS Token 与隧道 cert 分离；只读操作需要目标区域的 `Zone Read` 和 `DNS Read`，写入还需要 `DNS Edit`。Token 状态字段 `writeState` 为 `unknown`、`verified` 或 `forbidden`，只会由用户触发的真实写入响应更新，不创建测试记录探测权限。区域、记录查询需先配置并验证 DNS Token，缓存按账号、Token 指纹/修订号、区域及分页筛选隔离。状态中的 `stale` 表示需要刷新缓存，不表示授权过期。
 
-可写类型为 A、AAAA、CNAME、TXT、MX、CAA、SRV 和子域委派 NS。CAA 使用结构化 `data: { "flags": 0, "tag": "issue", "value": "letsencrypt.org" }`；首批仅接受 `issue`、`issuewild`、`iodef`。SRV 使用结构化 `data: { "priority": 10, "weight": 5, "port": 5060, "target": "sip.example.net" }`，服务与协议从记录名的 `_service._proto` 标签读取。NS 将目标 nameserver 放在 `content`，仅允许非区域根记录；区域根 NS 由 Cloudflare 管理，不提供编辑和删除。CAA、SRV、NS 不支持代理。
+可写类型为 A、AAAA、CNAME、TXT、MX、CAA、SRV、子域委派 NS、PTR、TLSA、SSHFP、DS、DNSKEY、HTTPS、SVCB、NAPTR 和 URI。只有 A、AAAA、CNAME 支持代理。CAA 使用结构化 `data: { "flags": 0, "tag": "issue", "value": "letsencrypt.org" }`，Tag 接受 `issue`、`issuewild`、`iodef`。SRV 使用 `data: { "priority": 10, "weight": 5, "port": 5060, "target": "sip.example.net" }`，服务与协议从记录名的 `_service._proto` 标签读取。NS 将目标 nameserver 放在 `content`，仅允许子域委派；区域根 NS 保持只读。PTR 在 `content` 中传入目标域名，仅操作已授权的现有区域。
+
+高级类型必须传入下列全部 `data` 字段，包括零和空字符串，不传 Cloudflare 派生的 `content`。域名和十六进制摘要按类型规范化，未知字段或未支持的枚举值保持只读。
+
+| 类型 | `data` 字段与校验 |
+| --- | --- |
+| TLSA | `usage` 0–3、`selector` 0–1、`matching_type` 0–2、`certificate` 十六进制；匹配类型 1/2 分别要求 32/64 字节摘要，0 为原始数据；名称以 `_端口._tcp`、`_udp` 或 `_sctp` 开头，端口 1–65535 |
+| SSHFP | `algorithm` 为 1/2/3/4/6，`type` 为 1/2，`fingerprint` 分别为 20/32 字节十六进制摘要 |
+| DS | `key_tag` 0–65535、`algorithm` 1–255、`digest_type` 1/2/4、`digest` 分别为 20/32/48 字节十六进制摘要 |
+| DNSKEY | `flags` 只允许 ZONE(256)、REVOKE(128)、SEP(1) 位的组合，`protocol` 固定 3、`algorithm` 1–255、`public_key` 为非空标准 Base64 |
+| HTTPS / SVCB | `priority` 0–65535、`target` 域名或 `.`、`value` 为服务参数字符串；优先级 0 的 AliasMode 要求非根目标和空参数 |
+| NAPTR | `order`、`preference` 0–65535；`flags` 为空或 s/a/u/p，`service`、`regex` 各最多 255 个可打印 ASCII 字符，`replacement` 为域名或 `.`；非空正则表达式要求分隔符格式和可选 `i` 标志，且 replacement 为 `.`，不会执行表达式 |
+| URI | `weight` 0–65535、`target` 为带协议的绝对 URI（最多 2048 字符）；优先级必须另放在 **input 顶层的 `priority`**，范围 0–65535 |
+
+HTTPS/SVCB 的 `value` 最多 4096 字符，支持 `mandatory`、`alpn`、`no-default-alpn`、`port`、`ipv4hint`、`ech`、`ipv6hint`、`dohpath`、`ohttp`。参数名不能重复，mandatory 列出的参数必须存在；no-default-alpn 要求 alpn；port 为 1–65535；dohpath 须以 `/` 开头且包含 `{?dns}` 或 `{&dns}`。未知参数暂不支持写入。参数顺序和表示形式会规范化，ALPN 值顺序保留。TLSA 原始十六进制与 DNSKEY Base64 字符串上限均为 8192 字符；只校验编码与字段范围，不验证证书或密钥的密码学有效性，也不启用或关闭区域 DNSSEC。
+
+URI 请求示例：
+
+```json
+{"input":{"type":"URI","name":"_https._tcp","priority":10,"data":{"weight":20,"target":"https://example.net/path"},"ttl":300,"proxied":false},"page":1}
+```
 
 名称会按区域归一化；新增检查同名记录冲突，修改和删除要求旧指纹。指纹包含结构化数据、记录设置、Cloudflare 元数据、注释和标签；出现未知字段、无法安全表示的设置或超出展示上限的结构化字段时，该记录保持只读，列表中的其他记录仍可正常查看。写入后由只读 GET 核验，不自动重试。超时或中断会持久化待核验意图并锁住相关名称；可再次只读核验，或在人工确认远端状态后解除本地保护。待核验期间不能更换/清除该账号 DNS Token、删除账号或恢复备份。备份包含待核验意图，恢复不会静默清除它。
 

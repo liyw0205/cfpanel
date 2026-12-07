@@ -154,7 +154,7 @@ func validDNSRecordPage(page DNSRecordPage, zone DNSZone, accountID string, expe
 	seen := map[string]bool{}
 	for _, record := range page.Items {
 		recordName, err := normalizeDNSRecordName(record.Name, zone.Name)
-		if err != nil || record.Name == "" || !dnsZoneIDPattern.MatchString(record.ID) || recordName != record.Name || !dnsRecordTypePattern.MatchString(record.Type) || len(record.Content) > 8192 || strings.ContainsRune(record.Content, '\x00') || !validOptionalDNSJSON(record.Data) || !validOptionalDNSJSON(record.Settings) || !validOptionalDNSJSON(record.Meta) || !validOptionalDNSJSON(record.Extra) || len(record.OpaqueFingerprint) > 64 || len(record.OpaqueFingerprint) > 0 && !validDNSFingerprint(record.OpaqueFingerprint) || record.TTL < 1 || record.TTL > 86400 || seen[record.ID] || record.Priority != nil && (*record.Priority < 0 || *record.Priority > 65535) || record.Fingerprint != "" && record.Fingerprint != DNSRecordFingerprint(record) {
+		if err != nil || record.Name == "" || !dnsZoneIDPattern.MatchString(record.ID) || recordName != record.Name || !dnsRecordTypePattern.MatchString(record.Type) || len(record.Content) > dnsContentLimit(record.Type) || strings.ContainsRune(record.Content, '\x00') || !validOptionalDNSJSON(record.Data) || !validOptionalDNSJSON(record.Settings) || !validOptionalDNSJSON(record.Meta) || !validOptionalDNSJSON(record.Extra) || len(record.OpaqueFingerprint) > 64 || len(record.OpaqueFingerprint) > 0 && !validDNSFingerprint(record.OpaqueFingerprint) || record.TTL < 1 || record.TTL > 86400 || seen[record.ID] || record.Priority != nil && (*record.Priority < 0 || *record.Priority > 65535) || record.Fingerprint != "" && record.Fingerprint != DNSRecordFingerprint(record) {
 			return false
 		}
 		if recordType != "" && record.Type != recordType {
@@ -473,7 +473,7 @@ func (a *Account) fetchRecordPage(ctx context.Context, token, accountID string, 
 	for _, item := range response.Result {
 		actualType := strings.ToUpper(item.Type)
 		recordName, nameErr := normalizeDNSRecordName(item.Name, zone.Name)
-		if !dnsZoneIDPattern.MatchString(item.ID) || !dnsRecordTypePattern.MatchString(actualType) || actualType != item.Type || recordType != "" && actualType != recordType || nameErr != nil || item.Name == "" || recordName != strings.ToLower(item.Name) || len(item.Content) > 8192 || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || seen[item.ID] || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
+		if !dnsZoneIDPattern.MatchString(item.ID) || !dnsRecordTypePattern.MatchString(actualType) || actualType != item.Type || recordType != "" && actualType != recordType || nameErr != nil || item.Name == "" || recordName != strings.ToLower(item.Name) || len(item.Content) > dnsContentLimit(item.Type) || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || seen[item.ID] || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
 			return DNSRecordPage{}, ErrDNSInvalidResponse
 		}
 		seen[item.ID] = true

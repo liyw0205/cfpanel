@@ -205,7 +205,7 @@ func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordIn
 			return DNSRecordInput{}, ErrDNSWriteUnsupported
 		}
 		input.Content = ip.String()
-	case "CNAME", "MX":
+	case "CNAME", "MX", "PTR":
 		content := strings.ToLower(strings.TrimSpace(input.Content))
 		content = strings.TrimSuffix(content, ".")
 		normalized, normalizeErr := NormalizeZoneSearch(content)
@@ -217,7 +217,7 @@ func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordIn
 		if len(input.Content) == 0 || len(input.Content) > 8192 || strings.ContainsRune(input.Content, '\x00') {
 			return DNSRecordInput{}, ErrDNSWriteUnsupported
 		}
-	case "CAA", "SRV":
+	case "CAA", "SRV", "TLSA", "SSHFP", "DS", "DNSKEY", "HTTPS", "SVCB", "NAPTR", "URI":
 		if input.Content != "" || input.Type == "SRV" && strings.HasPrefix(name, "*.") {
 			return DNSRecordInput{}, ErrDNSWriteUnsupported
 		}
@@ -236,17 +236,17 @@ func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordIn
 		}
 		input.Content = content
 	}
-	if input.Type == "MX" {
+	if input.Type == "MX" || input.Type == "URI" {
 		if input.Priority == nil || *input.Priority < 0 || *input.Priority > 65535 {
 			return DNSRecordInput{}, ErrDNSWriteUnsupported
 		}
 	} else if input.Priority != nil {
 		return DNSRecordInput{}, ErrDNSWriteUnsupported
 	}
-	if input.Type != "CAA" && input.Type != "SRV" && len(input.Data) != 0 {
+	if !dnsStructuredType(input.Type) && len(input.Data) != 0 {
 		return DNSRecordInput{}, ErrDNSWriteUnsupported
 	}
-	if input.Type != "CAA" && input.Type != "SRV" && input.Type != "NS" && input.Content == "" {
+	if !dnsStructuredType(input.Type) && input.Content == "" {
 		return DNSRecordInput{}, ErrDNSWriteUnsupported
 	}
 	input.Name = name
@@ -254,7 +254,18 @@ func NormalizeDNSRecordInput(input DNSRecordInput, zoneName string) (DNSRecordIn
 }
 
 func dnsRecordWriteType(recordType string) bool {
-	return slices.Contains([]string{"A", "AAAA", "CNAME", "TXT", "MX", "CAA", "SRV", "NS"}, recordType)
+	return slices.Contains([]string{"A", "AAAA", "CNAME", "TXT", "MX", "NS", "PTR"}, recordType) || dnsStructuredType(recordType)
+}
+
+func dnsStructuredType(recordType string) bool {
+	return slices.Contains([]string{"CAA", "SRV", "TLSA", "SSHFP", "DS", "DNSKEY", "HTTPS", "SVCB", "NAPTR", "URI"}, recordType)
+}
+
+func dnsContentLimit(recordType string) int {
+	if dnsStructuredType(recordType) {
+		return 16 << 10
+	}
+	return 8192
 }
 
 type dnsRecordData struct {
@@ -301,7 +312,7 @@ func normalizeDNSRecordData(recordType, recordName, zoneName string, raw json.Ra
 		}
 		data.Target = target
 	default:
-		return nil, ErrDNSWriteUnsupported
+		return normalizeAdvancedDNSData(recordType, recordName, raw)
 	}
 	canonical, err := json.Marshal(data)
 	if err != nil {
@@ -417,8 +428,8 @@ func dnsRecordMatchesInput(record DNSRecord, input DNSRecordInput) bool {
 }
 
 func dnsRecordFieldsMatchInput(record DNSRecord, input DNSRecordInput) bool {
-	if input.Type == "CAA" || input.Type == "SRV" {
-		return record.Type == input.Type && record.Name == input.Name && equalDNSJSON(record.Data, input.Data) && record.TTL == input.TTL && !record.Proxied
+	if dnsStructuredType(input.Type) {
+		return record.Type == input.Type && record.Name == input.Name && equalDNSJSON(record.Data, input.Data) && record.TTL == input.TTL && !record.Proxied && equalPriority(record.Priority, input.Priority)
 	}
 	return record.Type == input.Type && record.Name == input.Name && record.Content == input.Content && record.TTL == input.TTL && record.Proxied == input.Proxied && equalPriority(record.Priority, input.Priority)
 }
@@ -828,7 +839,7 @@ func (a *Account) fetchRecord(ctx context.Context, token string, zone DNSZone, r
 
 func normalizeDNSAPIRecord(item dnsAPIRecord, zone DNSZone) (DNSRecord, error) {
 	name, err := normalizeDNSRecordName(item.Name, zone.Name)
-	if err != nil || item.ID == "" || !dnsZoneIDPattern.MatchString(item.ID) || !dnsRecordTypePattern.MatchString(item.Type) || item.Type != strings.ToUpper(item.Type) || item.Name == "" || name != strings.ToLower(item.Name) || len(item.Content) > 8192 || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
+	if err != nil || item.ID == "" || !dnsZoneIDPattern.MatchString(item.ID) || !dnsRecordTypePattern.MatchString(item.Type) || item.Type != strings.ToUpper(item.Type) || item.Name == "" || name != strings.ToLower(item.Name) || len(item.Content) > dnsContentLimit(item.Type) || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
 		return DNSRecord{}, ErrDNSInvalidResponse
 	}
 	for _, timestamp := range []string{item.ModifiedOn, item.CreatedOn, item.CommentModifiedOn, item.TagsModifiedOn} {
@@ -886,10 +897,10 @@ func normalizeDNSAPIRecord(item dnsAPIRecord, zone DNSZone) (DNSRecord, error) {
 	if len(extra) > 0 {
 		setReadOnly("unknown_record_fields")
 	}
-	if item.Proxied && !slices.Contains([]string{"A", "AAAA", "CNAME"}, item.Type) || item.Priority != nil && item.Type != "MX" {
+	if item.Proxied && !slices.Contains([]string{"A", "AAAA", "CNAME"}, item.Type) || item.Priority != nil && item.Type != "MX" && item.Type != "URI" || item.Type == "URI" && item.Priority == nil {
 		setReadOnly("unsupported_record_data")
 	}
-	if item.Type == "CAA" || item.Type == "SRV" {
+	if dnsStructuredType(item.Type) {
 		if normalized, dataErr := normalizeDNSRecordData(item.Type, name, zone.Name, item.Data); dataErr != nil {
 			setReadOnly("unsupported_record_data")
 		} else {
@@ -899,6 +910,13 @@ func normalizeDNSAPIRecord(item dnsAPIRecord, zone DNSZone) (DNSRecord, error) {
 		setReadOnly("unsupported_record_data")
 	}
 	content := item.Content
+	if item.Type == "PTR" {
+		if normalized, targetErr := normalizeDNSRecordTarget(content, false); targetErr != nil {
+			setReadOnly("unsupported_record_data")
+		} else {
+			content = normalized
+		}
+	}
 	if item.Type == "NS" {
 		if name == zone.Name {
 			setReadOnly("zone_apex_nameserver_managed_by_cloudflare")

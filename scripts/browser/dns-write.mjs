@@ -50,7 +50,7 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
       if (input.type === 'CAA') check(JSON.stringify(input.data) === JSON.stringify({ flags: 128, tag: 'issuewild', value: '' }) && input.content === undefined, 'CAA data was not sent as structured fields');
       if (input.type === 'SRV') check(JSON.stringify(input.data) === JSON.stringify({ priority: 10, weight: 5, port: 5060, target: 'sip.example.net' }) && input.content === undefined, 'SRV data was not sent as structured fields');
       if (input.type === 'NS') check(input.content === 'ns1.example.net' && input.data === undefined, 'NS target was not sent as content');
-      const names = { CAA: 'example.com', SRV: '_sip._tcp.example.com', NS: 'delegated.example.com' };
+      const names = { CAA: 'example.com', SRV: '_sip._tcp.example.com', NS: 'delegated.example.com', PTR: 'ptr.example.com', TLSA: '_443._tcp.example.com', SSHFP: 'ssh.example.com', DS: 'secure.example.com', DNSKEY: 'key.example.com', HTTPS: 'web.example.com', SVCB: '_xmpp._tcp.example.com', NAPTR: 'sip.example.com', URI: '_https._tcp.example.com' };
       records = [...records, { ...input, name: names[input.type] || 'test.example.com', id: String(records.length + 8).padStart(32, '0'), fingerprint: '7'.repeat(64) }];
       task = makeTask('cloudflare.records.create', { zoneId, verified: true, cacheRefreshed: true, viewPage: 1, viewSearch: '', viewType: '' });
     } else if (method === 'PATCH') {
@@ -141,6 +141,54 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
     await view.getByRole('dialog').getByRole('button', { name: '确认删除', exact: true }).click();
     await nsRow.waitFor({ state: 'detached' });
 
+    const advancedCases = [
+      { type: 'PTR', name: 'ptr', fields: [['目标域名', 'host.example.net']], input: { content: 'host.example.net' } },
+      { type: 'TLSA', name: '_443._tcp', fields: [['Usage', '3'], ['Selector', '1'], ['Matching Type', '1'], ['证书或摘要（十六进制）', 'ab'.repeat(32)]], input: { data: { usage: 3, selector: 1, matching_type: 1, certificate: 'ab'.repeat(32) } } },
+      { type: 'SSHFP', name: 'ssh', fields: [['Algorithm', '4'], ['指纹类型', '2'], ['Fingerprint（十六进制）', 'cd'.repeat(32)]], input: { data: { algorithm: 4, type: 2, fingerprint: 'cd'.repeat(32) } } },
+      { type: 'DS', name: 'secure', fields: [['Key Tag', '12345'], ['Algorithm', '13'], ['Digest Type', '2'], ['Digest（十六进制）', 'ef'.repeat(32)]], input: { data: { key_tag: 12345, algorithm: 13, digest_type: 2, digest: 'ef'.repeat(32) } } },
+      { type: 'DNSKEY', name: 'key', fields: [['Flags', '257'], ['Protocol', '3'], ['Algorithm', '15'], ['Public Key（Base64）', 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=']], input: { data: { flags: 257, protocol: 3, algorithm: 15, public_key: 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=' } } },
+      { type: 'HTTPS', name: 'web', fields: [['Priority', '1'], ['Target', '.'], ['服务参数', 'alpn="h2,h3" port="443"']], input: { data: { priority: 1, target: '.', value: 'alpn="h2,h3" port="443"' } } },
+      { type: 'SVCB', name: '_xmpp._tcp', fields: [['Priority', '0'], ['Target', 'svc.example.net'], ['服务参数', '']], input: { data: { priority: 0, target: 'svc.example.net', value: '' } } },
+      { type: 'NAPTR', name: 'sip', fields: [['Order', '100'], ['Preference', '10'], ['Flags', 's'], ['Service', 'SIP+D2U'], ['Regexp', ''], ['Replacement', '_sip._udp.example.net']], input: { data: { order: 100, preference: 10, flags: 's', service: 'SIP+D2U', regex: '', replacement: '_sip._udp.example.net' } } },
+      { type: 'URI', name: '_https._tcp', fields: [['Weight', '20'], ['URI 目标', 'https://example.net/path'], ['优先级', '10']], input: { priority: 10, data: { weight: 20, target: 'https://example.net/path' } } },
+    ];
+    for (const item of advancedCases) {
+      await view.getByRole('button', { name: '新增记录', exact: true }).click();
+      let editor = view.getByRole('dialog');
+      await editor.getByLabel('记录类型').selectOption(item.type);
+      await editor.getByLabel('名称', { exact: true }).fill(item.name);
+      for (const [label, value] of item.fields) {
+        const control = editor.getByLabel(label);
+        if (await control.evaluate(element => element.tagName) === 'SELECT') await control.selectOption(value);
+        else await control.fill(value);
+      }
+      if (item.type === 'TLSA') {
+        const before = requests.length;
+        await editor.getByLabel('证书或摘要（十六进制）', { exact: true }).fill('ab');
+        await editor.getByRole('button', { name: '创建并核验', exact: true }).click();
+        await editor.getByText('证书须为十六进制，SHA256 摘要为 64 位，SHA512 为 128 位', { exact: true }).waitFor();
+        check(requests.length === before, 'Invalid TLSA digest reached the API');
+        await editor.getByLabel('证书或摘要（十六进制）', { exact: true }).fill('ab'.repeat(32));
+      }
+      await editor.getByRole('button', { name: '创建并核验', exact: true }).click();
+      const advancedRow = view.getByRole('row').filter({ has: view.getByRole('cell', { name: `${item.name}.example.com`, exact: true }) });
+      await advancedRow.waitFor();
+      const createdInput = requests.at(-1).body.input;
+      for (const [key, value] of Object.entries(item.input)) check(JSON.stringify(createdInput[key]) === JSON.stringify(value), `${item.type} wrong ${key}: ${JSON.stringify(createdInput)}`);
+      check(createdInput.proxied === false, `${item.type} allowed proxying`);
+      if (item.type !== 'PTR') check(createdInput.content === undefined, `${item.type} sent derived content`);
+      await advancedRow.getByRole('button', { name: '编辑记录', exact: true }).click();
+      editor = view.getByRole('dialog');
+      for (const [label, value] of item.fields) check(await editor.getByLabel(label).inputValue() === value, `${item.type} failed to restore ${label}`);
+      await editor.getByLabel('TTL').selectOption('600');
+      await editor.getByRole('button', { name: '保存并核验', exact: true }).click();
+      await advancedRow.getByRole('cell', { name: '600', exact: true }).waitFor();
+      check(requests.at(-1).body.expectedFingerprint === '7'.repeat(64), `${item.type} update lost fingerprint`);
+      await advancedRow.getByRole('button', { name: '删除记录', exact: true }).click();
+      await view.getByRole('dialog').getByRole('button', { name: '确认删除', exact: true }).click();
+      await advancedRow.waitFor({ state: 'detached' });
+    }
+
     const row = view.getByRole('row').filter({ has: view.getByRole('cell', { name: 'www.example.com', exact: true }) });
     const editButton = row.getByRole('button', { name: '编辑记录', exact: true });
     const rowCount = await row.count();
@@ -176,7 +224,8 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
     for (const width of [1440, 390]) {
       await view.setViewportSize({ width, height: 960 });
       await view.getByRole('button', { name: '新增记录', exact: true }).click();
-      await view.getByRole('dialog').getByLabel('记录类型').selectOption('SRV');
+      await view.getByRole('dialog').getByLabel('记录类型').selectOption('NAPTR');
+      await view.getByRole('dialog').getByRole('button', { name: '创建并核验', exact: true }).scrollIntoViewIfNeeded();
       const dimensions = await view.evaluate(() => ({ width: innerWidth, body: document.documentElement.scrollWidth }));
       check(dimensions.body <= dimensions.width, `Horizontal overflow at ${width}`);
       await view.screenshot({ path: `${screenshotDir}/dns-create-${width}.png`, fullPage: true });

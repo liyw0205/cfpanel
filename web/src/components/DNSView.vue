@@ -5,6 +5,8 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import ErrorNotice from './ErrorNotice.vue'
 import EditorDialog from './EditorDialog.vue'
+import DNSAdvancedFields from './DNSAdvancedFields.vue'
+import { dnsAdvancedForms, dnsAdvancedDraft, validateDNSAdvanced, type DNSAdvancedData } from '../dns-advanced'
 import type { AccountProfile, DNSPendingWrite, DNSRecord, DNSRecordPage, DNSZonePage, Task } from '../types'
 
 const props = defineProps<{ accounts: AccountProfile[]; tasks: Task[]; maintenance: boolean }>()
@@ -16,6 +18,7 @@ const pendingWrites = ref<DNSPendingWrite[]>([]), pendingBusy = ref(false), writ
 const dialogMode = ref<'create' | 'edit' | 'delete' | 'dismiss' | ''>('')
 const editingRecord = ref<DNSRecord>(), dismissingWrite = ref<DNSPendingWrite>(), confirmDismiss = ref(false)
 const confirmDelegation = ref(false)
+const advanced = ref<DNSAdvancedData>({})
 const draft = ref({ type: 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10, caaFlags: 0, caaTag: 'issue', caaValue: '', srvPriority: 10, srvWeight: 5, srvPort: 5060, srvTarget: '' })
 const account = computed(() => props.accounts.find(item => item.id === accountId.value))
 const selectedZone = computed(() => zones.value?.items.find(item => item.id === zoneId.value))
@@ -26,7 +29,7 @@ const busy = computed(() => props.maintenance || !!activeTask.value)
 const canWrite = computed(() => !!selectedZone.value && account.value?.dnsToken?.state === 'verified' && !busy.value && !writeBusy.value)
 const zoneMaxPage = computed(() => Math.max(1, zones.value?.totalPages || 1))
 const recordMaxPage = computed(() => Math.max(1, records.value?.totalPages || 1))
-const writeTypes = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'CAA', 'SRV', 'NS']
+const writeTypes = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'CAA', 'SRV', 'NS', 'PTR', ...Object.keys(dnsAdvancedForms)]
 let zoneAbort: AbortController | undefined, recordAbort: AbortController | undefined, pendingAbort: AbortController | undefined
 let zoneGeneration = 0, recordGeneration = 0, pendingGeneration = 0
 const observedTasks = new Map<string, string>()
@@ -148,6 +151,7 @@ watch(zonePage, () => { if (accountId.value) void loadZones() })
 watch(recordPage, () => { if (zoneId.value) void loadRecords() })
 watch(() => draft.value.proxied, enabled => { if (enabled) draft.value.ttl = 1 })
 watch(() => draft.value.type, type => {
+  advanced.value = dnsAdvancedDraft(type, editingRecord.value?.type === type ? editingRecord.value.data : {})
   if (type === 'MX' && draft.value.priority < 0) draft.value.priority = 10
   if (type !== 'A' && type !== 'AAAA' && type !== 'CNAME') draft.value.proxied = false
 })
@@ -170,6 +174,7 @@ function openCreate() {
   writeError.value = ''
   draft.value = { type: writeTypes.includes(recordType.value) ? recordType.value : 'A', name: '', content: '', ttl: 1, proxied: false, priority: 10, caaFlags: 0, caaTag: 'issue', caaValue: '', srvPriority: 10, srvWeight: 5, srvPort: 5060, srvTarget: '' }
   dialogMode.value = 'create'
+  advanced.value = dnsAdvancedDraft(draft.value.type)
 }
 
 function openEdit(record: DNSRecord) {
@@ -189,6 +194,7 @@ function openEdit(record: DNSRecord) {
     srvTarget: typeof data.target === 'string' ? data.target : '',
   }
   dialogMode.value = 'edit'
+  advanced.value = dnsAdvancedDraft(record.type, data)
 }
 
 function openDelete(record: DNSRecord) {
@@ -218,8 +224,9 @@ async function submitWrite() {
     const input: Record<string, unknown> = { type: draft.value.type, name: draft.value.name, ttl: draft.value.ttl, proxied: draft.value.proxied }
     if (draft.value.type === 'CAA') input.data = { flags: draft.value.caaFlags, tag: draft.value.caaTag, value: draft.value.caaValue }
     else if (draft.value.type === 'SRV') input.data = { priority: draft.value.srvPriority, weight: draft.value.srvWeight, port: draft.value.srvPort, target: draft.value.srvTarget }
+    else if (dnsAdvancedForms[draft.value.type]) input.data = { ...advanced.value }
     else input.content = draft.value.content
-    if (draft.value.type === 'MX') input.priority = draft.value.priority
+    if (draft.value.type === 'MX' || draft.value.type === 'URI') input.priority = draft.value.priority
     body.input = input
   }
   if (action === 'edit' && editingRecord.value) {
@@ -286,6 +293,7 @@ function recordSummary(record: DNSRecord) {
     return `flags ${record.data.flags ?? '—'} · ${record.data.tag ?? '—'} · ${value || '空值'}`
   }
   if (record.type === 'SRV' && record.data) return `${record.data.priority ?? '—'} · ${record.data.weight ?? '—'} · ${record.data.port ?? '—'} · ${record.data.target ?? '—'}`
+  if (record.data && dnsAdvancedForms[record.type]) return dnsAdvancedForms[record.type]!.map(field => `${field.label}: ${record.data![field.key] ?? '—'}`).join(' · ')
   if (record.content) return record.content
   const detail = record.data || record.settings || record.meta || record.extra
   if (detail) {
@@ -307,7 +315,7 @@ function fullDraftName() {
 
 function validateStructuredDraft() {
   const type = draft.value.type
-  if (!['CAA', 'SRV', 'NS'].includes(type)) return ''
+  if (!['CAA', 'SRV', 'NS', 'PTR'].includes(type) && !dnsAdvancedForms[type]) return ''
   const name = fullDraftName(), zone = selectedZone.value?.name || ''
   const labels = name.replace(/^\*\./, '').split('.')
   if (!draft.value.name.trim() || name.length > 253 || (name !== zone && !name.endsWith(`.${zone}`)) || labels.some(label => !/^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/.test(label))) return '请输入当前区域内的有效记录名称'
@@ -317,6 +325,9 @@ function validateStructuredDraft() {
   }
   if (type === 'NS' && (name === zone || name.startsWith('*.'))) return 'NS 仅支持子域委派，不能修改区域根或通配名称'
   if (type === 'NS' && !validTarget(draft.value.content)) return '请输入有效的 Nameserver 域名'
+  if (type === 'PTR' && !validTarget(draft.value.content)) return '请输入有效的 PTR 目标域名'
+  if (type === 'URI' && (!Number.isInteger(draft.value.priority) || draft.value.priority < 0 || draft.value.priority > 65535)) return 'URI 优先级须为 0 至 65535 的整数'
+  if (dnsAdvancedForms[type]) return validateDNSAdvanced(type, name, advanced.value)
   if (type === 'SRV') {
     if (name.startsWith('*.') || !labels.slice(0, 2).every(label => /^_[a-z0-9](?:[a-z0-9-]{0,60}[a-z0-9])?$/.test(label)) || !(labels.slice(2).join('.') === zone || labels.slice(2).join('.').endsWith(`.${zone}`))) return 'SRV 名称须以 _service._proto 开头并位于当前区域内'
     if (![draft.value.srvPriority, draft.value.srvWeight, draft.value.srvPort].every(value => Number.isInteger(value) && value >= 0 && value <= 65535)) return 'SRV 数值须为 0 至 65535 的整数'
@@ -364,7 +375,7 @@ const dialogTitle = computed(() => {
 
   <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>{{ selectedZone ? `DNS 记录 · ${selectedZone.name}` : 'DNS 记录' }}</h2><div class="row"><button v-if="selectedZone" :disabled="!canWrite" @click="openCreate"><Plus :size="18"/>新增记录</button><button class="icon-button quiet" title="刷新当前记录页" aria-label="刷新当前记录页" :disabled="busy || recordRefreshing || !selectedZone" @click="refreshRecords"><RefreshCw :size="18"/></button></div></div>
-    <form v-if="selectedZone" class="dns-search dns-record-search" @submit.prevent="submitRecordSearch"><label class="search-input"><Search :size="18"/><input v-model="recordSearchDraft" aria-label="搜索 DNS 名称" placeholder="搜索完整域名"/></label><select v-model="recordType" aria-label="按 DNS 类型筛选"><option value="">全部类型</option><option v-for="type in ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'NS', 'SRV', 'CAA']" :key="type" :value="type">{{ type }}</option></select><button :disabled="busy || recordBusy"><Search :size="17"/>筛选</button></form>
+    <form v-if="selectedZone" class="dns-search dns-record-search" @submit.prevent="submitRecordSearch"><label class="search-input"><Search :size="18"/><input v-model="recordSearchDraft" aria-label="搜索 DNS 名称" placeholder="搜索完整域名"/></label><select v-model="recordType" aria-label="按 DNS 类型筛选"><option value="">全部类型</option><option v-for="type in writeTypes" :key="type" :value="type">{{ type }}</option></select><button :disabled="busy || recordBusy"><Search :size="17"/>筛选</button></form>
     <div v-if="pendingWrites.length" class="dns-pending-list" aria-label="待核验 DNS 写入">
       <article v-for="item in pendingWrites" :key="item.id" class="dns-pending-row">
         <div><strong>{{ item.name }}</strong><span class="meta">{{ item.type }} · {{ item.operation === 'create' ? '创建' : item.operation === 'update' ? '修改' : '删除' }} · 结果待核验</span></div>
@@ -389,11 +400,12 @@ const dialogTitle = computed(() => {
       <label>名称<input v-model="draft.name" required maxlength="253" spellcheck="false" :placeholder="draft.type === 'SRV' ? '_sip._tcp 或完整域名' : '@、www 或完整域名'"/></label>
       <template v-if="draft.type === 'CAA'"><label>Flags<input v-model.number="draft.caaFlags" type="number" min="0" max="255" required/></label><label>Tag<select v-model="draft.caaTag"><option value="issue">issue</option><option value="issuewild">issuewild</option><option value="iodef">iodef</option></select></label><label>Value<input v-model="draft.caaValue" maxlength="8192" spellcheck="false" placeholder="CA 域名或留空以禁止签发"/></label></template>
       <template v-else-if="draft.type === 'SRV'"><label>Priority<input v-model.number="draft.srvPriority" type="number" min="0" max="65535" required/></label><label>Weight<input v-model.number="draft.srvWeight" type="number" min="0" max="65535" required/></label><label>Port<input v-model.number="draft.srvPort" type="number" min="0" max="65535" required/></label><label>Target<input v-model="draft.srvTarget" required spellcheck="false" placeholder="sip.example.net 或 ."/></label></template>
+      <DNSAdvancedFields v-else-if="dnsAdvancedForms[draft.type]" v-model="advanced" :type="draft.type"/>
       <label v-else-if="draft.type === 'TXT'">文本内容<textarea v-model="draft.content" required maxlength="8192" rows="4" spellcheck="false"/></label>
       <label v-else-if="draft.type === 'A' || draft.type === 'AAAA'">IP 地址<input v-model="draft.content" required spellcheck="false" :placeholder="draft.type === 'A' ? '203.0.113.10' : '2001:db8::10'"/></label>
       <label v-else>{{ draft.type === 'NS' ? 'Nameserver' : '目标域名' }}<input v-model="draft.content" required spellcheck="false" placeholder="target.example.net"/></label>
       <label>TTL<select v-model.number="draft.ttl" :disabled="draft.proxied"><option :value="1">自动</option><option :value="60">1 分钟</option><option :value="120">2 分钟</option><option :value="300">5 分钟</option><option :value="600">10 分钟</option><option :value="900">15 分钟</option><option :value="1800">30 分钟</option><option :value="3600">1 小时</option><option :value="7200">2 小时</option><option :value="18000">5 小时</option><option :value="43200">12 小时</option><option :value="86400">1 天</option></select></label>
-      <label v-if="draft.type === 'MX'">优先级<input v-model.number="draft.priority" type="number" min="0" max="65535" required/></label>
+      <label v-if="draft.type === 'MX' || draft.type === 'URI'">优先级<input v-model.number="draft.priority" type="number" min="0" max="65535" required/></label>
       <label v-if="['A', 'AAAA', 'CNAME'].includes(draft.type)" class="check-label"><input v-model="draft.proxied" type="checkbox"/>启用 Cloudflare 代理</label>
       <template v-if="draft.type === 'NS' && dialogMode === 'edit'">
         <p class="notice">委派变更会影响子域及其下级域名的解析。{{ editingRecord?.name }} → {{ fullDraftName() }} · {{ draft.content }}</p>

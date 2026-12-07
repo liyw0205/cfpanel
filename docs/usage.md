@@ -45,9 +45,23 @@ DNS 管理使用独立于隧道证书的 Cloudflare API Token。先在 Cloudflar
 
 DNS 管理页按账号显示该 Token 可访问的区域，可搜索完整区域名并分页查看。选择区域后可按 DNS 名称和类型筛选记录、分页查看，并手动刷新区域页或记录页。列表只涵盖 Token 可访问的区域；缓存较旧时会提示刷新，不会显示成授权过期。DNS Token 状态与隧道证书状态独立。
 
-DNS 管理支持新增、编辑和删除 A、AAAA、CNAME、TXT、MX、CAA、SRV 和子域委派 NS 记录。CAA 使用 Flags、Tag 和 Value 字段；SRV 使用 Priority、Weight、Port 和 Target 字段；NS 仅管理区域内的子域委派，区域根 NS 保持只读。未知类型、未知设置及超出安全展示上限的记录仍可查看，但不会开放编辑或删除。名称按当前区域归一化，新增时检查冲突，编辑和删除会先核对包含结构化字段与元数据的记录指纹；每次写入后会读取远端结果核验，不自动重试，也不会连带修改隧道规则。记录的详细操作与结果 JSON 在“日志”页的 DNS 分类中查看。
+DNS 管理支持新增、编辑和删除以下记录，表单会按类型显示对应字段：
 
-如果网络中断导致结果不确定，待核验列表会保留该操作。先使用只读核验查看远端状态；确认已人工检查远端后，也可解除本地保护。待核验操作未处理前，不能更换或清除该账号的 DNS Token、删除账号或恢复备份。创建配置备份会保存这些待核验意图。清除 Token 只删除本地 Token 及区域/记录缓存，不调用 Cloudflare revoke，也不影响隧道证书与运行。
+| 类型 | 内容与范围 |
+| --- | --- |
+| A / AAAA / CNAME / TXT / MX | IP、别名、文本与邮件记录；A、AAAA、CNAME 可启用代理 |
+| CAA / SRV / NS | CAA 签发策略、SRV 服务与端口、子域 NS 委派；区域根 NS 保持只读 |
+| PTR | 指向主机名；反向区域须已在 Cloudflare 中托管且 Token 可访问 |
+| TLSA / SSHFP | 证书关联和 SSH 公钥指纹；校验摘要格式与对应长度 |
+| DS / DNSKEY | DNSSEC 摘要和公钥记录；不会启用或关闭区域 DNSSEC，不验证密钥的密码学有效性 |
+| HTTPS / SVCB | Priority、Target 和服务参数；Priority 为 0 时目标必须是域名，参数为空 |
+| NAPTR / URI | 服务发现重写规则、替换域名或绝对 URI；正则表达式只存储、不执行 |
+
+TLSA 名称以 `_端口._tcp`、`_udp` 或 `_sctp` 开头；SSHFP 支持 RSA、DSA、ECDSA、Ed25519、Ed448 与 SHA1/SHA256 指纹，DS 支持 SHA1/SHA256/SHA384 摘要。HTTPS/SVCB 支持 mandatory、alpn、no-default-alpn、port、ipv4hint、ech、ipv6hint、dohpath、ohttp；完整字段约束见 [API 文档](api.md#cloudflare-账号与-dns-管理)。CERT、LOC、SMIMEA、未知类型、未支持的数据字段或设置，以及超出展示上限的记录仍保持只读。
+
+名称按当前区域归一化，新增时检查冲突，编辑和删除会先核对包含结构化字段与元数据的记录指纹；每次写入后会读取远端结果核验，不自动重试，也不会连带修改隧道规则。记录的详细操作与结果 JSON 在“日志”页的 DNS 分类中查看。
+
+如果网络中断导致结果不确定，待核验列表会保留该操作。先使用只读核验查看远端状态；确认已人工检查远端后，也可解除本地保护。待核验操作未处理前，不能更换或清除该账号的 DNS Token、删除账号或恢复备份。创建配置备份会保存这些待核验意图；包含新增类型的备份需使用支持对应类型的版本恢复。清除 Token 只删除本地 Token 及区域/记录缓存，不调用 Cloudflare revoke，也不影响隧道证书与运行。
 
 ## 隧道管理
 
