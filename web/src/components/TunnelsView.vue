@@ -22,7 +22,7 @@ const selectedId = ref(''), createOpen = ref(false), mode = ref('config'), delet
 const logs = ref<string[]>([]), logError = ref(''), following = ref(false), selectedFile = ref<File>(), ingressFile = ref<File>(), confirmAdopt = ref(false)
 const validationTaskId = ref(''), importTaskId = ref('')
 type RoutingMode = 'simple' | 'ingress'
-function newRule(): IngressRule { return { id: `rule-${crypto.randomUUID()}`, hostname: '', path: '', service: 'http://localhost:80' } }
+function newRule(): IngressRule { return { id: `rule-${Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')}`, hostname: '', path: '', service: 'http://localhost:80' } }
 function newIngress(): IngressConfig { return { rules: [newRule()], fallback: { service: 'http_status:404' } } }
 function cloneIngress(value?: IngressConfig): IngressConfig { return value ? { rules: value.rules.map(rule => ({ ...rule })), fallback: { ...value.fallback } } : newIngress() }
 const form = reactive({ accountId: 'legacy', name: '', originUrl: 'http://localhost:80', configMode: 'simple' as RoutingMode, ingress: newIngress(), protocol: 'auto', sampleUrl: '', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
