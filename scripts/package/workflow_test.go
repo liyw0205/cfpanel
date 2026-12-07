@@ -84,6 +84,7 @@ func TestReleaseWorkflowUsesPatchedGoVersionFile(t *testing.T) {
 
 type releaseJob struct {
 	Env      map[string]string `yaml:"env"`
+	Outputs  map[string]string `yaml:"outputs"`
 	Steps    []releaseStep     `yaml:"steps"`
 	Strategy struct {
 		Matrix struct {
@@ -98,19 +99,24 @@ type releaseJob struct {
 	} `yaml:"strategy"`
 }
 
-func loadReleaseWorkflow(t *testing.T) (map[string]struct {
-	Tags []string `yaml:"tags"`
-}, map[string]releaseJob) {
+type releaseEvent struct {
+	Tags     []string `yaml:"tags"`
+	Branches []string `yaml:"branches"`
+	Inputs   map[string]struct {
+		Required bool   `yaml:"required"`
+		Type     string `yaml:"type"`
+	} `yaml:"inputs"`
+}
+
+func loadReleaseWorkflow(t *testing.T) (map[string]releaseEvent, map[string]releaseJob) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var workflow struct {
-		On map[string]struct {
-			Tags []string `yaml:"tags"`
-		} `yaml:"on"`
-		Jobs map[string]releaseJob `yaml:"jobs"`
+		On   map[string]releaseEvent `yaml:"on"`
+		Jobs map[string]releaseJob   `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
@@ -154,8 +160,12 @@ func TestReleaseWorkflowUsesHostPackagerBeforeCrossBuild(t *testing.T) {
 
 func TestReleaseWorkflowMatchesPackageTargetsAndLocalTestPolicy(t *testing.T) {
 	on, jobs := loadReleaseWorkflow(t)
-	if len(on) != 1 || len(on["push"].Tags) != 1 || on["push"].Tags[0] != "v*" {
-		t.Error("release workflow must only trigger on version tags")
+	if len(on) != 2 || len(on["push"].Tags) != 1 || on["push"].Tags[0] != "v*" || len(on["push"].Branches) != 0 {
+		t.Error("release workflow must only allow version tag pushes and explicit tag dispatch")
+	}
+	dispatch := on["workflow_dispatch"]
+	if len(dispatch.Inputs) != 1 || !dispatch.Inputs["tag"].Required || dispatch.Inputs["tag"].Type != "string" {
+		t.Error("manual release recovery must require an existing tag")
 	}
 	seen := make(map[string]bool)
 	for _, target := range jobs["build"].Strategy.Matrix.Include {
@@ -194,6 +204,44 @@ func TestReleaseWorkflowMatchesPackageTargetsAndLocalTestPolicy(t *testing.T) {
 	for _, command := range []string{"sha256sum --check", "SHA256SUMS", "gh release create", "./*.zip", "./*.zip.sha256", "--verify-tag", "--generate-notes"} {
 		if !strings.Contains(publish, command) {
 			t.Errorf("release publication is missing %q", command)
+		}
+	}
+}
+
+func TestReleaseRecoveryPinsAllJobsToValidatedTagCommit(t *testing.T) {
+	_, jobs := loadReleaseWorkflow(t)
+	validation := ""
+	for _, step := range jobs["validate"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With["ref"] != "${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}" {
+			t.Error("manual recovery must resolve a tag ref, not a branch or arbitrary expression")
+		}
+		if step.Run != "" {
+			if step.Env["RELEASE_TAG"] != "${{ inputs.tag || github.ref_name }}" {
+				t.Error("release tag must be passed as environment data")
+			}
+			validation += step.Run
+		}
+	}
+	for _, required := range []string{`test "$version" = "$RELEASE_TAG"`, "git rev-parse HEAD", "revision=%s"} {
+		if !strings.Contains(validation, required) {
+			t.Error("missing validated version/commit output", required)
+		}
+	}
+	if jobs["validate"].Outputs["revision"] != "${{ steps.version.outputs.revision }}" {
+		t.Error("validated commit is not exported")
+	}
+	for _, name := range []string{"web", "build", "publish"} {
+		checkouts := 0
+		for _, step := range jobs[name].Steps {
+			if strings.HasPrefix(step.Uses, "actions/checkout@") {
+				checkouts++
+				if step.With["ref"] != "${{ needs.validate.outputs.revision }}" {
+					t.Error("release job is not pinned to the validated commit", name)
+				}
+			}
+		}
+		if checkouts != 1 {
+			t.Error("release job needs exactly one checkout", name)
 		}
 	}
 }

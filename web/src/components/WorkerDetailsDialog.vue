@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Check, RefreshCw, Unlink } from '@lucide/vue'
+import { Check, RefreshCw, Trash2, Unlink } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
@@ -10,6 +10,7 @@ import EditorDialog from './EditorDialog.vue'
 import WorkerDomainsPane from './WorkerDomainsPane.vue'
 import WorkerAccessPane from './WorkerAccessPane.vue'
 import WorkerUpdatePane from './WorkerUpdatePane.vue'
+import WorkerDeletePane from './WorkerDeletePane.vue'
 
 const props = defineProps<{
   accountId: string
@@ -20,10 +21,11 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
 
 const snapshot = ref<WorkerSnapshot>()
-const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update'>('configuration')
+const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion'>('configuration')
 const domainBusy = ref(false)
 const accessBusy = ref(false)
 const updateBusy = ref(false)
+const deleteBusy = ref(false)
 const editorOpen = ref(false)
 const confirmName = ref('')
 const releaseName = ref('')
@@ -35,11 +37,12 @@ const pending = ref(false)
 const error = ref('')
 const handled = ref('')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value)
 const drifted = computed(() => snapshot.value?.worker && snapshot.value.record?.status === 'ready' && snapshot.value.record.fingerprint !== snapshot.value.worker.fingerprint)
 const recordLabel = computed(() => {
   const record = snapshot.value?.record
   if (!record) return '尚未接管'
+  if (record.deleteIntent) return '删除结果待核验'
   if (record.status === 'unknown') return '部署结果待核验'
   if (record.status === 'deploying') return 'Worker 正在部署'
   if (record.status === 'failed') return '最近部署失败'
@@ -95,21 +98,27 @@ watch(task, result => {
   void finish(result)
 })
 
-onMounted(async () => { await load(); await start('refresh') })
+onMounted(async () => {
+  await load()
+  if (snapshot.value?.record?.deleteIntent) tab.value = 'deletion'
+  else await start('refresh')
+})
 </script>
 
 <template>
   <EditorDialog :title="`Worker：${workerName}`" :busy="busy" wide @close="emit('close')">
     <div class="tunnel-modes" role="tablist" aria-label="Worker 详情">
       <button role="tab" :aria-selected="tab === 'configuration'" :class="{ selected: tab === 'configuration' }" :disabled="busy" @click="tab = 'configuration'">配置</button>
-      <button role="tab" :aria-selected="tab === 'update'" :class="{ selected: tab === 'update' }" :disabled="busy || snapshot?.record?.status !== 'ready' || !!snapshot?.record?.domainIntent || !!snapshot?.record?.accessIntent" @click="editorOpen = true; tab = 'update'">代码与配置</button>
+      <button role="tab" :aria-selected="tab === 'update'" :class="{ selected: tab === 'update' }" :disabled="busy || snapshot?.record?.status !== 'ready' || !!snapshot?.record?.domainIntent || !!snapshot?.record?.accessIntent || !!snapshot?.record?.deleteIntent" @click="editorOpen = true; tab = 'update'">代码与配置</button>
       <button role="tab" :aria-selected="tab === 'domains'" :class="{ selected: tab === 'domains' }" :disabled="busy" @click="tab = 'domains'">域名</button>
       <button role="tab" :aria-selected="tab === 'routes'" :class="{ selected: tab === 'routes' }" :disabled="busy" @click="tab = 'routes'">路由</button>
       <button role="tab" :aria-selected="tab === 'workers-dev'" :class="{ selected: tab === 'workers-dev' }" :disabled="busy" @click="tab = 'workers-dev'">workers.dev</button>
+      <button role="tab" :aria-selected="tab === 'deletion'" :class="{ selected: tab === 'deletion' }" :disabled="busy" @click="tab = 'deletion'"><Trash2 :size="16"/>删除</button>
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAccessPane v-if="tab === 'routes' || tab === 'workers-dev'" :key="tab" :mode="tab" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="accessBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; tab = 'configuration'; load()"/></div>
+    <WorkerDeletePane v-if="tab === 'deletion'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deleteBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load" @deleted="emit('close')"/>
     <template v-if="tab === 'configuration'">
     <div class="worker-detail-toolbar">
       <div>
@@ -140,7 +149,7 @@ onMounted(async () => { await load(); await start('refresh') })
       <p v-else class="notice">{{ snapshot.record.ownership === 'created' ? '由 CFPanel 创建。' : '已由 CFPanel 接管。' }}{{ drifted ? '当前配置与记录不同，后续修改前应先核对差异。' : '' }}</p>
     </template>
     <div v-if="snapshot?.record" class="worker-adopt-form">
-      <button v-if="!release" class="quiet" type="button" :disabled="busy || !!snapshot.record.accessIntent || !!snapshot.record.domainIntent" @click="release = true"><Unlink :size="18"/>解除本机管理</button>
+      <button v-if="!release" class="quiet" type="button" :disabled="busy || !!snapshot.record.accessIntent || !!snapshot.record.domainIntent || !!snapshot.record.deleteIntent" @click="release = true"><Unlink :size="18"/>解除本机管理</button>
       <form v-else class="form-stack" @submit.prevent="start('forget')">
         <p>仅移除本机管理记录，保留远端 Worker 和绑定资源。待核验的部署须先接管，或经远端完整列表确认不存在。</p>
         <label>输入完整名称确认解除<input v-model="releaseName" :disabled="busy" :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>

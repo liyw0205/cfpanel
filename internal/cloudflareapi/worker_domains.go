@@ -64,6 +64,9 @@ func (c *Client) WorkerDomains(ctx context.Context, token, accountID string) ([]
 		if err != nil {
 			return nil, err
 		}
+		if batch == nil || info.Page != 0 && info.Page != page || info.TotalPages < 0 || info.TotalCount < 0 || info.Cursor != "" {
+			return nil, &Error{Status: 200}
+		}
 		for _, item := range batch {
 			hostname, err := NormalizeWorkerHostname(item.Hostname)
 			if err != nil || hostname != item.Hostname || !ValidWorkerDomainID(item.ID) || !ValidAccountID(item.ZoneID) || !ValidWorkerName(item.Service) || seen[item.ID] || len(items) >= 10000 {
@@ -73,7 +76,7 @@ func (c *Client) WorkerDomains(ctx context.Context, token, accountID string) ([]
 			item.Fingerprint = WorkerDomainFingerprint(item)
 			items = append(items, item)
 		}
-		if info.TotalPages > page || info.TotalCount > len(items) {
+		if info.TotalPages > page || info.TotalCount > len(items) || info.TotalPages == 0 && info.TotalCount == 0 && len(batch) >= 100 {
 			if len(batch) == 0 {
 				return nil, &Error{Status: 200}
 			}

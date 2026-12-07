@@ -17,7 +17,7 @@ const action = ref<Action>('refresh'), form = ref<'' | Exclude<Action, 'refresh'
 const selected = ref<WorkerRoute>(), pattern = ref(''), confirmation = ref(''), enabled = ref(false), previews = ref(false)
 const busy = computed(() => !!props.maintenance || submitting.value || pending.value || loading.value)
 const unresolved = computed(() => record.value?.accessIntent)
-const canWrite = computed(() => record.value?.status === 'ready' && !record.value.domainIntent && !unresolved.value && !!snapshot.value && !snapshot.value.cacheMiss)
+const canWrite = computed(() => record.value?.status === 'ready' && !record.value.domainIntent && !record.value.deleteIntent && !unresolved.value && !!snapshot.value && !snapshot.value.cacheMiss)
 const zoneActive = computed(() => snapshot.value?.zone?.status === 'active' && !snapshot.value.zone.paused)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`

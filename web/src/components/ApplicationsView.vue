@@ -32,7 +32,9 @@ const items = computed(() => {
 })
 function statusLabel(record?: WorkerRecord) {
   if (!record) return ''
+  if (record.deleteIntent) return '删除待核验'
   if (record.domainIntent) return '域名待核验'
+  if (record.accessIntent) return '访问设置待核验'
   if (record.status === 'unknown' || record.status === 'deploying') return '待核验'
   if (record.status === 'failed') return '部署失败'
   return record.ownership === 'created' ? '面板创建' : '已接管'
@@ -86,7 +88,7 @@ watch(() => props.tasks, tasks => {
     if (task.kind === 'apps.refresh' && task.targetId === `account:${selectedId.value}` && task.result?.provider === provider.value) {
       failed.value = task.state !== 'succeeded'; void load()
     } else if (task.kind.startsWith('apps.worker.') && task.targetId === `account:${selectedId.value}`) {
-      if (task.kind === 'apps.worker.create') { failed.value = false; nextAutomatic = 0 }
+      if (task.kind === 'apps.worker.create' || task.state === 'succeeded' && task.result?.deleted === true) { failed.value = false; nextAutomatic = 0 }
       void load()
     } else if (task.kind.startsWith('apps.token.') || task.kind.startsWith('cloudflare.api-token.') || task.kind === 'apps.account.bind' || task.kind === 'backup.restore') {
       failed.value = false; nextAutomatic = 0; void loadAccounts().then(load)

@@ -14,7 +14,7 @@ const snapshot = ref<WorkerDomainsSnapshot>(), zones = ref<WorkerZonesSnapshot>(
 const submitting = ref(false), pending = ref(false), taskId = ref(''), action = ref<Action>('refresh')
 const form = ref<'' | 'attach' | 'detach' | 'acknowledge'>(''), hostname = ref(''), zoneId = ref(''), confirmation = ref(''), selected = ref<WorkerDomain>()
 const busy = computed(() => !!props.maintenance || submitting.value || pending.value)
-const managed = computed(() => snapshot.value?.record?.status === 'ready' && !snapshot.value.record.accessIntent)
+const managed = computed(() => snapshot.value?.record?.status === 'ready' && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
 const unresolved = computed(() => snapshot.value?.record?.domainIntent)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}/domains`

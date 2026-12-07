@@ -84,6 +84,9 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 		if err != nil {
 			return nil, err
 		}
+		if info.Page != 0 && info.Page != page || info.TotalCount < 0 || info.TotalPages < 0 || info.Cursor != "" {
+			return nil, &Error{Status: 200}
+		}
 		for _, item := range batch {
 			if item.Name == "" || seen[item.Name] || len(items) >= 10000 {
 				return nil, &Error{Status: 200}

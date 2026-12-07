@@ -57,7 +57,7 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	for name, data := range normalized {
 		if apps.IsRecordPath(name) {
 			record, err := apps.ParseRecord(name, data)
-			if err != nil || cfg.SchemaVersion < 4 || record.Schema >= 2 && cfg.SchemaVersion < 5 || record.Schema >= 3 && cfg.SchemaVersion < 6 || record.Schema >= 4 && cfg.SchemaVersion < 7 || record.Schema >= 5 && cfg.SchemaVersion < 8 || record.Schema >= 6 && cfg.SchemaVersion < 9 || record.AccountID != profileIdentities[record.ProfileID] {
+			if err != nil || cfg.SchemaVersion < 4 || record.Schema >= 2 && cfg.SchemaVersion < 5 || record.Schema >= 3 && cfg.SchemaVersion < 6 || record.Schema >= 4 && cfg.SchemaVersion < 7 || record.Schema >= 5 && cfg.SchemaVersion < 8 || record.Schema >= 6 && cfg.SchemaVersion < 9 || record.Schema >= 7 && cfg.SchemaVersion < 10 || record.AccountID != profileIdentities[record.ProfileID] {
 				return nil, backup.ErrInvalid
 			}
 		}

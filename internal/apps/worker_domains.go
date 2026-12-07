@@ -206,6 +206,9 @@ func (m *Manager) ChangeWorkerDomain(ctx context.Context, id, name, action strin
 	if record.AccessIntent != nil {
 		return result, ErrAccessPending
 	}
+	if record.DeleteIntent != nil {
+		return result, ErrDeletePending
+	}
 	if record.Revision != request.Revision {
 		return result, ErrRevision
 	}

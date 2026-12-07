@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.19.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.20.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -214,7 +214,16 @@ URI 请求示例：
 
 路由或访问设置变更持久化 `record.accessIntent`（scope、action、目标及 taskId），只有相同 scope 的完整回读可解除待核验状态。未处理前阻止其他写入和解除管理；未知响应不重放。新建核对完整列表指纹，修改/删除核对目标路由的身份与指纹。其他控制台并发写入仍不受本机锁控制。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定操作至少为 schema 8 / record 5，路由/访问开关操作至少为 schema 9 / record 6；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除、远端 Worker 删除和 Pages 写入尚未开放。
+| 接口 | 行为 |
+| --- | --- |
+| `GET /api/apps/accounts/{id}/workers/{name}/deletion` | 删除缓存，含可选 `preview`、`record`、`outcome`（present/absent/replaced）、`checkedAt`、`cacheMiss`、`stale` |
+| `POST /api/apps/accounts/{id}/workers/{name}/deletion/refresh` | `{ "automatic": false }`；只读预览与核验，返回 `202 Task`；完整列表确认不存在后才清理待删除的本机记录 |
+| `POST /api/apps/accounts/{id}/workers/{name}/deletion/delete` | `confirmName`、当前记录 `revision`、删除预览 `fingerprint`；重新检查后持久化意图，提交一次 `force=false` 删除，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/deletion/acknowledge` | 同上三个字段；重新读取并核对后只解除本机删除核验锁，不重发删除，返回 `202 Task` |
+
+删除 `preview` 包含 `name`、`tag`、`etag`、`modifiedAt`、`hasAssets`、`fingerprint`、`domains`、`routes`、`namespaces`、`preserved`、可选 `dev` 和 `blockers`。只有已管理、核验完成且没有其他未决操作的 Worker 可提交。关联域名/路由、依赖、自有 Durable Object、多环境、未支持的绑定及未完整读取的保护范围都会阻止删除。KV/D1/R2 保留；删除不建立源码或 Secret 备份。结果不确定返回 `partial`、`verifyRequired: true` 并保存 `record.deleteIntent`（tag/etag/fingerprint/taskId/createdAt）；其他修改和解除本机管理被锁定。只读核验不会按名称删除新建的同名 Worker。成功删除并完整列表核验返回 `deleted: true`、`verified: true`；刷新/接受状态返回 `remoteChanged: false`，结果中 `deleted: true` 仅表示已确认远端不存在且本机记录已清理。
+
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览与接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定操作至少为 schema 8 / record 5，路由/访问开关操作至少为 schema 9 / record 6，远端删除操作至少为 schema 10 / record 7；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除和 Pages 写入尚未开放。
 
 ## 隧道
 

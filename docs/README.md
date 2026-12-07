@@ -8,13 +8,14 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [首次配置与登录](usage.md#首次配置与登录)：管理 Token 设置、登录和本地重置。
 - [Cloudflare 授权](usage.md#cloudflare-授权)：多账号浏览器授权、证书导入与独立 DNS Token。
 - [DNS 管理](usage.md#dns-管理)：可访问区域和 DNS 记录的分页查看与管理。
-- [应用管理](usage.md#应用管理)：全局/单独 API Token、Workers/Pages 发现、Worker 部署、资源绑定、自定义域名、路由及 workers.dev。
+- [应用管理](usage.md#应用管理)：全局/单独 API Token、Workers/Pages 发现、Worker 部署、删除预览、资源绑定、自定义域名、路由及 workers.dev。
 - [备份管理](usage.md#备份管理)：最多 5 份 ZIP，创建、下载、上传保存、列表恢复与删除。
 - [隧道管理](usage.md#隧道管理)：创建、配置、启动、停止、日志和删除。
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
 - [v0.12.4 更新日志](releases/v0.12.4.md)：修复 DNS 页面刷新 404，自动加载区域、记录和面板更新说明。
+- [v0.20.0 更新日志](releases/v0.20.0.md)：Worker 删除预览、依赖和数据保护、待核验只读恢复。
 - [v0.19.0 更新日志](releases/v0.19.0.md)：区域路由增删改、workers.dev 与版本预览独立开关、待核验恢复。
 - [v0.18.0 更新日志](releases/v0.18.0.md)：已有 KV/D1/R2 选择与绑定、更换和解除，资源身份核验。
 - [v0.17.0 更新日志](releases/v0.17.0.md)：多模块 Worker 产物导入、编辑、部署与完整内容核验。

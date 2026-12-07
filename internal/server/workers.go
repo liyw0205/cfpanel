@@ -89,6 +89,10 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, parts []strin
 		s.workerAccessAPI(w, r, parts)
 		return
 	}
+	if len(parts) >= 5 && parts[4] == "deletion" {
+		s.workerDeleteAPI(w, r, parts)
+		return
+	}
 	if len(parts) == 5 && (parts[4] == "edit" || parts[4] == "update") {
 		s.workerUpdateAPI(w, r, id, name, parts[4])
 		return

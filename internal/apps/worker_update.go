@@ -84,6 +84,9 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 	if record.AccessIntent != nil {
 		return WorkerEditor{}, ErrAccessPending
 	}
+	if record.DeleteIntent != nil {
+		return WorkerEditor{}, ErrDeletePending
+	}
 	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
 	if err != nil {
 		return WorkerEditor{}, err
@@ -134,6 +137,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	if record.AccessIntent != nil {
 		return *record, ErrAccessPending
+	}
+	if record.DeleteIntent != nil {
+		return *record, ErrDeletePending
 	}
 	if record.Revision != request.Revision {
 		return *record, ErrRevision
