@@ -4,7 +4,6 @@ import { Archive, ArrowRight, Cloud, CloudDownload, Eye, EyeOff, FileText, Globe
 import { ApiError, api, setCSRF } from './api'
 import { notify, reportError } from './feedback'
 import { presentError } from './errors'
-import ErrorNotice from './components/ErrorNotice.vue'
 import ToastHost from './components/ToastHost.vue'
 import LogsView from './components/LogsView.vue'
 import { activeTaskStates, createTaskFeedbackTracker } from './taskFeedback'
@@ -21,6 +20,7 @@ import type { AccountProfile, AuthorizationStatus, BinaryStatus, Config, RemoteS
 const state = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
 const page = ref('overview'), mobileNav = ref(false), busy = ref(false), connected = ref(false), showToken = ref(false)
 const polling = ref(false)
+const refreshKey = ref(0)
 const auth = reactive({ token: '', tokenConfirm: '' })
 const tokenChange = reactive({ oldToken: '', newToken: '', newTokenConfirm: '' })
 const authError = ref(''), updateError = ref('')
@@ -203,7 +203,7 @@ async function logout() { try { await api('auth/logout', 'POST'); unauthorized()
 async function refreshPage() {
   if (busy.value) return
   busy.value = true
-  try { await refresh(); notify('刷新成功') } catch (e) { reportError(e) } finally { busy.value = false }
+  try { await refresh(); refreshKey.value++; notify('刷新成功') } catch (e) { reportError(e) } finally { busy.value = false }
 }
 async function changeToken() {
   busy.value = true
@@ -290,7 +290,6 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
         <template v-if="page === 'overview'">
           <div class="summary"><div><span>cloudflared</span><strong>{{ binary?.usable ? binary.currentVersion : binary?.installed ? '不可运行' : '未安装' }}</strong></div><div><span>Cloudflare</span><strong>{{ authorizationLabels[cloudflare?.state || 'missing'] }}</strong></div><div><span>本机运行</span><strong>{{ locallyRunning }}</strong></div><div><span>远端隧道</span><strong>{{ remoteStatsKnown ? knownRemoteTunnels.length : '未知' }}</strong></div><div><span>远端连接</span><strong>{{ remoteStatsKnown ? remoteConnections : '未知' }}</strong></div><div><span>进行中任务</span><strong>{{ running.length }}</strong></div></div>
           <p v-if="tunnelSnapshot?.stale" class="notice" role="status">{{ remoteNotice }}</p>
-          <ErrorNotice :error="tunnelSnapshot?.error"/>
           <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binaryModeLabel }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
           <div class="form-actions"><button class="quiet" @click="page = 'logs'"><FileText :size="18"/>查看日志<ArrowRight :size="16"/></button></div>
         </template>
@@ -298,7 +297,7 @@ onUnmounted(() => { stopSync(); window.removeEventListener('popstate', restorePa
         <DNSView v-if="page === 'dns'" :accounts="accountProfiles" :tasks="tasks" :maintenance="accountBusy || binaryBusy" @changed="taskChanged" @navigate-cloudflare="page = 'cloudflare'"/>
         <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :accounts="accountProfiles" :remote-notice="remoteNotice" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="anyAccountAuthorized" :maintenance="binaryMaintenance" :can-refresh="accountProfiles.some(account => account.certificatePresent) && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
         <BackupsView v-if="page === 'backups'" :tasks="tasks" :maintenance="busy || (!!running.length && !backupBusy)" :can-restore="canRestoreBackup" @changed="taskChanged"/>
-        <LogsView v-if="page === 'logs'" :tasks="tasks" @changed="taskChanged"/>
+        <LogsView v-if="page === 'logs'" :tasks="tasks" :refresh-key="refreshKey" @changed="taskChanged"/>
         <PanelUpdateView v-if="page === 'panel-update'" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
         <template v-if="page === 'cloudflared'">
           <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="!binarySyncPending && binary?.usable ? 'succeeded' : 'interrupted'">{{ binarySyncPending ? '状态待同步' : binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p><p v-if="binarySyncPending" class="notice" role="status">{{ binarySyncError || '正在重新检测本地版本' }}</p></section>

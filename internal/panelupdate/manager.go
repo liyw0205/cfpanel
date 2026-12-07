@@ -32,15 +32,16 @@ const checkPath = "updates/cfpanel/check.json"
 var ErrChannelChanged = errors.New("CFPanel update channel changed; check the selected version again")
 
 type State struct {
-	ID         string     `json:"id"`
-	Phase      string     `json:"phase"`
-	Version    string     `json:"version,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	StartedAt  time.Time  `json:"startedAt"`
-	ChangedAt  time.Time  `json:"changedAt"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
-	Bytes      int64      `json:"bytes"`
-	Total      int64      `json:"total"`
+	ID              string     `json:"id"`
+	Phase           string     `json:"phase"`
+	Version         string     `json:"version,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	StartedAt       time.Time  `json:"startedAt"`
+	ChangedAt       time.Time  `json:"changedAt"`
+	FinishedAt      *time.Time `json:"finishedAt,omitempty"`
+	Bytes           int64      `json:"bytes"`
+	Total           int64      `json:"total"`
+	RecoveryPending bool       `json:"recoveryPending,omitempty"`
 }
 
 type Info struct {
@@ -200,7 +201,9 @@ func (m *Manager) SetChannel(channel string) {
 func (m *Manager) State() State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.state
+	state := m.state
+	state.RecoveryPending = m.recovering
+	return state
 }
 func (m *Manager) Busy() bool {
 	phase := m.State().Phase
@@ -371,6 +374,10 @@ func (m *Manager) Install(tag, sourceID string) (State, error) {
 		return state, errors.New("a CFPanel update is already running or the service is shutting down")
 	}
 	old := m.state
+	if err := m.archiveStateLocked(); err != nil {
+		m.mu.Unlock()
+		return old, fmt.Errorf("save CFPanel update history: %w", err)
+	}
 	now := time.Now().UTC()
 	m.state = State{ID: store.Secret()[:24], Phase: "downloading", StartedAt: now, ChangedAt: now}
 	if err := m.persistLocked(); err != nil {

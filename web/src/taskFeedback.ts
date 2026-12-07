@@ -2,18 +2,20 @@ import { presentError } from './errors.ts'
 import type { Task } from './types.ts'
 
 export const activeTaskStates = ['queued', 'running', 'waiting_user', 'cancelling']
-export const taskCategories = { tunnel: '隧道', authorization: '授权', dns: 'DNS', binary: 'cloudflared', backup: '备份', other: '其他' }
+export const taskCategories = { tunnel: '隧道', authorization: '授权', dns: 'DNS', binary: 'cloudflared', panel: '面板更新', backup: '备份', other: '其他' }
 export type TaskCategory = keyof typeof taskCategories
 export function taskCategory(kind: string): TaskCategory {
   if (kind.startsWith('cloudflare.dns-token.') || kind.startsWith('cloudflare.zones.') || kind.startsWith('cloudflare.records.') || kind.startsWith('tunnel.dns.')) return 'dns'
   if (kind.startsWith('tunnel.') || ['cloudflare.refresh', 'cloudflare.dns'].includes(kind)) return 'tunnel'
   if (kind.startsWith('cloudflare.')) return 'authorization'
   if (kind.startsWith('cloudflared.')) return 'binary'
+  if (kind === 'panel.update') return 'panel'
   if (kind.startsWith('backup.')) return 'backup'
   return 'other'
 }
 
 export const taskNames: Record<string, string> = {
+  'panel.update': 'CFPanel 更新',
   'cloudflared.install': 'cloudflared 安装 / 更新', 'cloudflare.login': 'Cloudflare 授权',
   'cloudflare.dns-token.set': '验证 DNS Token', 'cloudflare.dns-token.clear': '清除 DNS Token',
   'cloudflare.zones.refresh': '刷新可访问区域', 'cloudflare.records.refresh': '刷新 DNS 记录',

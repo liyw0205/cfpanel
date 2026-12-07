@@ -6,9 +6,9 @@ import { notify, reportError } from '../feedback'
 import EditorDialog from './EditorDialog.vue'
 import DownloadPicker from './DownloadPicker.vue'
 import { pollRestart } from '../restartPolling'
+import { activePanelUpdatePhases, type PanelUpdateState as UpdateState } from '../panelUpdateLogs'
 
 type UpdateInfo = { current: string; latest?: string; target: string; available: boolean; installable: boolean; reason?: string; error?: string; stale: boolean; checkedAt: string; url?: string }
-type UpdateState = { taskId?: string; id?: string; phase: string; version?: string; error?: string; startedAt?: string; changedAt?: string; bytes?: number; total?: number }
 type Source = { id: string; name: string }
 const props = defineProps<{ currentVersion: string; platform: string; channel: string }>()
 const observedVersion = ref(props.currentVersion)
@@ -28,7 +28,7 @@ watch([selectedVersion, () => props.channel], () => { checkRequest++; info.value
 const channelLabels: Record<string, string> = { auto: '自动', stable: '稳定版', prerelease: '预发布版' }
 const latestLabel = computed(() => props.channel === 'stable' ? '最新稳定版' : props.channel === 'prerelease' ? '最新预发布版' : '当前渠道最新版本')
 const selectedRelease = computed(() => releases.value.find(release => release.tag_name === selectedVersion.value) || (!selectedVersion.value ? releases.value[0] : undefined))
-const active = computed(() => ['downloading', 'verifying', 'restarting', 'rollback'].includes(state.value.phase))
+const active = computed(() => activePanelUpdatePhases.includes(state.value.phase) || !!state.value.recoveryPending)
 const canInstall = computed(() => stateReady.value && !syncError.value && !restartError.value && !reconnecting.value && !active.value && !!info.value?.available && !!info.value?.installable && !info.value.stale && !info.value.error && info.value.current === observedVersion.value)
 const downloadBytes = computed(() => Math.max(0, state.value.bytes || 0))
 const downloadTotal = computed(() => Math.max(0, state.value.total || 0))
@@ -168,11 +168,11 @@ onUnmounted(() => { disposed = true; stateEpoch++; checkRequest++; if (timer) cl
 
 <template>
   <section class="section">
-    <div class="section-title"><h2>当前程序</h2><span class="badge" :class="restartError ? 'failed' : !syncError && !active && !reconnecting && state.phase === 'succeeded' ? 'succeeded' : 'interrupted'">{{ restartError ? '连接超时' : reconnecting ? '正在连接更新后的面板' : syncError ? '状态待同步' : stateReady ? phaseLabels[state.phase] || state.phase : '正在同步' }}</span></div>
-    <dl class="details"><div><dt>版本</dt><dd>{{ observedVersion || '未知' }}</dd></div><div><dt>平台</dt><dd>{{ platform || info?.target || '未知' }}</dd></div><div><dt>渠道</dt><dd>{{ channelLabels[channel] || channel }}</dd></div><div v-if="state.version"><dt>更新目标</dt><dd>{{ state.version }}</dd></div></dl>
-    <p v-if="state.error" class="error" role="alert">{{ state.error }}</p>
+    <div class="section-title"><h2>当前程序</h2><span class="badge" :class="restartError ? 'failed' : stateReady && !syncError && !active && !reconnecting ? 'succeeded' : 'interrupted'">{{ restartError ? '连接超时' : reconnecting ? '正在连接更新后的面板' : syncError ? '状态待同步' : stateReady ? active ? phaseLabels[state.phase] || state.phase : '空闲' : '正在同步' }}</span></div>
+    <dl class="details"><div><dt>版本</dt><dd>{{ observedVersion || '未知' }}</dd></div><div><dt>平台</dt><dd>{{ platform || info?.target || '未知' }}</dd></div><div><dt>渠道</dt><dd>{{ channelLabels[channel] || channel }}</dd></div><div v-if="active && state.version"><dt>更新目标</dt><dd>{{ state.version }}</dd></div></dl>
     <p v-if="syncError" class="notice" role="status">{{ syncError }}</p>
-    <div v-if="state.phase === 'downloading' || downloadBytes > 0" class="download-progress panel-download-progress">
+    <p v-if="state.recoveryPending" class="error" role="alert">更新恢复尚未完成，请检查服务状态。{{ state.error }}</p>
+    <div v-if="active && (state.phase === 'downloading' || downloadBytes > 0)" class="download-progress panel-download-progress">
       <progress v-if="downloadTotal > 0" :value="Math.min(downloadBytes, downloadTotal)" :max="downloadTotal" aria-label="CFPanel 下载进度"></progress><progress v-else aria-label="CFPanel 下载进度"></progress>
       <span>{{ (downloadBytes / 1048576).toFixed(1) }} MiB<span v-if="downloadTotal > 0"> / {{ (downloadTotal / 1048576).toFixed(1) }} MiB · {{ downloadPercent }}%</span></span>
     </div>
@@ -186,7 +186,6 @@ onUnmounted(() => { disposed = true; stateEpoch++; checkRequest++; if (timer) cl
     <dl v-if="info" class="details"><div><dt>当前版本</dt><dd>{{ info.current }}</dd></div><div><dt>最新版本</dt><dd>{{ info.latest || '无可访问发布' }}</dd></div><div><dt>检查时间</dt><dd>{{ info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '未检查' }}<span v-if="info.stale" class="badge interrupted">已过期</span></dd></div><div v-if="info.url"><dt>发布页</dt><dd><a :href="info.url" target="_blank" rel="noreferrer">查看发布说明</a></dd></div></dl>
     <p v-if="info?.reason" class="notice">{{ info.reason }}</p><p v-if="info?.error || error" class="error" role="alert">{{ info?.error || error }}</p>
     <p v-if="info && !info.available && !info.reason && !info.error && !info.stale" class="notice">当前版本已是最新</p>
-    <p v-if="state.phase === 'rolled_back'" class="notice">旧版本已恢复，更新前运行的 process 隧道已按快照恢复。</p>
     <div class="form-actions"><button class="primary" :disabled="busy || !canInstall" @click="acknowledged = false; dialogOpen = true"><CloudDownload :size="18"/>更新 CFPanel</button></div>
   </div></section>
   <EditorDialog v-if="dialogOpen" title="更新 CFPanel" :busy="busy" @close="dialogOpen = false">

@@ -43,6 +43,7 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
     if (path === 'config') return send({ schemaVersion: 1, revision: 1, server: { bind: '0.0.0.0', port: 19119 }, cloudflared: { binaryMode: 'managed' }, runtime: { mode: 'process' }, tunnelDefaults: { originUrl: 'http://localhost:80', protocol: 'auto' }, update: { channel: 'stable' } });
     if (path === 'cloudflared/status') return send({ installed: false, usable: false, platform: 'linux/arm64', binaryMode: 'managed' });
     if (path === 'cloudflare/status') return send({ state: 'missing', certificatePresent: false, checkedAt, stale: true });
+    if (path === 'cloudflare/accounts') return send({ items: [] });
     if (path === 'tunnels') return send({ items: [], checkedAt, stale: true });
     if (path === 'tasks') return send({ items: [] });
     if (path === 'update/sources' || path === 'panel-update/sources') return send({ items: [{ id: 'direct', name: 'GitHub 直连' }] });
@@ -81,7 +82,8 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
       state = { ...state, phase: 'failed', error: 'fixture update prepare failed' };
       let response = view.waitForResponse(response => response.url().endsWith('/api/panel-update/state'));
       await view.clock.runFor(1000); await response;
-      await view.getByText('更新失败', { exact: true }).waitFor();
+      await view.locator('.toast').getByText('操作未完成，请查看诊断详情并核对当前状态。', { exact: true }).waitFor();
+      await view.getByText('空闲', { exact: true }).waitFor();
       check(await install.isDisabled(), 'Failed update retained old checked candidate');
       await query.click();
       await view.waitForFunction(() => !Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === '更新 CFPanel').disabled);
@@ -104,7 +106,7 @@ export default async function panelUpdateState(page, { baseURL = 'http://127.0.0
       response = view.waitForResponse(response => response.url().endsWith('/api/panel-update/state'));
       await view.clock.runFor(1000); await response;
       await view.clock.runFor(1000); await navigation;
-      await view.getByText('更新完成', { exact: true }).waitFor();
+      await view.getByText('空闲', { exact: true }).waitFor();
       check((await view.locator('.section').first().innerText()).includes('v0.3.0') && checkReads === checksBeforeFinish && await install.isDisabled(), 'Completion depended on GitHub or retained old current/candidate');
       await view.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
       const readsBeforeHidden = stateReads;

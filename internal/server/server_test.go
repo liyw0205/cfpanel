@@ -107,6 +107,12 @@ func TestAuthenticationAndCSRF(t *testing.T) {
 
 func TestPanelUpdateAPIRequiresAuthAndExplicitRestart(t *testing.T) {
 	_, s, cookie, csrf := testServer(t)
+	if w := call(s, "GET", "/api/panel-update/history", "", nil, "", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous update history: %d", w.Code)
+	}
+	if w := call(s, "GET", "/api/panel-update/history", "", cookie, "", ""); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"items":[]}` {
+		t.Fatalf("authenticated update history: %d %s", w.Code, w.Body)
+	}
 	if w := call(s, "GET", "/api/panel-update/state", "", nil, "", ""); w.Code != http.StatusUnauthorized {
 		t.Fatalf("anonymous update state: %d", w.Code)
 	}

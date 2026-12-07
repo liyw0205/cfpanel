@@ -319,10 +319,13 @@ UpdateInfo 包含 `current`、`latest`、`available`、`installable`、`checkedA
 | `POST /api/panel-update/sources/test` | `source`、`version`；返回 SourceTest |
 | `POST /api/panel-update/install` | `version`、`source`、`confirmRestart: true`；返回 `202 PanelUpdateState` |
 | `GET /api/panel-update/state` | 返回当前 PanelUpdateState，不在 `/api/tasks` 或 `/api/events` 中 |
+| `GET /api/panel-update/history` | `{ "items": [PanelUpdateState] }`，包含当前更新，按开始时间倒序，最多 50 条；需要登录，只读 |
 
 PanelUpdateInfo 包含 `current`、可选 `latest`、`target`、`channel`、`available`、`installable`、`stale`、`checkedAt`、可选 `reason`、`error`、`url`。版本如 `v0.4.0`，渠道为 `auto`、`stable`、`prerelease`。Web 自动替换仅支持 Linux amd64/arm64，Windows/Termux 使用停止服务后重新运行安装脚本的方式更新。
 
-PanelUpdateState 使用 `id`、`phase`、`startedAt`、`changedAt`、`bytes`、`total`，以及可选 `version`、`error`、`finishedAt`，不是 Task：没有 `taskId`、`state` 或 `canCancel`。`bytes` 为已下载字节，`total` 为总字节，未知总大小为 0；旧版响应可能没有这两个字段。下载进度在内存中实时更新，阶段切换时持久保存，不逐块写盘。未开始时 id/phase 为空；阶段包括 `downloading`、`verifying`、`restarting`、`rollback`，终态包括 `succeeded`、`failed`、`rolled_back`、`interrupted`。
+PanelUpdateState 使用 `id`、`phase`、`startedAt`、`changedAt`、`bytes`、`total`，以及可选 `version`、`error`、`finishedAt`、`recoveryPending`，不是 Task：没有 `taskId`、`state` 或 `canCancel`。`bytes` 为已下载字节，`total` 为总字节，未知总大小为 0；旧版响应可能没有这两个字段。下载进度在内存中实时更新，阶段切换时持久保存，不逐块写盘。未开始时 id/phase 为空；阶段包括 `downloading`、`verifying`、`restarting`、`rollback`，终态包括 `succeeded`、`failed`、`rolled_back`、`interrupted`。`recoveryPending=true` 表示仍有待处理的恢复计划，不能当作普通历史终态隐藏或放开更新。
+
+更新历史独立保存于数据目录的 `updates/cfpanel/history.json`；开始下一次更新前归档上一条状态，读取时合并当前状态并按 ID 去重，空历史返回空数组。兼容旧版 `state.json`，不重置原恢复状态，不提供清除或取消历史的写接口。前端只在日志页将它适配为面板更新分类，保留原始结果 JSON；读取历史不会触发更新、恢复或下载。
 
 前端进入重启阶段后单请求轮询，整体等待最多 10 秒、单次探测最多 1.5 秒、重试间隔 500 毫秒。同一 id 的状态为 `succeeded`、`/api/status` 的实际版本匹配目标且 `/readyz` 返回 `ready: true` 后立即重载页面；超时停止，可手动重试，忽略取消后的晚到结果。确认失败或回滚时展示实际结果，不重载。该窗口仅为浏览器交互限制，不改变后端 helper 的更新、就绪检查或回滚时限。
 

@@ -26,6 +26,7 @@ export default async function panelRestart(page, { baseURL = 'http://127.0.0.1:1
     if (path === 'config') return send({ cloudflared: { binaryMode: 'managed' }, runtime: { mode: 'process' }, tunnelDefaults: {}, update: { channel: 'stable' } });
     if (path === 'cloudflared/status') return send({ usable: true, installed: true, binaryMode: 'managed', currentVersion: '2026.12.0', platform: 'linux/arm64' });
     if (path === 'cloudflare/status') return send({ state: 'missing', certificatePresent: false, checkedAt: now, stale: true });
+    if (path === 'cloudflare/accounts') return send({ items: [] });
     if (path === 'tasks') return send({ items: [] });
     if (path === 'tunnels') return send({ items: [], checkedAt: now, stale: true });
     if (path === 'update/sources' || path === 'panel-update/sources') return send({ items: sources });
@@ -106,7 +107,7 @@ export default async function panelRestart(page, { baseURL = 'http://127.0.0.1:1
         await view.clock.runFor(500); await navigation;
       }
       await sourceChoice().getByText('ghfast.top', { exact: true }).waitFor();
-      await view.getByText('更新完成', { exact: true }).waitFor();
+      await view.getByText('空闲', { exact: true }).waitFor();
       await view.clock.runFor(12000);
       check(navigations === before + 1 && installs === 1, 'Successful update reloaded repeatedly or resubmitted install');
       const saved = await view.evaluate(() => [localStorage.getItem('cfpanel.download-source.panel'), localStorage.getItem('cfpanel.download-source.cloudflared')]);

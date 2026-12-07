@@ -15,6 +15,13 @@ func (s *Server) panelUpdateAPI(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, map[string]any{"items": panelupdate.Sources()})
 	case r.URL.Path == "/api/panel-update/state" && r.Method == http.MethodGet:
 		respond(w, 200, s.App.Updater.State())
+	case r.URL.Path == "/api/panel-update/history" && r.Method == http.MethodGet:
+		items, err := s.App.Updater.History()
+		if err != nil {
+			fail(w, 500, "update_history", err.Error())
+			return
+		}
+		respond(w, 200, map[string]any{"items": items})
 	case r.URL.Path == "/api/panel-update/releases" && r.Method == http.MethodGet:
 		items, err := s.App.Updater.ReleasesForUI(r.Context())
 		if err != nil {

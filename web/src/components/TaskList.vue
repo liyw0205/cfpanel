@@ -79,7 +79,9 @@ async function resumeCreation() {
   finally { resumeBusy.value = false }
 }
 const states: Record<string, string> = { queued: '排队中', running: '进行中', waiting_user: '等待授权', succeeded: '已完成', failed: '失败', partial: '部分完成', cancelling: '取消中', cancelled: '已取消', interrupted: '已中断' }
+Object.assign(states, { rolled_back: '已回滚' })
 const phases: Record<string, string> = { queued: '排队', preparing: '准备', downloading: '下载', verifying: '校验', switching: '替换', authorizing: '发起授权', waiting_user: '等待浏览器授权', verifying_authorization: '验证授权', saving_authorization: '保存授权', clearing_local_authorization: '清除本机证书', reading_remote_tunnels: '读取远端隧道' }
+Object.assign(phases, { restarting: '重启并恢复隧道', rollback: '正在回滚' })
 Object.assign(phases, { reading_dns_routes: '读取已有 DNS', packing_backup: '打包配置', saving_backup: '保存备份', restoring_backup: '恢复配置' })
 Object.assign(phases, { verifying_dns_token: '验证 DNS Token', clearing_local_dns_token: '清除本地 DNS Token', reading_cloudflare_zones: '读取可访问区域', reading_cloudflare_records: '读取 DNS 记录' })
 Object.assign(phases, { scanning_selected_dns_zones: '扫描所选 DNS 区域' })
