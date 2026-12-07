@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.15.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.16.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -170,6 +170,8 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/refresh` | `{ "provider": "workers", "automatic": false }`；读取所选平台的完整列表并更新缓存，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建单模块 ES Module Worker，可使用 `plain_text`、`secret_text` 绑定，返回 `202 Task` |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
+| `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的单模块代码、配置、线上版本和部署 ID，返回 `worker`、`source`、`moduleName`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
+| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选 `source`、`bindings` 变更数组；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
 | `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
@@ -189,7 +191,11 @@ URI 请求示例：
 
 域名返回 `id`、`hostname`、`service`、`environment`、`zone_id`、`zone_name`、可选 `cert_id`、`enabled`、`previews_enabled` 和 `fingerprint`。写入只允许已管理且部署核验完成的 Worker；域名操作使用应用有效 Token，不读取 DNS 单独 Token。新绑定拒绝占用域名和已有 DNS 记录；解除不删除 Worker、数据资源或关联证书。成功结果 `verified: true` 仅证明远端关联符合操作目标，不能等同公网访问或证书签发成功。未知结果返回 `partial` 与 `verifyRequired: true`，`record.domainIntent` 持久保存并阻止重放；刷新或明确接受当前状态后才解除限制。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；创建或接管 Worker 记录时本地配置升级为 schema 4，域名变更升级为 schema 5，备份包含记录，恢复只改变本地状态。Worker 创建是新建单模块流程，不覆盖已有 Worker；代码更新、已有配置修改、资源绑定、路由、远端删除和 Pages 写入尚未开放。
+更新数组中的设置项为 `{ "name": "MODE", "action": "set", "type": "plain_text", "value": "production" }`，类型支持 `plain_text`/`secret_text`，允许空字符串。删除项为 `{ "name": "OLD_KEY", "action": "delete" }`，不能再携带类型或值。未列出的绑定按名称继承，资源/JSON/未知类型不能由变量接口替换或删除。省略 `source` 保留当前代码；修改后的代码仍限 16 MiB UTF-8。代码与变量一次上传，保留现有模块名、兼容配置和静态资源。编辑指纹覆盖完整设置摘要、代码、模块和部署身份，与只读详情指纹不同。
+
+编辑和更新要求最近上传版本正以 100% 流量部署；草稿、分流或不支持的代码/设置返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。
+
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。任务结果不含 Token、源码或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；创建或接管 Worker 记录时本地配置升级为 schema 4，域名变更升级为 schema 5，Worker 更新升级为 schema 6，备份包含记录，恢复只改变本地状态。多模块产物、资源绑定修改、路由、远端删除和 Pages 写入尚未开放。
 
 ## 隧道
 

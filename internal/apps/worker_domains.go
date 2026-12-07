@@ -10,7 +10,7 @@ import (
 )
 
 var ErrDomainPending = errors.New("此 Worker 仍有待核验的域名操作，请先刷新域名或确认当前状态")
-var ErrWorkerUnmanaged = errors.New("请先明确接管 Worker，且完成部署核验后再修改域名")
+var ErrWorkerUnmanaged = errors.New("请先明确接管 Worker，且完成部署核验后再修改")
 
 type WorkerDomainIntent struct {
 	Action    string    `json:"action"`
@@ -248,7 +248,7 @@ func (m *Manager) ChangeWorkerDomain(ctx context.Context, id, name, action strin
 	if err := run.Phase("writing_worker_domain", false); err != nil {
 		return result, err
 	}
-	record.Schema, record.DomainIntent = 2, intent
+	record.Schema, record.DomainIntent = max(record.Schema, 2), intent
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
 		return result, err
 	}

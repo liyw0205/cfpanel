@@ -199,6 +199,15 @@ func TestWorkerDomainsLifecycleAndUncertainWrites(t *testing.T) {
 	if err != nil || len(snapshot.Items) != 2 || snapshot.Record.DomainIntent != nil {
 		t.Fatalf("attached domain/cache: %+v %v", snapshot, err)
 	}
+	// A subsequent domain change must retain the newer code-update record format.
+	snapshot.Record.Schema = 3
+	snapshot.Record.Update = &apps.WorkerUpdateState{
+		Before:     apps.WorkerVersionSnapshot{VersionID: "previous-version", DeploymentID: "previous-deployment", SourceSHA256: strings.Repeat("1", 64), SettingsSHA256: strings.Repeat("2", 64)},
+		ModuleName: "index.js", SourceSHA256: strings.Repeat("3", 64), SettingsSHA256: strings.Repeat("4", 64), ResolvedBy: "acknowledged", StartedAt: snapshot.Record.CreatedAt,
+	}
+	if err := a.Store.WriteJSON(apps.RecordPath("legacy", "workers", "fixture-worker"), snapshot.Record); err != nil {
+		t.Fatal(err)
+	}
 	var added cloudflareapi.WorkerDomain
 	for _, item := range snapshot.Items {
 		if item.ID == newID {
@@ -213,6 +222,10 @@ func TestWorkerDomainsLifecycleAndUncertainWrites(t *testing.T) {
 	detach.Fingerprint = added.Fingerprint
 	if task := requestTask(base+"/detach", detach); task.State != "succeeded" || task.Result["certificateRetained"] != true {
 		t.Fatalf("detach result: %+v", task)
+	}
+	updated, err := a.Apps.CachedWorker("legacy", "fixture-worker")
+	if err != nil || updated.Record.Schema != 3 || updated.Record.Update == nil || a.Config().SchemaVersion != 6 {
+		t.Fatalf("domain operation downgraded the update record: %+v %v", updated, err)
 	}
 	if len(domains) != 2 || domains[0].ID != otherID || domains[1].ID != originalID {
 		t.Fatal("domain change removed unrelated binding")

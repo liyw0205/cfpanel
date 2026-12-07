@@ -1,0 +1,145 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Plus, RefreshCw, Save, Trash2, Upload } from '@lucide/vue'
+import { api } from '../api'
+import { presentError } from '../errors'
+import { activeTaskStates } from '../taskFeedback'
+import type { Task } from '../types'
+import type { WorkerEditor } from '../appTypes'
+
+type BindingRow = { name: string; type: 'plain_text' | 'secret_text'; action: 'keep' | 'set' | 'delete'; value: string; existing: boolean }
+const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean }>()
+const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; busy: [value: boolean]; finished: [] }>()
+const state = ref<WorkerEditor>(), source = ref(''), bindings = ref<BindingRow[]>([]), confirmName = ref('')
+const mode = ref<'source' | 'bindings'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
+const fileInput = ref<HTMLInputElement>()
+const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
+const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value))
+const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
+const changed = computed(() => !!state.value && (source.value !== state.value.source || changes.value.length > 0))
+const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
+const resourceCount = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text'].includes(binding.type)).length || 0)
+const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
+let finishedTask = '', requestKey = '', requestBody = ''
+
+async function load() {
+  if (busy.value) return
+  loading.value = true
+  error.value = ''
+  try {
+    const result = await api<WorkerEditor>(`${base}/edit`)
+    state.value = result
+    source.value = result.source
+    bindings.value = result.worker.bindings.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text')
+      .map(binding => ({ name: binding.name, type: binding.type as BindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
+    confirmName.value = ''
+    requestBody = ''; requestKey = ''
+  } catch (cause) { error.value = presentError(cause) }
+  finally { loading.value = false }
+}
+
+async function loadFile(event: Event) {
+  const input = event.target as HTMLInputElement, file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > 16 * 1024 * 1024) { error.value = 'JavaScript 文件不能超过 16 MiB'; return }
+  try { source.value = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); error.value = '' }
+  catch { error.value = '无法读取文件，请选择 UTF-8 JavaScript 文件' }
+}
+
+function showInvalid(event: Event) {
+  const element = event.target as HTMLElement
+  if (element.closest('.worker-update-binding')) mode.value = 'bindings'
+  else if (element.classList.contains('worker-source')) mode.value = 'source'
+}
+
+async function submit() {
+  if (busy.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
+  submitting.value = true
+  error.value = ''
+  const body = {
+    confirmName: confirmName.value, revision: state.value.revision, fingerprint: state.value.fingerprint,
+    ...(source.value !== state.value.source ? { source: source.value } : {}),
+    bindings: changes.value.map(binding => binding.action === 'delete'
+      ? { name: binding.name, action: 'delete' }
+      : { name: binding.name.trim(), action: 'set', type: binding.type, value: binding.value }),
+  }
+  try {
+    if (body.source !== undefined && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
+    const serialized = JSON.stringify(body)
+    if (!requestKey || serialized !== requestBody) {
+      requestBody = serialized
+      requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+    }
+    const result = await api<Task>(`${base}/update`, 'POST', body, requestKey)
+    taskId.value = result.taskId
+    pending.value = activeTaskStates.includes(result.state)
+    for (const binding of bindings.value) if (binding.type === 'secret_text') binding.value = ''
+    requestBody = ''; requestKey = ''
+    emit('changed', result, 'Worker 更新任务已创建')
+    if (!pending.value) finish(result)
+  } catch (cause) { error.value = presentError(cause) }
+  finally { submitting.value = false }
+}
+
+function finish(result: Task) {
+  if (!result.taskId || finishedTask === result.taskId) return
+  finishedTask = result.taskId
+  pending.value = false
+  if (result.state === 'succeeded' || result.result?.verifyRequired === true) {
+    emit('finished')
+  } else {
+    error.value = result.error ? presentError(result.error) : '操作未完成，请查看日志。'
+    // A failed task may have persisted a new revision. Read again before allowing another write.
+    state.value = undefined
+    source.value = ''
+    bindings.value = []
+  }
+}
+
+watch(task, result => { if (result && !activeTaskStates.includes(result.state)) finish(result) })
+watch(busy, value => emit('busy', value), { immediate: true })
+onMounted(load)
+onUnmounted(() => { source.value = ''; bindings.value = []; requestBody = ''; emit('busy', false) })
+</script>
+
+<template>
+  <div class="worker-detail-toolbar">
+    <p class="meta">{{ loading ? '正在读取线上代码和配置' : state ? `当前版本 ${state.versionId}` : '尚未读取可编辑配置' }}</p>
+    <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || changed" @click="load"><RefreshCw :size="18"/></button>
+  </div>
+  <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
+  <form v-if="state" @submit.prevent="submit" @invalid.capture="showInvalid"><fieldset class="settings-fields form-stack" :disabled="busy">
+    <div class="tunnel-modes" role="tablist" aria-label="编辑内容">
+      <button type="button" role="tab" :aria-selected="mode === 'source'" :class="{ selected: mode === 'source' }" @click="mode = 'source'">代码</button>
+      <button type="button" role="tab" :aria-selected="mode === 'bindings'" :class="{ selected: mode === 'bindings' }" @click="mode = 'bindings'">环境变量与 Secret</button>
+    </div>
+    <div v-show="mode === 'source'" class="form-stack">
+      <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
+      <label>{{ state.moduleName }}<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
+    </div>
+    <div v-show="mode === 'bindings'" class="form-stack">
+      <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="bindings.push({ name: '', type: 'plain_text', action: 'set', value: '', existing: false })"><Plus :size="17"/>添加</button></div>
+      <div v-for="(binding, index) in bindings" :key="index" class="worker-update-binding">
+        <label>名称<input v-model="binding.name" :readonly="binding.existing" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" autocomplete="off" spellcheck="false"/></label>
+        <label>操作<select v-model="binding.action"><option v-if="binding.existing" value="keep">保留</option><option value="set">{{ binding.existing ? '替换' : '新增' }}</option><option v-if="binding.existing" value="delete">删除</option></select></label>
+        <label>类型<select v-model="binding.type" :disabled="binding.action !== 'set'"><option value="plain_text">普通变量</option><option value="secret_text">Secret</option></select></label>
+        <label>值<input v-model="binding.value" :disabled="binding.action !== 'set'" :type="binding.type === 'secret_text' ? 'password' : 'text'" :placeholder="binding.type === 'secret_text' && binding.action === 'keep' ? '已配置' : ''" maxlength="16384" autocomplete="off" spellcheck="false"/></label>
+        <button v-if="!binding.existing" type="button" class="icon-button quiet danger" title="移除新增变量" :aria-label="`移除第 ${index + 1} 个变量`" @click="bindings.splice(index, 1)"><Trash2 :size="18"/></button>
+      </div>
+      <p v-if="!bindings.length" class="meta">没有环境变量或 Secret</p>
+      <p v-if="resourceCount" class="meta">{{ resourceCount }} 项资源或其他绑定保持原配置</p>
+    </div>
+    <p v-if="removed.length" class="notice">将删除：{{ removed.join('、') }}</p>
+    <p class="meta">{{ source !== state.source ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · 兼容日期 {{ state.worker.compatibilityDate }}</p>
+    <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !changed || confirmName !== workerName"><Save :size="18"/>更新并部署</button></div>
+  </fieldset></form>
+</template>
+
+<style scoped>
+.worker-update-binding { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .7fr) minmax(0, .8fr) minmax(0, 1.4fr) 40px; gap: 12px; align-items: end; }
+.worker-update-binding > label { min-width: 0; }
+.worker-detail-toolbar > p { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 600px) { .worker-update-binding { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+</style>

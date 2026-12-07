@@ -16,6 +16,7 @@ export type WorkerBinding = { name: string; type: string; text?: string; value?:
 export type WorkerDetails = { name: string; etag: string; tag: string; modifiedAt: string; hasModules: boolean; hasAssets: boolean; compatibilityDate: string; compatibilityFlags: string[]; bindings: WorkerBinding[]; fingerprint: string }
 export type WorkerRecord = { profileId: string; accountId: string; provider: string; name: string; ownership: string; status?: 'ready' | 'deploying' | 'unknown' | 'failed'; taskId?: string; revision: number; fingerprint: string; domainIntent?: { action: 'attach' | 'detach'; hostname: string; taskId: string }; createdAt: string; updatedAt: string }
 export type WorkerSnapshot = { worker?: WorkerDetails; record?: WorkerRecord; checkedAt: string; cacheMiss: boolean; stale: boolean }
+export type WorkerEditor = { worker: WorkerDetails; source: string; moduleName: string; versionId: string; deploymentId: string; fingerprint: string; revision: number }
 export type WorkerDomain = { id: string; hostname: string; service: string; environment: string; zone_id: string; zone_name: string; cert_id?: string; enabled?: boolean; previews_enabled?: boolean; fingerprint: string }
 export type WorkerDomainsSnapshot = { items: WorkerDomain[]; record?: WorkerRecord; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type WorkerZonesSnapshot = { items: { id: string; name: string; status: string; paused: boolean }[]; checkedAt: string; cacheMiss: boolean; stale: boolean }

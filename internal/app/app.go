@@ -109,6 +109,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites
 	a.Apps.BeforeRecordWrite = a.UpgradeApplicationRecordsSchema
 	a.Apps.BeforeDomainWrite = func() error { return a.upgradeSchema(5) }
+	a.Apps.BeforeWorkerUpdate = func() error { return a.upgradeSchema(6) }
 	a.Accounts.BeforeDelete = a.Apps.CheckAccountUnused
 	a.Tunnels, err = tunnel.New(s, a.Cloudflare, cf, a.Config)
 	if err != nil {

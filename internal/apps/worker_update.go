@@ -1,0 +1,198 @@
+package apps
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+)
+
+// Previous versions remain on Cloudflare. This reference is not a local backup
+// of source or unreadable secrets and must not be advertised as one.
+type WorkerVersionSnapshot struct {
+	VersionID      string `json:"versionId"`
+	DeploymentID   string `json:"deploymentId"`
+	SourceSHA256   string `json:"sourceSha256"`
+	SettingsSHA256 string `json:"settingsSha256"`
+}
+
+type WorkerUpdateState struct {
+	Before             WorkerVersionSnapshot `json:"before"`
+	ModuleName         string                `json:"moduleName"`
+	SourceSHA256       string                `json:"sourceSha256"`
+	SettingsSHA256     string                `json:"settingsSha256"`
+	HadAssets          bool                  `json:"hadAssets"`
+	NeedsAcceptance    bool                  `json:"needsAcceptance"`
+	UploadAccepted     bool                  `json:"uploadAccepted"`
+	ResultVersionID    string                `json:"resultVersionId,omitempty"`
+	ResultDeploymentID string                `json:"resultDeploymentId,omitempty"`
+	ResolvedBy         string                `json:"resolvedBy,omitempty"`
+	StartedAt          time.Time             `json:"startedAt"`
+}
+
+func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if !cloudflareapi.ValidWorkerVersionID(update.Before.VersionID) || !cloudflareapi.ValidWorkerVersionID(update.Before.DeploymentID) || !ValidFingerprint(update.Before.SourceSHA256) || !ValidFingerprint(update.Before.SettingsSHA256) || !ValidFingerprint(update.SourceSHA256) || !ValidFingerprint(update.SettingsSHA256) || update.StartedAt.IsZero() || !cloudflareapi.ValidWorkerModuleName(update.ModuleName) {
+		return false
+	}
+	if status == "unknown" || status == "deploying" {
+		return update.ResolvedBy == "" && update.ResultVersionID == "" && update.ResultDeploymentID == ""
+	}
+	if status != "ready" {
+		return false
+	}
+	switch update.ResolvedBy {
+	case "verified":
+		return cloudflareapi.ValidWorkerVersionID(update.ResultVersionID) && cloudflareapi.ValidWorkerVersionID(update.ResultDeploymentID) && update.ResultVersionID != update.Before.VersionID && (!update.NeedsAcceptance || update.UploadAccepted)
+	case "rejected", "acknowledged":
+		return update.ResultVersionID == "" && update.ResultDeploymentID == ""
+	default:
+		return false
+	}
+}
+
+type WorkerEditor struct {
+	cloudflareapi.WorkerEditState
+	Revision int64 `json:"revision"`
+}
+
+func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (WorkerEditor, error) {
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return WorkerEditor{}, err
+	}
+	record, err := m.record(id, name)
+	if err != nil {
+		return WorkerEditor{}, err
+	}
+	if record == nil || record.Status != "ready" {
+		return WorkerEditor{}, ErrWorkerUnmanaged
+	}
+	if record.DomainIntent != nil {
+		return WorkerEditor{}, ErrDomainPending
+	}
+	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
+	if err != nil {
+		return WorkerEditor{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, current, _, _, err := m.resolve(id)
+	if err != nil {
+		return WorkerEditor{}, err
+	}
+	latest, err := m.record(id, name)
+	if err != nil {
+		return WorkerEditor{}, err
+	}
+	if tokenFingerprint(current) != tokenFingerprint(credential) || latest == nil || latest.Revision != record.Revision {
+		return WorkerEditor{}, ErrRevision
+	}
+	return WorkerEditor{WorkerEditState: state, Revision: record.Revision}, nil
+}
+
+type WorkerUpdateRequest struct {
+	cloudflareapi.WorkerUpdateInput
+	ConfirmName string `json:"confirmName"`
+	Revision    int64  `json:"revision"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request WorkerUpdateRequest, run *tasks.Run) (Record, error) {
+	if request.ConfirmName != name || !cloudflareapi.ValidWorkerName(name) || !ValidFingerprint(request.Fingerprint) || request.Revision < 1 || cloudflareapi.ValidateWorkerUpdate(request.WorkerUpdateInput) != nil {
+		return Record{}, ErrInput
+	}
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return Record{}, err
+	}
+	record, err := m.record(id, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if record == nil {
+		return Record{}, ErrWorkerUnmanaged
+	}
+	if record.Status != "ready" {
+		return *record, ErrWorkerPending
+	}
+	if record.DomainIntent != nil {
+		return *record, ErrDomainPending
+	}
+	if record.Revision != request.Revision {
+		return *record, ErrRevision
+	}
+	if err := run.Phase("checking_worker_update", true); err != nil {
+		return *record, err
+	}
+	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
+	if err != nil {
+		return *record, err
+	}
+	if state.Fingerprint != request.Fingerprint {
+		return *record, cloudflareapi.ErrWorkerUpdateChanged
+	}
+	plan, err := cloudflareapi.PrepareWorkerUpdate(state, request.WorkerUpdateInput)
+	if err != nil {
+		return *record, err
+	}
+	if err := run.Phase("updating_worker", false); err != nil {
+		return *record, err
+	}
+	record.Schema, record.Status, record.TaskID = 3, "deploying", run.ID()
+	record.Update = &WorkerUpdateState{
+		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256},
+		ModuleName: state.ModuleName, SourceSHA256: plan.SourceSHA256, SettingsSHA256: plan.SettingsSHA256,
+		HadAssets: state.Worker.HasAssets, NeedsAcceptance: plan.NeedsAcceptance, StartedAt: time.Now().UTC(),
+	}
+	if err := m.saveWorkerOutcome(record, credential); err != nil {
+		return *record, err
+	}
+	if err := m.Client.UploadWorkerUpdate(ctx, credential.Token, profile.AccountID, name, plan); err != nil {
+		if isDefiniteWorkerRejection(err) {
+			record.Status, record.TaskID, record.Update.ResolvedBy = "ready", "", "rejected"
+			return *record, errors.Join(err, m.saveWorkerOutcome(record, credential))
+		}
+		return *record, m.markWorkerOutcomeUnknown(record, credential, err)
+	}
+	record.Update.UploadAccepted = true
+	if err := m.saveWorkerOutcome(record, credential); err != nil {
+		return *record, m.markWorkerOutcomeUnknown(record, credential, err)
+	}
+	if err := run.Phase("verifying_worker_update", false); err != nil {
+		return *record, m.markWorkerOutcomeUnknown(record, credential, err)
+	}
+	if _, err := m.verifyWorkerUpdate(ctx, record, credential); err != nil {
+		return *record, m.markWorkerOutcomeUnknown(record, credential, err)
+	}
+	return *record, nil
+}
+
+func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, credential Credential) (*cloudflareapi.WorkerEditState, error) {
+	update := record.Update
+	if update == nil || update.NeedsAcceptance && !update.UploadAccepted {
+		return nil, ErrWorkerPending
+	}
+	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, record.AccountID, record.Name)
+	if err != nil {
+		return nil, err
+	}
+	if state.ModuleName != update.ModuleName || state.VersionID == update.Before.VersionID || update.HadAssets && !state.Worker.HasAssets || !cloudflareapi.WorkerUpdateMatches(state, update.SourceSHA256, update.SettingsSHA256) {
+		return nil, cloudflareapi.ErrWorkerUpdateChanged
+	}
+	next := *record
+	nextUpdate := *update
+	nextUpdate.ResultVersionID, nextUpdate.ResolvedBy = state.VersionID, "verified"
+	nextUpdate.ResultDeploymentID = state.DeploymentID
+	next.Update = &nextUpdate
+	next.Status, next.TaskID, next.Fingerprint = "ready", "", state.Worker.Fingerprint
+	if err := m.saveWorkerOutcome(&next, credential); err != nil {
+		return nil, err
+	}
+	*record = next
+	m.mu.Lock()
+	m.workers[record.ProfileID+":"+record.Name] = WorkerSnapshot{Worker: &state.Worker, Record: record, CheckedAt: time.Now().UTC(), fingerprint: tokenFingerprint(credential)}
+	m.mu.Unlock()
+	return &state, nil
+}

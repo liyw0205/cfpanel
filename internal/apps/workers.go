@@ -45,6 +45,7 @@ type Record struct {
 	Fingerprint  string              `json:"fingerprint"`
 	Intent       *WorkerIntent       `json:"intent,omitempty"`
 	DomainIntent *WorkerDomainIntent `json:"domainIntent,omitempty"`
+	Update       *WorkerUpdateState  `json:"update,omitempty"`
 	CreatedAt    time.Time           `json:"createdAt"`
 	UpdatedAt    time.Time           `json:"updatedAt"`
 }
@@ -82,7 +83,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema != 1 && record.Schema != 2) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 3) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -97,6 +98,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.DomainIntent != nil && (record.Schema < 2 || status != "ready" || !validDomainIntent(record.DomainIntent)) {
+		return Record{}, ErrRecord
+	}
+	if record.Update != nil && (record.Schema < 3 || !validWorkerUpdateState(record.Update, status)) {
 		return Record{}, ErrRecord
 	}
 	record.Status = status
@@ -323,7 +327,13 @@ func (m *Manager) RefreshWorker(ctx context.Context, id, name string) (WorkerSna
 		return WorkerSnapshot{}, err
 	}
 	verified := false
-	if record != nil && record.Ownership == "created" && (record.Status == "unknown" || record.Status == "deploying") && workerMatchesIntent(worker, record.Intent) && intentVerifiable(record.Intent) {
+	if record != nil && record.Update != nil && (record.Status == "unknown" || record.Status == "deploying") {
+		// Verification is read-only; an unreadable deployment must remain available for explicit review.
+		if updated, verifyErr := m.verifyWorkerUpdate(ctx, record, credential); verifyErr == nil && updated != nil {
+			worker = updated.Worker
+		}
+	}
+	if record != nil && record.Update == nil && record.Ownership == "created" && (record.Status == "unknown" || record.Status == "deploying") && workerMatchesIntent(worker, record.Intent) && intentVerifiable(record.Intent) {
 		sourceHash, sourceErr := m.Client.WorkerSourceHash(ctx, credential.Token, profile.AccountID, name)
 		// A failed code read must not hide the configuration needed for explicit adoption.
 		verified = sourceErr == nil && sourceHash == record.Intent.SourceSHA256
@@ -385,6 +395,16 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 		if previous != nil && previous.Status == "ready" {
 			saved = *previous
 			return nil
+		}
+		if previous != nil && previous.Update != nil {
+			saved = *previous
+			update := *previous.Update
+			update.ResolvedBy = "acknowledged"
+			saved.Update = &update
+			saved.Status, saved.TaskID, saved.Fingerprint = "ready", "", fingerprint
+			saved.Revision++
+			saved.UpdatedAt = time.Now().UTC()
+			return m.Store.WriteJSON(RecordPath(id, "workers", name), saved)
 		}
 		if m.BeforeRecordWrite != nil {
 			if err := m.BeforeRecordWrite(); err != nil {
@@ -531,9 +551,21 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 3 && m.BeforeWorkerUpdate != nil {
+			if err := m.BeforeWorkerUpdate(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
+		data, err := json.Marshal(next)
+		if err != nil {
+			return ErrRecord
+		}
+		if _, err := ParseRecord(RecordPath(next.ProfileID, next.Provider, next.Name), data); err != nil {
+			return err
+		}
 		if err := m.Store.WriteJSON(RecordPath(record.ProfileID, record.Provider, record.Name), next); err != nil {
 			return err
 		}

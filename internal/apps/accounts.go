@@ -46,18 +46,19 @@ type Snapshot struct {
 }
 
 type Manager struct {
-	Store             *store.Store
-	Accounts          *cloudflared.AccountRegistry
-	Client            *cloudflareapi.Client
-	BeforeWrite       func() error
-	BeforeGlobalWrite func() error
-	BeforeRecordWrite func() error
-	BeforeDomainWrite func() error
-	mu                sync.Mutex
-	cache             map[string]Snapshot
-	workers           map[string]WorkerSnapshot
-	domains           map[string]WorkerDomainsSnapshot
-	zones             map[string]WorkerZonesSnapshot
+	Store              *store.Store
+	Accounts           *cloudflared.AccountRegistry
+	Client             *cloudflareapi.Client
+	BeforeWrite        func() error
+	BeforeGlobalWrite  func() error
+	BeforeRecordWrite  func() error
+	BeforeDomainWrite  func() error
+	BeforeWorkerUpdate func() error
+	mu                 sync.Mutex
+	cache              map[string]Snapshot
+	workers            map[string]WorkerSnapshot
+	domains            map[string]WorkerDomainsSnapshot
+	zones              map[string]WorkerZonesSnapshot
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {

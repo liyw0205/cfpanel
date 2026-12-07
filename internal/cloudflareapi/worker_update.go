@@ -1,0 +1,426 @@
+package cloudflareapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+var ErrWorkerUpdateUnsupported = errors.New("当前 Worker 的代码或配置暂不能完整保留，未提交更新")
+var ErrWorkerVersionConflict = errors.New("Worker 有未部署版本、流量分配或版本变化，请先在 Cloudflare 确认当前部署")
+var ErrWorkerUpdateChanged = errors.New("Worker 代码或配置已经变化，请重新读取后确认更新")
+var workerVersionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+func ValidWorkerVersionID(value string) bool { return workerVersionIDPattern.MatchString(value) }
+
+// An omitted binding is inherited. Deletion is always explicit, including for secrets.
+type WorkerBindingChange struct {
+	Name   string `json:"name"`
+	Action string `json:"action"`
+	Type   string `json:"type,omitempty"`
+	Value  string `json:"value,omitempty"`
+}
+
+type WorkerUpdateInput struct {
+	Source   *string               `json:"source,omitempty"`
+	Bindings []WorkerBindingChange `json:"bindings"`
+}
+
+type WorkerEditState struct {
+	Worker         Worker `json:"worker"`
+	Source         string `json:"source"`
+	ModuleName     string `json:"moduleName"`
+	VersionID      string `json:"versionId"`
+	DeploymentID   string `json:"deploymentId"`
+	Fingerprint    string `json:"fingerprint"`
+	SourceSHA256   string `json:"sourceSha256"`
+	SettingsSHA256 string `json:"settingsSha256"`
+}
+
+// This contains plaintext inputs and must never be serialized to tasks or state files.
+type WorkerUpdatePlan struct {
+	SourceSHA256    string
+	SettingsSHA256  string
+	NeedsAcceptance bool
+	source          string
+	moduleName      string
+	metadata        map[string]json.RawMessage
+}
+
+func ValidateWorkerUpdate(input WorkerUpdateInput) error {
+	if input.Source == nil && len(input.Bindings) == 0 || len(input.Bindings) > 100 {
+		return errors.New("请填写要更新的代码或变量")
+	}
+	if input.Source != nil && (strings.TrimSpace(*input.Source) == "" || !utf8.ValidString(*input.Source) || len(*input.Source) > MaxWorkerSourceSize) {
+		return errors.New("JavaScript 必须是非空 UTF-8 文本，且不超过 16 MiB")
+	}
+	seen := map[string]bool{}
+	for _, change := range input.Bindings {
+		if !ValidWorkerBindingName(change.Name) || seen[change.Name] {
+			return errors.New("变量名称无效或重复")
+		}
+		seen[change.Name] = true
+		switch change.Action {
+		case "set":
+			if change.Type != "plain_text" && change.Type != "secret_text" || len(change.Value) > 16<<10 || !utf8.ValidString(change.Value) {
+				return errors.New("变量类型或值无效")
+			}
+		case "delete":
+			if change.Type != "" || change.Value != "" {
+				return errors.New("删除变量不能同时提交值或类型")
+			}
+		default:
+			return errors.New("变量操作必须是设置或删除")
+		}
+	}
+	return nil
+}
+
+func workerDigest(value any) string {
+	data, _ := json.Marshal(value)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var canonical any
+	if decoder.Decode(&canonical) == nil {
+		data, _ = json.Marshal(canonical)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+// Use the complete settings for drift checks. Secret text is not readable and is
+// excluded even if an upstream unexpectedly returns it; bindings are order-independent.
+func workerSettingsDigest(settings json.RawMessage) (string, error) {
+	var value map[string]json.RawMessage
+	if json.Unmarshal(settings, &value) != nil || value == nil {
+		return "", ErrWorkerUpdateUnsupported
+	}
+	bindings, err := workerRawBindings(value["bindings"])
+	if err != nil {
+		return "", err
+	}
+	for name, raw := range bindings {
+		var binding map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &binding)
+		var kind string
+		_ = json.Unmarshal(binding["type"], &kind)
+		if kind == "secret_text" || kind == "secret_key" {
+			delete(binding, "text")
+			delete(binding, "value")
+			delete(binding, "key_base64")
+		}
+		bindings[name], _ = json.Marshal(binding)
+	}
+	value["bindings"], _ = json.Marshal(bindings)
+	return workerDigest(value), nil
+}
+
+func workerRawBindings(data json.RawMessage) (map[string]json.RawMessage, error) {
+	var items []json.RawMessage
+	if len(data) == 0 || json.Unmarshal(data, &items) != nil || len(items) > 1000 {
+		return nil, ErrWorkerUpdateUnsupported
+	}
+	bindings := make(map[string]json.RawMessage, len(items))
+	for _, raw := range items {
+		var item struct{ Name, Type string }
+		if json.Unmarshal(raw, &item) != nil || item.Name == "" || item.Type == "" || bindings[item.Name] != nil {
+			return nil, ErrWorkerUpdateUnsupported
+		}
+		bindings[item.Name] = raw
+	}
+	return bindings, nil
+}
+
+// Inherit on the scripts endpoint resolves against the latest upload, not
+// necessarily the deployed version. Never silently promote a draft or a split deployment.
+func (c *Client) WorkerActiveVersion(ctx context.Context, token, accountID, name string) (versionID, deploymentID string, err error) {
+	endpoint, err := workerEndpoint(accountID, name)
+	if err != nil {
+		return "", "", err
+	}
+	var versions struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if _, err := c.JSON(ctx, token, http.MethodGet, endpoint+"/versions?page=1&per_page=1", nil, &versions); err != nil {
+		return "", "", err
+	}
+	var deployments struct {
+		Deployments []struct {
+			ID       string `json:"id"`
+			Versions []struct {
+				ID         string  `json:"version_id"`
+				Percentage float64 `json:"percentage"`
+			} `json:"versions"`
+		} `json:"deployments"`
+	}
+	if _, err := c.JSON(ctx, token, http.MethodGet, endpoint+"/deployments", nil, &deployments); err != nil {
+		return "", "", err
+	}
+	if len(versions.Items) != 1 || !ValidWorkerVersionID(versions.Items[0].ID) || len(deployments.Deployments) == 0 {
+		return "", "", ErrWorkerVersionConflict
+	}
+	latest := deployments.Deployments[0]
+	if !ValidWorkerVersionID(latest.ID) || len(latest.Versions) != 1 || latest.Versions[0].ID != versions.Items[0].ID || latest.Versions[0].Percentage != 100 {
+		return "", "", ErrWorkerVersionConflict
+	}
+	return versions.Items[0].ID, latest.ID, nil
+}
+
+func (c *Client) ReadWorkerEditState(ctx context.Context, token, accountID, name string) (WorkerEditState, error) {
+	worker, err := c.ReadWorker(ctx, token, accountID, name)
+	if err != nil {
+		return WorkerEditState{}, err
+	}
+	if !worker.HasModules {
+		return WorkerEditState{}, ErrWorkerUpdateUnsupported
+	}
+	version, deployment, err := c.WorkerActiveVersion(ctx, token, accountID, name)
+	if err != nil {
+		return WorkerEditState{}, err
+	}
+	source, module, err := c.readSingleWorkerModule(ctx, token, accountID, name)
+	if err != nil {
+		return WorkerEditState{}, err
+	}
+	digest, err := workerSettingsDigest(worker.Settings)
+	if err != nil {
+		return WorkerEditState{}, err
+	}
+	latest, err := c.ReadWorker(ctx, token, accountID, name)
+	if err != nil {
+		return WorkerEditState{}, err
+	}
+	latestDigest, err := workerSettingsDigest(latest.Settings)
+	if err != nil || latestDigest != digest || latest.Fingerprint != worker.Fingerprint {
+		return WorkerEditState{}, ErrWorkerUpdateChanged
+	}
+	latestVersion, latestDeployment, err := c.WorkerActiveVersion(ctx, token, accountID, name)
+	if err != nil {
+		return WorkerEditState{}, err
+	}
+	if latestVersion != version || latestDeployment != deployment {
+		return WorkerEditState{}, ErrWorkerUpdateChanged
+	}
+	state := WorkerEditState{Worker: worker, Source: source, ModuleName: module, VersionID: version, DeploymentID: deployment}
+	state.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+	state.SettingsSHA256 = digest
+	state.Fingerprint = workerDigest([]string{worker.Fingerprint, digest, workerDigest(source), module, version, deployment})
+	return state, nil
+}
+
+func (c *Client) readSingleWorkerModule(ctx context.Context, token, accountID, name string) (string, string, error) {
+	endpoint, err := workerEndpoint(accountID, name)
+	if err != nil {
+		return "", "", err
+	}
+	response, err := c.request(ctx, token, http.MethodGet, endpoint, "", nil, http.Header{"Accept": {"application/javascript"}})
+	if err != nil {
+		return "", "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", "", &Error{Status: response.StatusCode}
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, MaxWorkerSourceSize+(64<<10)+1))
+	if err != nil || len(data) > MaxWorkerSourceSize+(64<<10) {
+		return "", "", ErrWorkerUpdateUnsupported
+	}
+	media, params, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if err != nil {
+		return "", "", ErrWorkerUpdateUnsupported
+	}
+	module := "index.js"
+	switch media {
+	case "application/javascript", "text/javascript", "application/javascript+module":
+	case "multipart/form-data":
+		reader := multipart.NewReader(bytes.NewReader(data), params["boundary"])
+		part, err := reader.NextPart()
+		if err != nil {
+			return "", "", ErrWorkerUpdateUnsupported
+		}
+		module = part.FormName()
+		kind, _, mediaErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
+		if mediaErr != nil || kind != "application/javascript+module" && kind != "text/javascript+module" || !ValidWorkerModuleName(module) {
+			return "", "", ErrWorkerUpdateUnsupported
+		}
+		data, err = io.ReadAll(part)
+		if err != nil {
+			return "", "", ErrWorkerUpdateUnsupported
+		}
+		if _, err := reader.NextPart(); err != io.EOF {
+			return "", "", ErrWorkerUpdateUnsupported
+		}
+	default:
+		return "", "", ErrWorkerUpdateUnsupported
+	}
+	if len(data) > MaxWorkerSourceSize || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" {
+		return "", "", ErrWorkerUpdateUnsupported
+	}
+	return string(data), module, nil
+}
+
+func ValidWorkerModuleName(name string) bool {
+	if name == "" || len(name) > 240 || name == "metadata" || path.IsAbs(name) || path.Clean(name) != name || name == ".." || strings.HasPrefix(name, "../") {
+		return false
+	}
+	for _, char := range name {
+		if char < 32 || char == 127 || char == '\\' || char == '"' {
+			return false
+		}
+	}
+	return true
+}
+
+func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (WorkerUpdatePlan, error) {
+	if err := ValidateWorkerUpdate(input); err != nil {
+		return WorkerUpdatePlan{}, err
+	}
+	if !state.Worker.HasModules || !ValidWorkerModuleName(state.ModuleName) {
+		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(state.Worker.Settings, &settings) != nil || settings == nil {
+		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
+	}
+	bindings, err := workerRawBindings(settings["bindings"])
+	if err != nil {
+		return WorkerUpdatePlan{}, err
+	}
+	metadata := map[string]json.RawMessage{}
+	for key, value := range settings {
+		switch key {
+		case "bindings", "migration_tag", "preview_urls", "workers_dev":
+			// Migration state and routing are not script-upload inputs.
+		case "compatibility_date", "compatibility_flags", "usage_model", "logpush", "tail_consumers", "limits", "placement", "observability", "tags", "annotations", "cache_options":
+			metadata[key] = value
+		default:
+			// Unknown settings must not be silently reset by a full script upload.
+			return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
+		}
+	}
+	if state.Worker.CompatibilityDate == "" {
+		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
+	}
+	changes := map[string]WorkerBindingChange{}
+	for _, change := range input.Bindings {
+		if previous := bindings[change.Name]; previous != nil {
+			var item struct{ Type string }
+			_ = json.Unmarshal(previous, &item)
+			if item.Type != "plain_text" && item.Type != "secret_text" {
+				return WorkerUpdatePlan{}, errors.New("此绑定是资源或其他配置，不能作为普通变量修改或删除")
+			}
+		} else if change.Action == "delete" {
+			return WorkerUpdatePlan{}, ErrWorkerUpdateChanged
+		}
+		changes[change.Name] = change
+	}
+	plan := WorkerUpdatePlan{source: state.Source, moduleName: state.ModuleName, metadata: metadata}
+	if input.Source != nil {
+		plan.source = *input.Source
+	}
+	uploadBindings := []map[string]string{}
+	expectedBindings := map[string]json.RawMessage{}
+	names := make([]string, 0, len(bindings)+len(changes))
+	for name := range bindings {
+		names = append(names, name)
+	}
+	for name := range changes {
+		if bindings[name] == nil {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if change, ok := changes[name]; ok {
+			if change.Action == "delete" {
+				continue
+			}
+			binding := map[string]string{"name": name, "type": change.Type, "text": change.Value}
+			uploadBindings = append(uploadBindings, binding)
+			expectedBindings[name], _ = json.Marshal(binding)
+			plan.NeedsAcceptance = plan.NeedsAcceptance || change.Type == "secret_text"
+		} else {
+			uploadBindings = append(uploadBindings, map[string]string{"name": name, "type": "inherit"})
+			expectedBindings[name] = bindings[name]
+			var binding struct{ Type string }
+			_ = json.Unmarshal(bindings[name], &binding)
+			// Opaque bindings cannot prove preservation merely by matching their names.
+			switch binding.Type {
+			case "plain_text", "json", "kv_namespace", "d1", "r2_bucket":
+			default:
+				plan.NeedsAcceptance = true
+			}
+		}
+	}
+	if len(uploadBindings) > 1000 {
+		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
+	}
+	metadata["bindings"], _ = json.Marshal(uploadBindings)
+	metadata["main_module"], _ = json.Marshal(state.ModuleName)
+	metadata["keep_assets"] = json.RawMessage("true")
+	expected := make([]json.RawMessage, 0, len(expectedBindings))
+	for _, name := range names {
+		if binding := expectedBindings[name]; binding != nil {
+			expected = append(expected, binding)
+		}
+	}
+	settings["bindings"], _ = json.Marshal(expected)
+	expectedSettings, _ := json.Marshal(settings)
+	plan.SettingsSHA256, err = workerSettingsDigest(expectedSettings)
+	if err != nil {
+		return WorkerUpdatePlan{}, err
+	}
+	plan.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(plan.source)))
+	return plan, nil
+}
+
+func (c *Client) UploadWorkerUpdate(ctx context.Context, token, accountID, name string, plan WorkerUpdatePlan) error {
+	endpoint, err := workerEndpoint(accountID, name)
+	if err != nil || token == "" || !ValidWorkerModuleName(plan.moduleName) || len(plan.metadata) == 0 || len(plan.source) > MaxWorkerSourceSize {
+		return ErrWorkerUpdateUnsupported
+	}
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormField("metadata")
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(part).Encode(plan.metadata); err != nil {
+		return err
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": plan.moduleName, "filename": plan.moduleName}))
+	header.Set("Content-Type", "application/javascript+module")
+	part, err = writer.CreatePart(header)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(part, plan.source); err != nil {
+		return err
+	}
+	if err := writer.Close(); err != nil {
+		return err
+	}
+	// Strict inheritance makes missing bindings a rejection rather than a silent deletion.
+	_, err = c.do(ctx, token, http.MethodPut, endpoint+"?bindings_inherit=strict", writer.FormDataContentType(), &body, nil, nil)
+	return err
+}
+
+func WorkerUpdateMatches(state WorkerEditState, sourceSHA256, settingsSHA256 string) bool {
+	digest, err := workerSettingsDigest(state.Worker.Settings)
+	return err == nil && digest == settingsSHA256 && fmt.Sprintf("%x", sha256.Sum256([]byte(state.Source))) == sourceSHA256
+}
