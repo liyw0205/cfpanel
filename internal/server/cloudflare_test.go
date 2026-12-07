@@ -225,6 +225,22 @@ func TestDNSAccountAPIKeepsTokensAndRecordValuesOutOfTaskLogs(t *testing.T) {
 	if task := waitForTask(t, a.Tasks, recordTask.ID); task.State != "succeeded" {
 		t.Fatalf("record refresh task: %+v", task)
 	}
+	if recordTask.Automatic {
+		t.Fatal("manual refresh was marked automatic")
+	}
+	for _, endpoint := range []string{"/api/cloudflare/accounts/legacy/zones/refresh", "/api/cloudflare/accounts/legacy/zones/" + zoneID + "/records/refresh"} {
+		response := call(s, "POST", endpoint, `{"page":1,"automatic":true}`, cookie, csrf, "http://panel.test")
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("automatic refresh: %d %s", response.Code, response.Body)
+		}
+		var automatic tasks.Task
+		if err := json.Unmarshal(response.Body.Bytes(), &automatic); err != nil {
+			t.Fatal(err)
+		}
+		if task := waitForTask(t, a.Tasks, automatic.ID); task.State != "succeeded" || !task.Automatic {
+			t.Fatalf("automatic DNS refresh task: %+v", task)
+		}
+	}
 	for _, task := range a.Tasks.List() {
 		data, err := json.Marshal(task)
 		if err != nil {

@@ -24,6 +24,7 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
       if (path === 'config') return send({ schemaVersion: 2, revision: 1, server: { bind: '0.0.0.0', port: 19119 }, cloudflared: { binaryMode: 'managed' }, runtime: { mode: 'process' }, tunnelDefaults: { originUrl: 'http://localhost:80', protocol: 'auto' }, update: { channel: 'auto' } });
       if (path === 'cloudflared/status') return send({ installed: true, usable: true, platform: 'linux/amd64', currentVersion: '2026.12.0' });
       if (path === 'update/sources') return send({ items: [] });
+      if (path === 'panel-update') return send({ current: 'v0.8.0', latest: 'v0.8.0', available: false, installable: false, checkedAt: now, stale: false });
       if (path === 'cloudflare/status') return send(authorization);
       if (path === 'tunnels') return send({ items: [], checkedAt: now, stale: false });
       if (path === 'tasks') return send({ items: tasks });
@@ -32,8 +33,11 @@ export default async function dnsWrite(page, { baseURL = 'http://127.0.0.1:19159
         const other = path.includes(otherId);
         return send({ items: [{ id: other ? '9'.repeat(32) : zoneId, name: other ? 'other.example.net' : 'example.com', status: 'active', accountId: other ? 'e'.repeat(32) : 'a'.repeat(32) }], page: 1, totalPages: 1, totalCount: 1, checkedAt: now, stale: false });
       }
-      if (path.endsWith('/records/pending')) return send({ items: pending });
-      if (path.endsWith('/records')) return send({ items: records, zoneId, zoneName: 'example.com', accountId: 'a'.repeat(32), page: 1, totalPages: 1, totalCount: records.length, checkedAt: now, stale: false });
+      if (path.endsWith('/records/pending')) return send({ items: path.includes(otherId) ? [] : pending });
+      if (path.endsWith('/records')) {
+        const other = path.includes(otherId), items = other ? [] : records;
+        return send({ items, zoneId: other ? '9'.repeat(32) : zoneId, zoneName: other ? 'other.example.net' : 'example.com', accountId: other ? 'e'.repeat(32) : 'a'.repeat(32), page: 1, totalPages: 1, totalCount: items.length, checkedAt: now, stale: false });
+      }
       throw new Error(`Unexpected read: ${path}`);
     }
     requests.push({ method, path, body: request.postDataJSON(), key: request.headers()['idempotency-key'] });

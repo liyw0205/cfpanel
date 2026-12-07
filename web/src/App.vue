@@ -101,7 +101,7 @@ function invalidateBinaryCandidate() {
 }
 watch([() => binary.value?.currentVersion, () => binary.value?.binaryMode, () => binary.value?.usable, () => binary.value?.installMethod], invalidateBinaryCandidate, { flush: 'sync' })
 
-function restorePage() { const p = location.pathname.slice(1); if (nav.some(item => item.id === p)) page.value = p }
+function restorePage() { const p = location.pathname.replace(/^\/+|\/+$/g, ''); if (nav.some(item => item.id === p)) page.value = p }
 watch(page, value => { mobileNav.value = false; if (state.value === 'ready' && location.pathname !== `/${value}`) history.pushState(null, '', `/${value}`) })
 function stopSync() { liveEpoch++; sessionEpoch++; invalidateBinaryCandidate(); events?.close(); events = undefined; connected.value = false; polling.value = false; clearInterval(syncTimer); syncTimer = undefined; liveAbort?.abort(); liveAbort = undefined; liveRequest = undefined; binaryAbort?.abort(); binaryAbort = undefined; binaryRequest = undefined; binarySyncRequest = undefined; remoteAbort?.abort(); remoteAbort = undefined; remoteRequestPending.value = false; nextRemoteRefreshAt = 0 }
 function unauthorized() { stopSync(); taskFeedback.reset(); state.value = 'login'; setCSRF(''); config.value = undefined; tasks.value = []; cloudflare.value = undefined; tunnelSnapshot.value = undefined; accountProfiles.value = []; Object.assign(tunnelFilters, { query: '', remote: 'all', local: 'all' }) }

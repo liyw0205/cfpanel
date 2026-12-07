@@ -27,6 +27,19 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request, kind, target 
 	}
 	respond(w, 202, t)
 }
+
+func (s *Server) startDNSRefresh(w http.ResponseWriter, r *http.Request, automatic bool, kind, target string, params any, work tasks.Work) {
+	if !automatic {
+		s.startTask(w, r, kind, target, params, work)
+		return
+	}
+	t, err := s.App.Tasks.StartAutomatic(kind, target, work)
+	if err != nil {
+		errorResponse(w, err)
+		return
+	}
+	respond(w, 202, t)
+}
 func (s *Server) cloudflareAPI(w http.ResponseWriter, r *http.Request) {
 	a := s.App
 	if strings.HasPrefix(r.URL.Path, "/api/cloudflare/accounts") {
@@ -262,8 +275,9 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 3 && parts[1] == "zones" && parts[2] == "refresh" && r.Method == http.MethodPost {
 		var body struct {
-			Page   int    `json:"page"`
-			Search string `json:"search"`
+			Page      int    `json:"page"`
+			Search    string `json:"search"`
+			Automatic bool   `json:"automatic"`
 		}
 		if !decode(w, r, &body) {
 			return
@@ -277,7 +291,7 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		params := map[string]any{"accountId": id, "page": body.Page, "search": strings.ToLower(strings.TrimSpace(body.Search))}
-		s.startTask(w, r, "cloudflare.zones.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+		s.startDNSRefresh(w, r, body.Automatic, "cloudflare.zones.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 			result, err := registry.RefreshZones(ctx, run, id, body.Page, body.Search)
 			if err != nil {
 				return nil, err
@@ -302,9 +316,10 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) == 5 && parts[1] == "zones" && parts[3] == "records" && parts[4] == "refresh" && r.Method == http.MethodPost {
 		var body struct {
-			Page   int    `json:"page"`
-			Search string `json:"search"`
-			Type   string `json:"type"`
+			Page      int    `json:"page"`
+			Search    string `json:"search"`
+			Type      string `json:"type"`
+			Automatic bool   `json:"automatic"`
 		}
 		if !decode(w, r, &body) {
 			return
@@ -330,7 +345,7 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		search, _ := cloudflared.NormalizeDNSRecordSearch(body.Search, cached.ZoneName)
 		params := map[string]any{"accountId": id, "zoneId": zoneID, "page": body.Page, "search": search, "type": recordType}
-		s.startTask(w, r, "cloudflare.records.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+		s.startDNSRefresh(w, r, body.Automatic, "cloudflare.records.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 			result, err := registry.RefreshRecords(ctx, run, id, zoneID, body.Page, search, recordType)
 			if err != nil {
 				return nil, err

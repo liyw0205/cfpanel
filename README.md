@@ -101,7 +101,7 @@ go build -o build/cfpanel ./cmd/cfpanel
 
 ## 版本状态
 
-当前开发版本为 `v0.12.3`，发布说明见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.12.3.md)。Cloudflare 授权支持多个本地账号，隧道按已核验账号固定绑定；DNS 管理使用独立 API Token，可按账号浏览其可访问区域并查看、筛选、新增、编辑和删除 A、AAAA、CNAME、TXT、MX、CAA、SRV、子域委派 NS、PTR、TLSA、SSHFP、DS、DNSKEY、HTTPS、SVCB、NAPTR 和 URI 记录；字段范围见 [使用说明](docs/usage.md#dns-管理)。DNS 写入按记录指纹防冲突，提交后只读核验，结果不确定时锁定相关操作等待复核。隧道详情可按当前、所选或全部可访问区域发现旧 CNAME，显示分页进度并支持取消/继续、明确关联记录，或从 ingress hostname 候选创建并核验 CNAME；结构化 DNS 关联与旧 `dnsRoutes` 兼容显示会随备份保存。DNS Token、区域与记录任务在日志中单独分类，旧版隧道迁移、ZIP 备份和更新保护会保留账号身份。隧道支持单源站与多规则 ingress，可排序、校验样例匹配并预览导入受支持的 YAML；运行配置通过 cloudflared 官方命令校验。面板更新显示下载进度与大小，当前浏览器分别记忆 CFPanel 和 cloudflared 下载源。进入重启阶段后最多等待 10 秒，确认更新成功、实际版本匹配且后端就绪便立即刷新页面；超时明确提示并可重试连接。
+当前开发版本为 `v0.12.4`，发布说明见 [更新日志](https://github.com/liyw0205/cfpanel/blob/main/docs/releases/v0.12.4.md)。Cloudflare 授权支持多个本地账号，隧道按已核验账号固定绑定；DNS 管理使用独立 API Token，可按账号浏览其可访问区域并查看、筛选、新增、编辑和删除 A、AAAA、CNAME、TXT、MX、CAA、SRV、子域委派 NS、PTR、TLSA、SSHFP、DS、DNSKEY、HTTPS、SVCB、NAPTR 和 URI 记录；字段范围见 [使用说明](docs/usage.md#dns-管理)。DNS 写入按记录指纹防冲突，提交后只读核验，结果不确定时锁定相关操作等待复核。隧道详情可按当前、所选或全部可访问区域发现旧 CNAME，显示分页进度并支持取消/继续、明确关联记录，或从 ingress hostname 候选创建并核验 CNAME；结构化 DNS 关联与旧 `dnsRoutes` 兼容显示会随备份保存。DNS Token、区域与记录任务在日志中单独分类，旧版隧道迁移、ZIP 备份和更新保护会保留账号身份。隧道支持单源站与多规则 ingress，可排序、校验样例匹配并预览导入受支持的 YAML；运行配置通过 cloudflared 官方命令校验。面板更新显示下载进度与大小，当前浏览器分别记忆 CFPanel 和 cloudflared 下载源。进入重启阶段后最多等待 10 秒，确认更新成功、实际版本匹配且后端就绪便立即刷新页面；超时明确提示并可重试连接。
 
 这是早期版本。Linux 系统级服务部署与已有隧道接管已有实机验证；Cloudflare 创建、DNS 写入和删除的完整生命周期，以及 Windows 和 Termux pkg 更新的实机流程尚未全部验收。备份恢复已通过隔离配置与浏览器测试，不会在运行中的部署上自动执行。默认使用 process 隧道模式，部署后按主机实际权限确认服务状态。
 

@@ -14,6 +14,7 @@ const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; nav
 const accountId = ref('legacy'), zoneId = ref(''), zoneSearchDraft = ref(''), zoneSearch = ref(''), recordSearchDraft = ref(''), recordSearch = ref(''), recordType = ref('')
 const zones = ref<DNSZonePage>(), records = ref<DNSRecordPage>(), zonePage = ref(1), recordPage = ref(1)
 const zoneBusy = ref(false), recordBusy = ref(false), zoneRefreshing = ref(false), recordRefreshing = ref(false), error = ref('')
+const zoneRefreshError = ref(''), recordRefreshError = ref('')
 const pendingWrites = ref<DNSPendingWrite[]>([]), pendingBusy = ref(false), writeBusy = ref(false), writeError = ref('')
 const dialogMode = ref<'create' | 'edit' | 'delete' | 'dismiss' | ''>('')
 const editingRecord = ref<DNSRecord>(), dismissingWrite = ref<DNSPendingWrite>(), confirmDismiss = ref(false)
@@ -26,6 +27,8 @@ const zoneWriteState = computed(() => zoneId.value && account.value?.dnsToken?.w
 const tasksForAccount = computed(() => props.tasks.filter(task => task.targetId === `account:${accountId.value}`))
 const activeTask = computed(() => tasksForAccount.value.find(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
 const busy = computed(() => props.maintenance || !!activeTask.value)
+const loadingZones = computed(() => zoneBusy.value || zoneRefreshing.value || activeTask.value?.kind === 'cloudflare.zones.refresh')
+const loadingRecords = computed(() => recordBusy.value || recordRefreshing.value || activeTask.value?.kind === 'cloudflare.records.refresh')
 const canWrite = computed(() => !!selectedZone.value && account.value?.dnsToken?.state === 'verified' && !busy.value && !writeBusy.value)
 const zoneMaxPage = computed(() => Math.max(1, zones.value?.totalPages || 1))
 const recordMaxPage = computed(() => Math.max(1, records.value?.totalPages || 1))
@@ -33,45 +36,55 @@ const writeTypes = ['A', 'AAAA', 'CNAME', 'TXT', 'MX', 'CAA', 'SRV', 'NS', 'PTR'
 let zoneAbort: AbortController | undefined, recordAbort: AbortController | undefined, pendingAbort: AbortController | undefined
 let zoneGeneration = 0, recordGeneration = 0, pendingGeneration = 0
 const observedTasks = new Map<string, string>()
-const pendingRefreshTasks = new Set<string>()
+const pendingRefreshTasks = new Map<string, string>()
 const pendingWriteTasks = new Set<string>()
+const refreshRequests = new Set<AbortController>(), nextAutoRefresh = new Map<string, number>()
+const zoneKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.revision, zonePage.value, zoneSearch.value]))
+const recordKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.revision, zoneId.value, recordPage.value, recordSearch.value, recordType.value]))
+let loadedZoneKey = '', loadedRecordKey = '', disposed = false
 let mutationKey = '', mutationFingerprint = ''
 
 async function loadZones() {
+  if (disposed) return
   zoneAbort?.abort()
-  const controller = new AbortController(), generation = ++zoneGeneration
+  const controller = new AbortController(), generation = ++zoneGeneration, key = zoneKey.value
+  if (!account.value?.dnsToken?.configured) { zones.value = undefined; zoneBusy.value = false; loadedZoneKey = ''; loadedRecordKey = ''; zoneRefreshError.value = ''; chooseZone(''); return }
+  if (loadedZoneKey !== key) zoneRefreshError.value = ''
   zoneAbort = controller; zoneBusy.value = true; error.value = ''
   try {
     const query = new URLSearchParams({ page: String(zonePage.value) })
     if (zoneSearch.value) query.set('search', zoneSearch.value)
     const result = await api<DNSZonePage>(`cloudflare/accounts/${accountId.value}/zones?${query}`, 'GET', undefined, undefined, controller.signal)
-    if (generation !== zoneGeneration) return
-    zones.value = result
+    if (generation !== zoneGeneration || key !== zoneKey.value) return
+    zones.value = result; loadedZoneKey = key
+    if (!result.cacheMiss && !result.stale) zoneRefreshError.value = ''
     if (!result.items.some(zone => zone.id === zoneId.value)) {
-      zoneId.value = ''
-      records.value = undefined
-    }
+      chooseZone(result.items[0]?.id || '')
+    } else if (loadedRecordKey !== recordKey.value) void loadRecords()
   } catch (reason) {
-    if (generation === zoneGeneration && !(reason instanceof DOMException && reason.name === 'AbortError')) error.value = presentError(reason)
-  } finally { if (generation === zoneGeneration) zoneBusy.value = false }
+    if (generation === zoneGeneration && key === zoneKey.value && !(reason instanceof DOMException && reason.name === 'AbortError')) error.value = presentError(reason)
+  } finally { if (generation === zoneGeneration) { zoneBusy.value = false; autoRefresh() } }
 }
 
 async function loadRecords() {
+  if (disposed) return
   recordAbort?.abort()
-  const controller = new AbortController(), generation = ++recordGeneration
+  const controller = new AbortController(), generation = ++recordGeneration, key = recordKey.value
   if (!zoneId.value) { records.value = undefined; recordBusy.value = false; return }
+  if (loadedRecordKey !== key) recordRefreshError.value = ''
   recordAbort = controller; recordBusy.value = true; error.value = ''
   try {
     const query = new URLSearchParams({ page: String(recordPage.value) })
     if (recordSearch.value) query.set('search', recordSearch.value)
     if (recordType.value) query.set('type', recordType.value)
     const result = await api<DNSRecordPage>(`cloudflare/accounts/${accountId.value}/zones/${zoneId.value}/records?${query}`, 'GET', undefined, undefined, controller.signal)
-    if (generation !== recordGeneration) return
-    records.value = result
+    if (generation !== recordGeneration || key !== recordKey.value) return
+    records.value = result; loadedRecordKey = key
+    if (!result.cacheMiss && !result.stale) recordRefreshError.value = ''
     void loadPendingWrites()
   } catch (reason) {
-    if (generation === recordGeneration && !(reason instanceof DOMException && reason.name === 'AbortError')) error.value = presentError(reason)
-  } finally { if (generation === recordGeneration) recordBusy.value = false }
+    if (generation === recordGeneration && key === recordKey.value && !(reason instanceof DOMException && reason.name === 'AbortError')) error.value = presentError(reason)
+  } finally { if (generation === recordGeneration) { recordBusy.value = false; autoRefresh() } }
 }
 
 async function loadPendingWrites() {
@@ -89,35 +102,55 @@ async function loadPendingWrites() {
   } finally { if (generation === pendingGeneration) pendingBusy.value = false }
 }
 
-async function refreshZones() {
-  if (busy.value || zoneRefreshing.value) return
-  zoneRefreshing.value = true; error.value = ''
+async function refreshPage(kind: 'zones' | 'records', automatic: boolean) {
+  const isZones = kind === 'zones', refreshing = isZones ? zoneRefreshing : recordRefreshing, notice = isZones ? zoneRefreshError : recordRefreshError
+  if (disposed || busy.value || zoneRefreshing.value || recordRefreshing.value || !account.value?.dnsToken?.configured || !isZones && !zoneId.value) return
+  const key = isZones ? zoneKey.value : recordKey.value, currentAccount = accountId.value
+  const path = `cloudflare/accounts/${currentAccount}/zones${isZones ? '' : `/${zoneId.value}/records`}/refresh`
+  const body = isZones ? { page: zonePage.value, search: zoneSearch.value, automatic } : { page: recordPage.value, search: recordSearch.value, type: recordType.value, automatic }
+  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 10000)
+  refreshRequests.add(controller)
+  refreshing.value = true; error.value = ''; notice.value = ''
+  nextAutoRefresh.set(key, Date.now() + 60000)
   try {
-    const task = await api<Task>(`cloudflare/accounts/${accountId.value}/zones/refresh`, 'POST', { page: zonePage.value, search: zoneSearch.value })
-    pendingRefreshTasks.add(task.taskId)
-    emit('changed', task, '区域刷新任务已创建')
-  } catch (reason) { error.value = presentError(reason) } finally { zoneRefreshing.value = false }
+    const task = await api<Task>(path, 'POST', body, undefined, controller.signal)
+    if (disposed) return
+    pendingRefreshTasks.set(task.taskId, key)
+    emit('changed', task, automatic ? undefined : isZones ? '区域刷新任务已创建' : 'DNS 记录刷新任务已创建')
+    const latest = props.tasks.find(item => item.taskId === task.taskId)
+    taskState(latest && !['queued', 'running', 'waiting_user', 'cancelling'].includes(latest.state) ? latest : task)
+  } catch (reason) {
+    if (!disposed && key === (isZones ? zoneKey.value : recordKey.value)) {
+      notice.value = isZones ? '区域暂未更新，可重试刷新。' : 'DNS 记录暂未更新，可重试刷新。'
+      if (!automatic) error.value = presentError(reason)
+    }
+  } finally { clearTimeout(timeout); refreshRequests.delete(controller); refreshing.value = false; autoRefresh() }
 }
-
-async function refreshRecords() {
-  if (busy.value || recordRefreshing.value || !zoneId.value) return
-  recordRefreshing.value = true; error.value = ''
-  try {
-    const task = await api<Task>(`cloudflare/accounts/${accountId.value}/zones/${zoneId.value}/records/refresh`, 'POST', { page: recordPage.value, search: recordSearch.value, type: recordType.value })
-    pendingRefreshTasks.add(task.taskId)
-    emit('changed', task, 'DNS 记录刷新任务已创建')
-  } catch (reason) { error.value = presentError(reason) } finally { recordRefreshing.value = false }
+function refreshZones() { return refreshPage('zones', false) }
+function refreshRecords() { return refreshPage('records', false) }
+function autoRefresh() {
+  if (disposed || document.visibilityState !== 'visible' || busy.value || pendingRefreshTasks.size || zoneBusy.value || recordBusy.value || zoneRefreshing.value || recordRefreshing.value || account.value?.dnsToken?.state !== 'verified') return
+  if (loadedZoneKey === zoneKey.value && (zones.value?.cacheMiss || zones.value?.stale) && Date.now() >= (nextAutoRefresh.get(zoneKey.value) || 0)) {
+    void refreshPage('zones', true)
+  } else if (zoneId.value && loadedRecordKey === recordKey.value && (records.value?.cacheMiss || records.value?.stale) && Date.now() >= (nextAutoRefresh.get(recordKey.value) || 0)) {
+    void refreshPage('records', true)
+  }
 }
 
 function submitZoneSearch() { zoneSearch.value = zoneSearchDraft.value.trim(); zonePage.value = 1; void loadZones() }
 function submitRecordSearch() { recordSearch.value = recordSearchDraft.value.trim(); recordPage.value = 1; void loadRecords() }
-function chooseZone(id: string) { closeDialog(); pendingAbort?.abort(); pendingGeneration++; pendingWrites.value = []; pendingBusy.value = false; zoneId.value = id; records.value = undefined; recordPage.value = 1; recordSearchDraft.value = ''; recordSearch.value = ''; recordType.value = ''; void loadRecords() }
+function chooseZone(id: string) { closeDialog(); pendingAbort?.abort(); pendingGeneration++; pendingWrites.value = []; pendingBusy.value = false; zoneId.value = id; records.value = undefined; recordRefreshError.value = ''; recordPage.value = 1; recordSearchDraft.value = ''; recordSearch.value = ''; recordType.value = ''; void loadRecords() }
 function taskState(task: Task) {
   const previousState = observedTasks.get(task.taskId)
   observedTasks.set(task.taskId, task.state)
   if (['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) return
   const completedObservedTask = !!previousState && ['queued', 'running', 'waiting_user', 'cancelling'].includes(previousState)
+  const refreshKey = pendingRefreshTasks.get(task.taskId)
   if (pendingRefreshTasks.delete(task.taskId) || completedObservedTask && ['cloudflare.zones.refresh', 'cloudflare.records.refresh'].includes(task.kind)) {
+    if (task.state !== 'succeeded' && refreshKey === (task.kind === 'cloudflare.zones.refresh' ? zoneKey.value : recordKey.value)) {
+      if (task.kind === 'cloudflare.zones.refresh') zoneRefreshError.value = '区域暂未更新，可重试刷新。'
+      else recordRefreshError.value = 'DNS 记录暂未更新，可重试刷新。'
+    }
     if (task.state === 'succeeded' && task.targetId === `account:${accountId.value}`) {
       if (task.kind === 'cloudflare.zones.refresh') void loadZones()
       if (task.kind === 'cloudflare.records.refresh' && task.result?.zoneId === zoneId.value) void loadRecords()
@@ -143,12 +176,15 @@ watch(() => props.accounts.map(item => `${item.id}:${item.dnsToken?.revision || 
 })
 watch(accountId, () => {
   closeDialog(); recordAbort?.abort(); pendingAbort?.abort(); recordGeneration++; pendingGeneration++; recordBusy.value = false; pendingBusy.value = false
+  loadedZoneKey = ''; loadedRecordKey = ''; zoneRefreshError.value = ''; recordRefreshError.value = ''
   zoneId.value = ''; zones.value = undefined; records.value = undefined; pendingWrites.value = []; zonePage.value = 1; zoneSearch.value = ''; zoneSearchDraft.value = ''; recordPage.value = 1; recordSearch.value = ''; recordSearchDraft.value = ''; recordType.value = ''
   if (accountId.value) void loadZones()
 })
 watch(() => props.tasks, next => next.forEach(taskState))
+watch(busy, value => { if (!value) autoRefresh() })
 watch(zonePage, () => { if (accountId.value) void loadZones() })
 watch(recordPage, () => { if (zoneId.value) void loadRecords() })
+watch(recordType, () => { if (zoneId.value) submitRecordSearch() })
 watch(() => draft.value.proxied, enabled => { if (enabled) draft.value.ttl = 1 })
 watch(() => draft.value.type, type => {
   advanced.value = dnsAdvancedDraft(type, editingRecord.value?.type === type ? editingRecord.value.data : {})
@@ -157,11 +193,12 @@ watch(() => draft.value.type, type => {
 })
 watch(() => [draft.value.name, draft.value.content], () => { confirmDelegation.value = false })
 onMounted(() => {
+  document.addEventListener('visibilitychange', autoRefresh)
   props.tasks.forEach(task => observedTasks.set(task.taskId, task.state))
   if (!props.accounts.some(item => item.id === accountId.value)) accountId.value = props.accounts[0]?.id || ''
   if (accountId.value) void loadZones()
 })
-onUnmounted(() => { zoneGeneration++; recordGeneration++; pendingGeneration++; zoneAbort?.abort(); recordAbort?.abort(); pendingAbort?.abort() })
+onUnmounted(() => { disposed = true; zoneGeneration++; recordGeneration++; pendingGeneration++; zoneAbort?.abort(); recordAbort?.abort(); pendingAbort?.abort(); refreshRequests.forEach(controller => controller.abort()); document.removeEventListener('visibilitychange', autoRefresh) })
 
 function closeDialog() {
   confirmDelegation.value = false
@@ -368,7 +405,9 @@ const dialogTitle = computed(() => {
       <table class="dns-table"><thead><tr><th>托管区域</th><th>状态</th><th>区域 ID</th></tr></thead><tbody>
         <tr v-for="zone in zones?.items || []" :key="zone.id" :class="{ 'dns-selected-row': zone.id === zoneId }"><td><button class="dns-zone-button" :aria-pressed="zone.id === zoneId" @click="chooseZone(zone.id)">{{ zone.name }}</button></td><td>{{ zone.paused ? '已暂停' : zone.status }}</td><td class="mono">{{ zone.id }}</td></tr>
       </tbody></table>
-      <p v-if="!zoneBusy && zones?.items.length === 0" class="empty">{{ zones?.cacheMiss ? '尚无区域缓存，请刷新当前区域页' : '没有匹配的可访问区域' }}</p>
+      <p v-if="loadingZones" class="meta" role="status">正在加载区域…</p>
+      <p v-else-if="zoneRefreshError" class="notice" role="status">{{ zoneRefreshError }}</p>
+      <p v-else-if="zones?.items.length === 0" class="empty">{{ zones?.cacheMiss ? '正在等待加载区域' : '没有匹配的可访问区域' }}</p>
     </div>
     <div v-if="zones?.checkedAt" class="section-title dns-page-footer"><span class="meta">{{ zones.stale ? '缓存需刷新' : '最近读取' }}：{{ new Date(zones.checkedAt).toLocaleString() }} · {{ zones.totalCount }} 个可访问区域<span v-if="zones.truncated"> · 结果达到分页上限</span></span><div class="row"><button class="icon-button quiet" title="上一页" aria-label="上一页" :disabled="zonePage <= 1 || zoneBusy" @click="zonePage--"><ChevronLeft :size="18"/></button><span class="meta">{{ zones.page }} / {{ zoneMaxPage }}</span><button class="icon-button quiet" title="下一页" aria-label="下一页" :disabled="zonePage >= zoneMaxPage || zoneBusy" @click="zonePage++"><ChevronRight :size="18"/></button></div></div>
   </div></section>
@@ -387,7 +426,9 @@ const dialogTitle = computed(() => {
       <table class="dns-table"><thead><tr><th>名称</th><th>类型</th><th>内容</th><th>TTL</th><th>代理</th><th v-if="records?.items.some(item => item.priority !== undefined)">优先级</th><th>操作</th></tr></thead><tbody>
         <tr v-for="record in records?.items || []" :key="record.id"><td class="mono">{{ record.name }}</td><td>{{ record.type }}</td><td class="dns-content mono" :title="recordSummary(record)">{{ recordSummary(record) }}</td><td>{{ record.ttl === 1 ? '自动' : record.ttl }}</td><td>{{ ['A', 'AAAA', 'CNAME'].includes(record.type) ? record.proxied ? '已启用' : '关闭' : '不适用' }}</td><td v-if="records?.items.some(item => item.priority !== undefined)">{{ record.priority ?? '—' }}</td><td><div v-if="writeTypes.includes(record.type)" class="row dns-record-actions"><button class="icon-button quiet" :title="record.readOnly ? readOnlyMessage(record) : !record.fingerprint ? '请先刷新记录' : '编辑记录'" aria-label="编辑记录" :disabled="!canWrite || record.readOnly || !record.fingerprint" @click="openEdit(record)"><Pencil :size="17"/></button><button class="icon-button quiet danger" :title="record.readOnly ? readOnlyMessage(record) : '删除记录'" aria-label="删除记录" :disabled="!canWrite || record.readOnly || !record.fingerprint" @click="openDelete(record)"><Trash2 :size="17"/></button><span v-if="record.readOnly" class="meta" :title="readOnlyMessage(record)">只读</span></div><span v-else class="meta" :title="readOnlyMessage(record)">只读</span></td></tr>
       </tbody></table>
-      <p v-if="!recordBusy && records?.items.length === 0" class="empty">{{ records?.cacheMiss ? '尚无记录缓存，请刷新当前记录页' : '没有匹配的 DNS 记录' }}</p>
+      <p v-if="loadingRecords" class="meta" role="status">正在加载 DNS 记录…</p>
+      <p v-else-if="recordRefreshError" class="notice" role="status">{{ recordRefreshError }}</p>
+      <p v-else-if="records?.items.length === 0" class="empty">{{ records?.cacheMiss ? '正在等待加载 DNS 记录' : '没有匹配的 DNS 记录' }}</p>
     </div>
     <p v-else class="empty">选择上方区域以查看 DNS 记录。</p>
     <div v-if="records?.checkedAt" class="section-title dns-page-footer"><span class="meta">{{ records.stale ? '缓存需刷新' : '最近读取' }}：{{ new Date(records.checkedAt).toLocaleString() }} · {{ records.totalCount }} 条记录<span v-if="records.truncated"> · 结果达到分页上限</span></span><div class="row"><button class="icon-button quiet" title="上一页" aria-label="上一页" :disabled="recordPage <= 1 || recordBusy" @click="recordPage--"><ChevronLeft :size="18"/></button><span class="meta">{{ records.page }} / {{ recordMaxPage }}</span><button class="icon-button quiet" title="下一页" aria-label="下一页" :disabled="recordPage >= recordMaxPage || recordBusy" @click="recordPage++"><ChevronRight :size="18"/></button></div></div>

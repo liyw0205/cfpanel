@@ -98,6 +98,8 @@ const overview = await response.json();
 
 ## Cloudflare 账号与 DNS 管理
 
+区域/记录的 GET 只返回缓存。两个刷新 POST 可带 `automatic: true`，任务将标记为自动读取并沿用现有互斥、鉴权和日志保留规则；省略时为手动任务。前端在进入页面或切换查询时自动刷新缺失/较旧的缓存，同一查询至少间隔一分钟自动尝试，任务完成后重新 GET 缓存；该间隔为浏览器节流，不是服务端定时任务。
+
 `GET /api/cloudflare/accounts` 返回 `items`。每项包含本地 profile `id`、`name`、固定 Cloudflare `accountId`、授权状态和 `dnsToken` 状态；不会返回证书或 Token 明文。内置旧账号 ID 为 `legacy`，新 profile ID 为 32 位十六进制字符串。
 
 | 方法与路径 | 请求与响应 |
@@ -113,9 +115,9 @@ const overview = await response.json();
 | `PUT /api/cloudflare/accounts/{accountId}/dns-token` | `{ "token": "...", "revision": 0 }`；验证 Token 及区域账号归属后返回 `202 Task` |
 | `DELETE /api/cloudflare/accounts/{accountId}/dns-token` | `{ "confirm": true, "revision": 1 }`；仅清除本地 Token 和 DNS 缓存，返回 `202 Task`；有待核验写入时拒绝 |
 | `GET /api/cloudflare/accounts/{accountId}/zones?page=1&search=example.com` | 返回本地缓存的可访问区域分页；search 是完整区域名 |
-| `POST /api/cloudflare/accounts/{accountId}/zones/refresh` | `{ "page": 1, "search": "" }`；只读取当前区域页，返回 `202 Task` |
+| `POST /api/cloudflare/accounts/{accountId}/zones/refresh` | `{ "page": 1, "search": "", "automatic": false }`；只读取当前区域页，返回 `202 Task`；automatic 可选 |
 | `GET /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records?page=1&type=A&search=www.example.com` | 返回本地缓存的 DNS 记录分页；筛选条件按当前 zone 校验 |
-| `POST /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records/refresh` | `{ "page": 1, "search": "", "type": "" }`；只读取当前记录页，返回 `202 Task` |
+| `POST /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records/refresh` | `{ "page": 1, "search": "", "type": "", "automatic": false }`；只读取当前记录页，返回 `202 Task`；automatic 可选 |
 | `POST /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records` | `{ "input": { "type": "A", "name": "www", "content": "203.0.113.10", "ttl": 1, "proxied": false }, "page": 1 }`；创建后只读核验，返回 `202 Task` |
 | `PATCH /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records/{recordId}` | `{ "input": { ... }, "expectedFingerprint": "...", "page": 1 }`；重新读取旧记录并比对指纹后更新，返回 `202 Task` |
 | `DELETE /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records/{recordId}` | `{ "expectedFingerprint": "...", "confirm": true, "page": 1 }`；确认删除并核验远端已不存在，返回 `202 Task` |

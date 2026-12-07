@@ -10,9 +10,10 @@ import { rememberDownloadSource, savedDownloadSource } from '../downloadSource'
 
 type Source = { id: string; name: string }
 type Release = { tag_name: string; html_url?: string; body?: string; published_at?: string }
-const props = defineProps<{ target: 'cloudflared' | 'panel'; version: string; source: string; sources: Source[]; latestLabel: string; disabled?: boolean }>()
+const props = defineProps<{ target: 'cloudflared' | 'panel'; version: string; source: string; sources: Source[]; latestLabel: string; disabled?: boolean; initialReleases?: Release[] }>()
 const emit = defineEmits<{ 'update:version': [value: string]; 'update:source': [value: string]; releases: [items: Release[]] }>()
 const windowMode = ref(''), releases = ref<Release[]>([]), loading = ref(false), error = ref('')
+watch(() => props.initialReleases, items => { if (items) releases.value = items }, { immediate: true })
 const results = ref<Record<string, SourceTest>>({}), pending = ref<string[]>([])
 const sortedSources = computed(() => [...props.sources].sort((a, b) => {
   const score = (id: string) => results.value[id]?.ok ? results.value[id]!.latencyMs : Number.POSITIVE_INFINITY

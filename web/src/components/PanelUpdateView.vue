@@ -18,6 +18,8 @@ const checking = computed(() => props.checks.checking.value !== undefined)
 const selectedVersion = computed({ get: () => props.checks.selection.value, set: value => props.checks.select(value) })
 const state = ref<UpdateState>({ phase: 'idle' }), sources = ref<Source[]>([]), releases = ref<{ tag_name: string; html_url?: string; body?: string; published_at?: string }[]>([])
 const selectedSource = ref('direct'), error = ref(''), busy = ref(false), dialogOpen = ref(false), acknowledged = ref(false)
+const notesLoading = ref(false), notesError = ref('')
+let notesRequest: Promise<void> | undefined
 let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false, stateEpoch = 0, lastStateAt = 0, versionSyncNeeded = true
 let stateRequest: Promise<void> | undefined, stateAbort: AbortController | undefined
@@ -29,7 +31,13 @@ let restartID = '', stopRestartPolling: (() => void) | undefined
 watch([selectedVersion, () => props.channel], () => { error.value = ''; dialogOpen.value = false; acknowledged.value = false; check(false) })
 const channelLabels: Record<string, string> = { auto: '自动', stable: '稳定版', prerelease: '预发布版' }
 const latestLabel = computed(() => props.channel === 'stable' ? '最新稳定版' : props.channel === 'prerelease' ? '最新预发布版' : '当前渠道最新版本')
-const selectedRelease = computed(() => releases.value.find(release => release.tag_name === selectedVersion.value) || (!selectedVersion.value ? releases.value[0] : undefined))
+const selectedRelease = computed(() => {
+  const version = selectedVersion.value || info.value?.latest
+  if (version) return releases.value.find(release => release.tag_name === version)
+  return releases.value.find(release => props.channel === 'stable' ? !release.tag_name.includes('-') : props.channel === 'prerelease' ? release.tag_name.includes('-') : true)
+})
+watch([selectedVersion, () => info.value?.latest], () => { if (!selectedRelease.value) loadNotes() })
+watch(() => props.channel, () => loadNotes())
 const active = computed(() => activePanelUpdatePhases.includes(state.value.phase) || !!state.value.recoveryPending)
 const canInstall = computed(() => stateReady.value && !syncError.value && !restartError.value && !reconnecting.value && !checking.value && props.checks.verified.value && !active.value && !!info.value?.available && !!info.value?.installable && !info.value.stale && !info.value.error && info.value.current === observedVersion.value)
 const downloadBytes = computed(() => Math.max(0, state.value.bytes || 0))
@@ -54,6 +62,17 @@ async function load() {
     if (!disposed) sources.value = s.items
   } catch (e) { if (!disposed) error.value = e instanceof Error ? e.message : String(e) }
   finally { busy.value = false }
+}
+function loadNotes(): Promise<void> {
+  if (notesRequest) return notesRequest
+  if (disposed) return Promise.resolve()
+  notesLoading.value = true; notesError.value = ''
+  const pending = request<{ items: typeof releases.value }>('panel-update/releases').then(result => {
+    if (!disposed) releases.value = result.items
+  }).catch(() => { if (!disposed) notesError.value = '更新说明暂时无法加载' })
+    .finally(() => { notesRequest = undefined; notesLoading.value = false })
+  notesRequest = pending
+  return pending
 }
 async function check(force = true) {
   if (disposed || busy.value || active.value || reconnecting.value || restartError.value) return
@@ -159,7 +178,7 @@ function beginPolling() {
     if (document.visibilityState === 'visible' && (active.value || Date.now() - lastStateAt >= 5000)) refreshState()
   }, 1000)
 }
-onMounted(() => { load().then(() => check(false)); refreshState(); beginPolling(); document.addEventListener('visibilitychange', syncVisible) })
+onMounted(() => { load().then(() => check(false)); loadNotes(); refreshState(); beginPolling(); document.addEventListener('visibilitychange', syncVisible) })
 onUnmounted(() => { disposed = true; stateEpoch++; if (timer) clearInterval(timer); stopRestartPolling?.(); requests.forEach(controller => controller.abort()); document.removeEventListener('visibilitychange', syncVisible) })
 </script>
 
@@ -178,7 +197,9 @@ onUnmounted(() => { disposed = true; stateEpoch++; if (timer) clearInterval(time
   </section>
   <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>CFPanel 发布</h2><button class="quiet" :disabled="busy || checking || active || reconnecting || !!restartError" @click="check()"><RefreshCw :size="17"/>{{ checking ? '正在检查' : '检查更新' }}</button></div>
-    <DownloadPicker target="panel" v-model:version="selectedVersion" v-model:source="selectedSource" :sources="sources" :latest-label="latestLabel" :disabled="busy || checking || active || reconnecting || !!restartError" :key="channel" @releases="releases = $event"/>
+    <DownloadPicker target="panel" v-model:version="selectedVersion" v-model:source="selectedSource" :sources="sources" :initial-releases="releases" :latest-label="latestLabel" :disabled="busy || checking || active || reconnecting || !!restartError" :key="channel" @releases="releases = $event; notesError = ''"/>
+    <p v-if="notesLoading && !selectedRelease" class="meta" role="status">正在加载更新说明…</p>
+    <div v-else-if="notesError" class="row"><p class="notice" role="status">{{ notesError }}</p><button class="icon-button quiet" title="重试加载更新说明" aria-label="重试加载更新说明" @click="loadNotes"><RefreshCw :size="17"/></button></div>
     <section v-if="selectedRelease" class="release-notes" aria-live="polite"><div class="section-title"><h3>{{ selectedRelease.tag_name }} 更新说明</h3><a v-if="selectedRelease.html_url" :href="selectedRelease.html_url" target="_blank" rel="noreferrer">GitHub Release</a></div><p v-if="selectedRelease.published_at" class="meta">{{ new Date(selectedRelease.published_at).toLocaleString() }}</p><pre v-if="selectedRelease.body">{{ selectedRelease.body }}</pre><p v-else class="empty">此版本没有发布说明。</p></section>
     <dl v-if="info" class="details"><div><dt>当前版本</dt><dd>{{ info.current }}</dd></div><div><dt>{{ selectedVersion ? '所选版本' : '最新版本' }}</dt><dd>{{ info.latest || '无可访问发布' }}</dd></div><div><dt>检查时间</dt><dd>{{ info.checkedAt ? new Date(info.checkedAt).toLocaleString() : '未检查' }}<span v-if="!checks.verified.value" class="badge interrupted">上次结果</span></dd></div><div v-if="info.url"><dt>发布页</dt><dd><a :href="info.url" target="_blank" rel="noreferrer">查看发布说明</a></dd></div></dl>
     <p v-if="checkError" class="notice" role="status">{{ info ? '暂时无法检查更新，保留上次结果，稍后自动重试。' : '暂时无法检查更新，稍后自动重试。' }}</p>
