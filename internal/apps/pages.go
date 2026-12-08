@@ -34,7 +34,7 @@ type PagesIntent struct {
 }
 
 func parsePagesRecord(file string, record Record) (Record, error) {
-	if record.Schema != 8 || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
+	if (record.Schema < 8 || record.Schema > 9) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
 		return Record{}, ErrRecord
 	}
 	intent := record.Pages
@@ -52,6 +52,9 @@ func parsePagesRecord(file string, record Record) (Record, error) {
 			return Record{}, ErrRecord
 		}
 	} else if intent.Branch != "" || intent.Environment != "" || intent.Marker != "" || intent.DeploymentID != "" || intent.ArtifactSHA256 != "" {
+		return Record{}, ErrRecord
+	}
+	if record.PagesDomainIntent != nil && (record.Schema < 9 || record.Status != "ready" && record.Status != "failed" || !validPagesDomainIntent(record.PagesDomainIntent) || record.PagesDomainIntent.ProjectID != intent.ProjectID) {
 		return Record{}, ErrRecord
 	}
 	return record, nil
@@ -135,6 +138,11 @@ func (m *Manager) savePages(record *Record, credential Credential, first bool) e
 				return err
 			}
 		}
+		if record.Schema >= 9 && m.BeforePagesDomainWrite != nil {
+			if err := m.BeforePagesDomainWrite(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		if !first {
 			next.Revision++
@@ -153,6 +161,7 @@ func (m *Manager) savePages(record *Record, credential Credential, first bool) e
 		*record = next
 		delete(m.cache, record.ProfileID+":pages")
 		delete(m.pages, record.ProfileID+":"+record.Name)
+		delete(m.pagesDomains, record.ProfileID+":"+record.Name)
 		return nil
 	})
 }
@@ -186,6 +195,9 @@ func (m *Manager) CreatePages(ctx context.Context, id, name, branch string, run 
 	if err != nil {
 		return Record{}, err
 	}
+	if previous != nil && previous.PagesDomainIntent != nil {
+		return Record{}, ErrPagesDomainPending
+	}
 	if previous != nil && previous.Status != "failed" {
 		return Record{}, ErrPagesPending
 	}
@@ -193,6 +205,7 @@ func (m *Manager) CreatePages(ctx context.Context, id, name, branch string, run 
 	record := Record{Schema: 8, ProfileID: id, AccountID: profile.AccountID, Provider: "pages", Name: name, Ownership: "created", Status: "deploying", TaskID: run.ID(), Revision: 1, Fingerprint: strings.Repeat("0", 64), Pages: &PagesIntent{Kind: "create", ProductionBranch: branch, Submitted: true, StartedAt: now}, CreatedAt: now, UpdatedAt: now}
 	if previous != nil {
 		record.Revision, record.CreatedAt = previous.Revision, previous.CreatedAt
+		record.Schema = max(record.Schema, previous.Schema)
 	}
 	if err := run.Phase("creating_pages_project", false); err != nil {
 		return Record{}, err
@@ -247,10 +260,14 @@ func (m *Manager) AdoptPages(ctx context.Context, id, name, fingerprint string, 
 	if previous != nil && (previous.Revision != revision || !acknowledge) {
 		return Record{}, ErrPagesPending
 	}
+	if previous != nil && previous.PagesDomainIntent != nil {
+		return Record{}, ErrPagesDomainPending
+	}
 	now := time.Now().UTC()
 	record := Record{Schema: 8, ProfileID: id, AccountID: profile.AccountID, Provider: "pages", Name: name, Ownership: "adopted", Status: "ready", Revision: 1, Fingerprint: fingerprint, Pages: &PagesIntent{Kind: "adopt", ProjectID: project.ID, ProductionBranch: project.ProductionBranch, StartedAt: now}, CreatedAt: now, UpdatedAt: now}
 	if previous != nil {
 		record.Revision, record.CreatedAt, record.Ownership = previous.Revision, previous.CreatedAt, previous.Ownership
+		record.Schema = max(record.Schema, previous.Schema)
 	}
 	err = m.savePages(&record, credential, previous == nil)
 	return record, err
@@ -353,6 +370,9 @@ func (m *Manager) DeployPages(ctx context.Context, id, name, branch, environment
 	}
 	if record == nil || record.Revision != revision {
 		return Record{}, ErrRevision
+	}
+	if record.PagesDomainIntent != nil {
+		return Record{}, ErrPagesDomainPending
 	}
 	if record.Status != "ready" && record.Status != "failed" {
 		return Record{}, ErrPagesPending
@@ -461,6 +481,9 @@ func (m *Manager) ForgetPages(ctx context.Context, id, name string, revision int
 		if record == nil || record.Revision != revision {
 			return ErrRevision
 		}
+		if record.PagesDomainIntent != nil {
+			return ErrPagesDomainPending
+		}
 		if record.Status != "ready" && record.Status != "failed" {
 			return ErrPagesPending
 		}
@@ -473,6 +496,7 @@ func (m *Manager) ForgetPages(ctx context.Context, id, name string, revision int
 		}
 		_ = m.Store.Remove(path.Dir(file))
 		delete(m.pages, id+":"+name)
+		delete(m.pagesDomains, id+":"+name)
 		delete(m.cache, id+":pages")
 		return nil
 	})

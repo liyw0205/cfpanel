@@ -46,28 +46,30 @@ type Snapshot struct {
 }
 
 type Manager struct {
-	Store                 *store.Store
-	Accounts              *cloudflared.AccountRegistry
-	Client                *cloudflareapi.Client
-	BeforeWrite           func() error
-	BeforeGlobalWrite     func() error
-	BeforeRecordWrite     func() error
-	BeforeDomainWrite     func() error
-	BeforeWorkerUpdate    func() error
-	BeforeWorkerBundle    func() error
-	BeforeWorkerResources func() error
-	BeforeWorkerAccess    func() error
-	BeforeWorkerDelete    func() error
-	BeforeWorkerHistory   func() error
-	BeforePagesWrite      func() error
-	mu                    sync.Mutex
-	cache                 map[string]Snapshot
-	workers               map[string]WorkerSnapshot
-	domains               map[string]WorkerDomainsSnapshot
-	zones                 map[string]WorkerZonesSnapshot
-	access                map[string]WorkerAccessSnapshot
-	deletions             map[string]WorkerDeleteSnapshot
-	pages                 map[string]PagesSnapshot
+	Store                  *store.Store
+	Accounts               *cloudflared.AccountRegistry
+	Client                 *cloudflareapi.Client
+	BeforeWrite            func() error
+	BeforeGlobalWrite      func() error
+	BeforeRecordWrite      func() error
+	BeforeDomainWrite      func() error
+	BeforeWorkerUpdate     func() error
+	BeforeWorkerBundle     func() error
+	BeforeWorkerResources  func() error
+	BeforeWorkerAccess     func() error
+	BeforeWorkerDelete     func() error
+	BeforeWorkerHistory    func() error
+	BeforePagesWrite       func() error
+	BeforePagesDomainWrite func() error
+	mu                     sync.Mutex
+	cache                  map[string]Snapshot
+	workers                map[string]WorkerSnapshot
+	domains                map[string]WorkerDomainsSnapshot
+	zones                  map[string]WorkerZonesSnapshot
+	access                 map[string]WorkerAccessSnapshot
+	deletions              map[string]WorkerDeleteSnapshot
+	pages                  map[string]PagesSnapshot
+	pagesDomains           map[string]PagesDomainsSnapshot
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {
@@ -201,6 +203,7 @@ func (m *Manager) Configure(ctx context.Context, id, accountID, token, provider 
 			m.cache = map[string]Snapshot{}
 			m.workers = map[string]WorkerSnapshot{}
 			m.pages = nil
+			m.pagesDomains = nil
 		} else {
 			m.clearCacheLocked(id)
 		}
@@ -243,6 +246,7 @@ func (m *Manager) ClearGlobal(revision int64) error {
 	m.cache = map[string]Snapshot{}
 	m.workers = map[string]WorkerSnapshot{}
 	m.pages = nil
+	m.pagesDomains = nil
 	return nil
 }
 
@@ -328,6 +332,11 @@ func (m *Manager) clearCacheLocked(id string) {
 			delete(m.pages, key)
 		}
 	}
+	for key := range m.pagesDomains {
+		if strings.HasPrefix(key, id+":") {
+			delete(m.pagesDomains, key)
+		}
+	}
 }
 
 func (m *Manager) Invalidate() {
@@ -339,6 +348,7 @@ func (m *Manager) Invalidate() {
 	m.zones = nil
 	m.access = nil
 	m.pages = nil
+	m.pagesDomains = nil
 }
 
 func (m *Manager) Cached(id, provider string) (Snapshot, error) {

@@ -246,11 +246,28 @@ URI 请求示例：
 
 `PagesArtifact` 为 `{ "files": [{ "name": "index.html", "content": "PGgxPkhlbGxvPC9oMT4=" }] }`，content 是原始字节的标准 base64。最多 20,000 个文件、每个 25 MiB、原始总量 64 MiB，部署 JSON 请求上限 100 MiB。路径为产物根目录内的相对路径；禁止重复、越界、符号链接、文件目录冲突、依赖及源码入口。`_headers`/`_redirects` 单独提交，不进入资产 manifest。ZIP 的 root 只选择该子树，不执行源码或编译。上传请求有两分钟读取期限。
 
-项目摘要包含 `id`、`name`、`productionBranch`、`domains`、`source`、`hasFunctions`、`functionsKnown`、`fingerprint` 和 production/preview 的 `environments`。环境返回兼容日期/标记、变量名称/类型和资源数量，不返回变量值。`project.deployment` 是当前生产部署，顶层 `deployment` 是最近面板部署的核验结果；部署字段包括 `id`、`environment`、`url`、`created_on`、`latest_stage`。指纹覆盖身份、完整环境配置与当前部署 ID，阶段轮询不改变指纹。
+项目摘要包含 `id`、`name`、`productionBranch`、`domains`、`subdomain`（已核验的实际 pages.dev 主机名）、`source`、`hasFunctions`、`functionsKnown`、`fingerprint` 和 production/preview 的 `environments`。环境返回兼容日期/标记、变量名称/类型和资源数量，不返回变量值。`project.deployment` 是当前生产部署，顶层 `deployment` 是最近面板部署的核验结果；部署字段包括 `id`、`environment`、`url`、`created_on`、`latest_stage`。指纹覆盖身份、完整环境配置与当前部署 ID，阶段轮询不改变指纹。
 
 仅已管理、核验完成、无 Functions 的 Direct Upload 项目可部署；Git 集成或函数状态不明时拒绝。生产部署的 branch 必须等于 productionBranch，预览必须不同。上传前后复核指纹，不提交 deployment_configs，保留两环境设置。远端 deploy 阶段 success 才视为成功，返回 `deploymentVerified: true`；build success 不算完成。
 
-所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 记录使用 record 8、首次写入升级 config schema 12；配置备份包含记录但不含静态产物。Pages 变量编辑、域名变更、远端删除及编译 Functions 尚未开放。
+所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 基础记录使用 record 8、首次写入升级 config schema 12；配置备份包含记录但不含静态产物。Pages 变量编辑、远端删除及编译 Functions 尚未开放。
+
+### Pages 域名
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/apps/accounts/{id}/pages/{name}/domains` | 本地缓存 `{ items, record?, checkedAt, cacheMiss, stale }`；不请求 Cloudflare |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/refresh` | `{ "automatic": false }`；完整读取域名并核验当前 intent，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/attach` | `confirmName`、当前记录 `revision`、项目 `projectFingerprint`、`hostname`；返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/detach` | 同上，另需域名 `fingerprint` 与等于 hostname 的 `confirmHostname`；返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/retry` | 与 detach 相同；明确发起重新验证，不改 DNS，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/acknowledge` | `confirmName`、当前记录 `revision`；只读核对后接受当前状态，返回 `202 Task` |
+
+`items` 包含域名 `id`、`domainId`、`name`、`status`、`createdAt`、`fingerprint`，以及可选 `zoneId`、`certificateAuthority`、`validationStatus`、`validationMethod`、`verificationStatus`、`txtName`、`txtValue`。指纹覆盖域名关联身份，不因正常验证状态推进变化；不返回上游 error_message 或未知字段。所有列表分页必须完整，失败不返回部分结果。
+
+变更要求接管的 ready/failed 项目及相同远端 Project ID；支持 Git/Functions 项目。写入使用应用有效 Token，仅调用 Pages domains，不调用 DNS CRUD。`dnsChanged: false` 表示面板未提交 DNS 修改，不保证 Cloudflare 平台内部没有变化。添加/重新验证回读关联后返回 `verified: true`、`domainStatus` 和 `activationPending`；关联已保存但状态不是 active 时不声明域名已生效。
+
+首次域名变更升级 config schema 13 / Pages record 9，独立 `record.pagesDomainIntent` 保存 action、projectId、hostname、fingerprint、accepted、taskId、startedAt，保留既有部署意图和状态。不确定时 `partial` + `verifyRequired: true`，阻止部署、接管、解除本机管理及其他域名写入。刷新仅在同一项目和已接受的域名身份匹配时结束添加/重新验证保护；解绑通过完整列表证明不存在。未接受的同名添加不自动认领，须明确 acknowledge；项目被同名重建时不自动核验或接受。任务 kind 为 `apps.pages.domains.refresh/attach/detach/retry/acknowledge`，归应用日志；备份恢复不重放。
 
 ## 隧道
 

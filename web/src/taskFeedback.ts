@@ -21,6 +21,7 @@ export const taskNames: Record<string, string> = {
   'apps.worker.create': '创建 Worker', 'apps.worker.refresh': '读取 Worker 配置', 'apps.worker.adopt': '接管 Worker',
   'apps.worker.forget': '解除 Worker 本机管理',
   'apps.pages.create': '创建 Pages 项目', 'apps.pages.refresh': '刷新 Pages 状态', 'apps.pages.adopt': '接管 Pages 项目', 'apps.pages.forget': '解除 Pages 本机管理', 'apps.pages.deploy': '部署 Pages 产物',
+  'apps.pages.domains.refresh': '刷新 Pages 域名', 'apps.pages.domains.attach': '添加 Pages 域名', 'apps.pages.domains.detach': '解除 Pages 域名', 'apps.pages.domains.retry': '重新验证 Pages 域名', 'apps.pages.domains.acknowledge': '确认 Pages 域名状态',
   'apps.worker.delete': '删除远端 Worker', 'apps.worker.deletion.refresh': '核对 Worker 删除状态', 'apps.worker.deletion.acknowledge': '接受 Worker 删除状态',
   'apps.worker.update': '更新 Worker 代码与变量',
   'apps.worker.domains.refresh': '刷新 Worker 域名', 'apps.worker.zones.refresh': '刷新 Worker 区域',
@@ -49,6 +50,7 @@ const successMessages: Record<string, string> = {
   'apps.worker.create': 'Worker 创建并核验成功', 'apps.worker.refresh': 'Worker 配置读取成功', 'apps.worker.adopt': 'Worker 接管成功',
   'apps.worker.forget': '解除本机管理成功，远端 Worker 保留',
   'apps.pages.create': 'Pages 项目创建成功', 'apps.pages.refresh': 'Pages 状态刷新成功', 'apps.pages.adopt': 'Pages 项目接管成功', 'apps.pages.forget': '解除本机管理成功，远端 Pages 保留', 'apps.pages.deploy': 'Pages 部署并核验成功',
+  'apps.pages.domains.refresh': 'Pages 域名刷新成功', 'apps.pages.domains.attach': 'Pages 域名添加并核验成功', 'apps.pages.domains.detach': 'Pages 域名解除成功，DNS 记录保留', 'apps.pages.domains.retry': 'Pages 域名重新验证提交成功', 'apps.pages.domains.acknowledge': '当前 Pages 域名状态确认成功',
   'apps.worker.delete': 'Worker 删除并核验成功，KV/D1/R2 数据保留', 'apps.worker.deletion.refresh': 'Worker 删除范围与状态读取成功', 'apps.worker.deletion.acknowledge': '当前状态接受成功，未重复删除',
   'apps.worker.update': 'Worker 更新并核验成功',
   'apps.worker.domains.refresh': 'Worker 域名刷新成功', 'apps.worker.zones.refresh': '可用区域刷新成功',
@@ -71,6 +73,7 @@ function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
   if (task.result?.verifyRequired === true) return { kind: 'alert', message: `${name}已提交，但远端结果尚未核验，请刷新应用并查看日志；不要重复提交。` }
   if (task.state === 'succeeded') {
+    if (task.result?.activationPending === true) return { kind: 'status', message: `${name}提交并核验成功，域名仍待 DNS 或证书验证。` }
     if (task.result?.needsReview === true) return { kind: 'alert', message: `${name}完成，但结果仍需人工核验，请查看日志。` }
     if (task.result?.cacheRefreshed === false) return { kind: 'alert', message: `${name}已核验成功，但本地记录缓存未刷新，请手动刷新记录。` }
     if (typeof task.result?.dnsError === 'string' && task.result.dnsError) {

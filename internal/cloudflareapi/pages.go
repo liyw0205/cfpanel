@@ -73,6 +73,7 @@ type PagesProject struct {
 	ProductionBranch string                      `json:"productionBranch"`
 	CreatedAt        string                      `json:"createdAt"`
 	Domains          []string                    `json:"domains"`
+	Subdomain        string                      `json:"subdomain,omitempty"`
 	Source           string                      `json:"source"`
 	Deployment       *PagesDeployment            `json:"deployment,omitempty"`
 	HasFunctions     bool                        `json:"hasFunctions"`
@@ -112,6 +113,7 @@ func (c *Client) ReadPagesProject(ctx context.Context, token, accountID, name st
 		ProductionBranch string   `json:"production_branch"`
 		CreatedAt        string   `json:"created_on"`
 		Domains          []string `json:"domains"`
+		Subdomain        string   `json:"subdomain"`
 		Source           *struct {
 			Type string `json:"type"`
 		} `json:"source"`
@@ -135,6 +137,13 @@ func (c *Client) ReadPagesProject(ctx context.Context, token, accountID, name st
 		return PagesProject{}, &Error{Status: 200}
 	}
 	project := PagesProject{ID: wire.ID, Name: name, ProductionBranch: wire.ProductionBranch, CreatedAt: wire.CreatedAt, Domains: wire.Domains, Source: "direct_upload", Environments: map[string]PagesEnvironment{}}
+	for _, candidate := range append([]string{wire.Subdomain}, wire.Domains...) {
+		hostname, err := NormalizeWorkerHostname(candidate)
+		if err == nil && hostname == candidate && strings.HasSuffix(hostname, ".pages.dev") {
+			project.Subdomain = hostname
+			break
+		}
+	}
 	if wire.Source != nil && wire.Source.Type != "" {
 		project.Source = wire.Source.Type
 	}

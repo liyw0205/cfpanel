@@ -181,6 +181,7 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 .worker-domain-list li > div { min-width: 0; overflow-wrap: anywhere; }
 .worker-domain-list .icon-button { flex-shrink: 0; }
 .worker-domain-list .action-link { overflow-wrap: anywhere; }
+.pages-domain-pane .action-link svg { flex-shrink: 0; }
 .worker-domain-pane > .action-link { max-width: 100%; overflow-wrap: anywhere; }
 .worker-domain-pane > .action-link svg { flex-shrink: 0; }
 .worker-domain-list li > .row { flex-shrink: 0; }

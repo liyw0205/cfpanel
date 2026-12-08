@@ -76,6 +76,16 @@ test('uncertain application writes warn against replay and direct the user to ve
   assert.match(result.message, /不要重复提交/);
 });
 
+test('Pages domain registration is distinct from DNS and certificate activation', () => {
+  for (const kind of ['apps.pages.domains.attach', 'apps.pages.domains.retry']) {
+    const result = createTaskFeedbackTracker().accept(task('succeeded', kind, kind, { result: { activationPending: true } }));
+    assert.equal(result.kind, 'status');
+    assert.match(result.message, /仍待 DNS 或证书验证/);
+    assert.doesNotMatch(result.message, /已生效/);
+    assert.equal(taskCategory(kind), 'applications');
+  }
+});
+
 test('DNS warnings stay visible even when the tunnel refresh succeeds', () => {
   const result = createTaskFeedbackTracker().accept(task('succeeded', 'cloudflare.refresh', 'dns-warning', { result: { dnsError: 'DNS query timed out or could not reach Cloudflare' } }));
   assert.equal(result.kind, 'alert');

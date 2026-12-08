@@ -9,18 +9,19 @@ import type { Task } from '../types'
 import type { PagesArtifact, PagesSnapshot } from '../appTypes'
 import EditorDialog from './EditorDialog.vue'
 import PagesArtifactInput from './PagesArtifactInput.vue'
+import PagesDomainsPane from './PagesDomainsPane.vue'
 
 const props = defineProps<{ accountId: string; projectName: string; tasks: Task[]; maintenance?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string] }>()
-const snapshot = ref<PagesSnapshot>(), tab = ref<'details' | 'deploy'>('details'), environment = ref('preview'), branch = ref('preview')
+const snapshot = ref<PagesSnapshot>(), tab = ref<'details' | 'deploy' | 'domains'>('details'), environment = ref('preview'), branch = ref('preview')
 const artifact = ref<PagesArtifact>({ files: [] }), confirmName = ref(''), acknowledge = ref(false), release = ref(false)
-const submitting = ref(false), reading = ref(false), inputBusy = ref(false), failed = ref(false)
+const submitting = ref(false), reading = ref(false), inputBusy = ref(false), domainBusy = ref(false), failed = ref(false)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
 const active = computed(() => props.tasks.find(task => task.targetId === `account:${props.accountId}` && activeTaskStates.includes(task.state)))
-const busy = computed(() => props.maintenance || submitting.value || reading.value || inputBusy.value || !!active.value)
+const busy = computed(() => props.maintenance || submitting.value || reading.value || inputBusy.value || domainBusy.value || !!active.value)
 const project = computed(() => snapshot.value?.project), record = computed(() => snapshot.value?.record)
 const pending = computed(() => record.value?.status === 'unknown' || record.value?.status === 'deploying')
-const canDeploy = computed(() => record.value && !pending.value && project.value?.source === 'direct_upload' && project.value.functionsKnown && !project.value.hasFunctions)
+const canDeploy = computed(() => record.value && !pending.value && !record.value.pagesDomainIntent && project.value?.source === 'direct_upload' && project.value.functionsKnown && !project.value.hasFunctions)
 const deployment = computed(() => snapshot.value?.deployment || project.value?.deployment)
 const stateLabels: Record<string, string> = { success: '成功', failure: '失败', canceled: '已取消', active: '进行中', idle: '等待中' }
 const status = computed(() => pending.value ? '操作待核验' : record.value?.status === 'failed' ? '最近操作失败' : !record.value ? '尚未接管' : record.value.ownership === 'created' ? '面板创建' : '已接管')
@@ -58,7 +59,7 @@ async function finish(task: Task) {
   if (disposed || finished.has(task.taskId)) return
   finished.add(task.taskId)
   if (task.kind === 'apps.pages.forget' && task.state === 'succeeded') { emit('close'); return }
-  failed.value = task.state !== 'succeeded'
+  failed.value = !task.kind.startsWith('apps.pages.domains.') && task.state !== 'succeeded'
   await load()
   if (task.kind !== 'apps.pages.refresh' && snapshot.value?.cacheMiss) setTimeout(() => { if (!disposed) void start('refresh', true) }, 0)
 }
@@ -71,7 +72,7 @@ watch(() => props.tasks, tasks => {
 }, { immediate: true })
 watch(environment, () => { confirmName.value = '' })
 function automatic() {
-  if (document.visibilityState !== 'visible' || busy.value || failed.value || Date.now() < automaticAt) return
+  if (document.visibilityState !== 'visible' || tab.value === 'domains' || busy.value || failed.value || Date.now() < automaticAt) return
   if (pending.value || snapshot.value?.stale || snapshot.value?.cacheMiss) void start('refresh', true)
 }
 onMounted(async () => { await load(); automatic(); timer = setInterval(automatic, 15000) })
@@ -83,8 +84,9 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
     <div class="tunnel-modes" role="tablist" aria-label="Pages 详情">
       <button role="tab" :aria-selected="tab === 'details'" :class="{ selected: tab === 'details' }" :disabled="busy" @click="tab = 'details'">项目</button>
       <button role="tab" :aria-selected="tab === 'deploy'" :class="{ selected: tab === 'deploy' }" :disabled="busy || !canDeploy" @click="tab = 'deploy'; confirmName = ''">部署</button>
+      <button role="tab" :aria-selected="tab === 'domains'" :class="{ selected: tab === 'domains' }" :disabled="busy || !project" @click="tab = 'domains'; confirmName = ''">域名</button>
     </div>
-    <div class="worker-detail-toolbar"><span class="meta" role="status">{{ status }}</span><button class="icon-button quiet" title="刷新 Pages 状态" aria-label="刷新 Pages 状态" :disabled="busy" @click="failed = false; start('refresh')"><RefreshCw :size="18"/></button></div>
+    <div class="worker-detail-toolbar"><span class="meta" role="status">{{ status }}</span><button v-if="tab !== 'domains'" class="icon-button quiet" title="刷新 Pages 状态" aria-label="刷新 Pages 状态" :disabled="busy" @click="failed = false; start('refresh')"><RefreshCw :size="18"/></button></div>
     <p v-if="failed" class="meta">状态暂未更新，可重新刷新；详情见日志。</p>
     <p v-if="!project && !failed" class="meta" role="status">正在读取 Pages 项目</p>
     <template v-if="project && tab === 'details'">
@@ -99,6 +101,7 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
         <label>输入完整名称确认接管<input v-model="confirmName" :disabled="busy" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
         <button class="primary" :disabled="busy || confirmName !== projectName || pending && !acknowledge"><Check :size="18"/>{{ pending ? '接受当前状态' : '接管项目' }}</button>
       </form>
+      <p v-else-if="record.pagesDomainIntent" class="notice">域名操作仍待核验，请在域名页核对当前状态。</p>
       <div v-else class="worker-adopt-form"><button v-if="!release" type="button" class="quiet" :disabled="busy" @click="release = true; confirmName = ''"><Unlink :size="18"/>解除本机管理</button><form v-else class="form-stack" @submit.prevent="start('forget')"><label>输入完整名称确认解除<input v-model="confirmName" :disabled="busy" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label><button class="danger" :disabled="busy || confirmName !== projectName"><Unlink :size="18"/>解除本机管理</button></form></div>
     </template>
     <form v-if="tab === 'deploy' && project" class="form-stack" @submit.prevent="start('deploy')">
@@ -109,5 +112,6 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
       <label>输入完整名称确认部署<input v-model="confirmName" :disabled="busy" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
       <button class="primary" :disabled="busy || !canDeploy || !!validatePagesFiles(artifact.files) || confirmName !== projectName || environment === 'preview' && (!branch || branch === project.productionBranch)"><Upload :size="18"/>{{ environment === 'production' ? '部署到生产' : '部署到预览' }}</button>
     </form>
+    <PagesDomainsPane v-if="tab === 'domains' && project" :account-id="accountId" :project-name="projectName" :project="project" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
   </EditorDialog>
 </template>

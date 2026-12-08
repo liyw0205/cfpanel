@@ -33,24 +33,25 @@ var (
 func ValidFingerprint(value string) bool { return recordIDPattern.MatchString(value) }
 
 type Record struct {
-	Schema       int                 `json:"schema"`
-	ProfileID    string              `json:"profileId"`
-	AccountID    string              `json:"accountId"`
-	Provider     string              `json:"provider"`
-	Name         string              `json:"name"`
-	Ownership    string              `json:"ownership"`
-	Status       string              `json:"status,omitempty"`
-	TaskID       string              `json:"taskId,omitempty"`
-	Revision     int64               `json:"revision"`
-	Fingerprint  string              `json:"fingerprint"`
-	Intent       *WorkerIntent       `json:"intent,omitempty"`
-	DomainIntent *WorkerDomainIntent `json:"domainIntent,omitempty"`
-	AccessIntent *WorkerAccessIntent `json:"accessIntent,omitempty"`
-	DeleteIntent *WorkerDeleteIntent `json:"deleteIntent,omitempty"`
-	Update       *WorkerUpdateState  `json:"update,omitempty"`
-	Pages        *PagesIntent        `json:"pages,omitempty"`
-	CreatedAt    time.Time           `json:"createdAt"`
-	UpdatedAt    time.Time           `json:"updatedAt"`
+	Schema            int                 `json:"schema"`
+	ProfileID         string              `json:"profileId"`
+	AccountID         string              `json:"accountId"`
+	Provider          string              `json:"provider"`
+	Name              string              `json:"name"`
+	Ownership         string              `json:"ownership"`
+	Status            string              `json:"status,omitempty"`
+	TaskID            string              `json:"taskId,omitempty"`
+	Revision          int64               `json:"revision"`
+	Fingerprint       string              `json:"fingerprint"`
+	Intent            *WorkerIntent       `json:"intent,omitempty"`
+	DomainIntent      *WorkerDomainIntent `json:"domainIntent,omitempty"`
+	AccessIntent      *WorkerAccessIntent `json:"accessIntent,omitempty"`
+	DeleteIntent      *WorkerDeleteIntent `json:"deleteIntent,omitempty"`
+	Update            *WorkerUpdateState  `json:"update,omitempty"`
+	Pages             *PagesIntent        `json:"pages,omitempty"`
+	PagesDomainIntent *PagesDomainIntent  `json:"pagesDomainIntent,omitempty"`
+	CreatedAt         time.Time           `json:"createdAt"`
+	UpdatedAt         time.Time           `json:"updatedAt"`
 }
 
 type WorkerIntent struct {
@@ -88,7 +89,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if record.Provider == "pages" {
 		return parsePagesRecord(path, record)
 	}
-	if record.Pages != nil {
+	if record.Pages != nil || record.PagesDomainIntent != nil {
 		return Record{}, ErrRecord
 	}
 	status := record.Status
