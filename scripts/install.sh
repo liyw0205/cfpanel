@@ -16,8 +16,8 @@ fi
 version=${CFPANEL_VERSION:-}
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 action=${1:-install}
-[ "$#" -le 1 ] || fail 'Usage: install.sh [install|update|uninstall]'
-case "$action" in install|update|uninstall) ;; *) fail 'Usage: install.sh [install|update|uninstall]' ;; esac
+[ "$#" -le 1 ] || fail 'Usage: install.sh [install|update|uninstall|repair-updates]'
+case "$action" in install|update|uninstall|repair-updates) ;; *) fail 'Usage: install.sh [install|update|uninstall|repair-updates]' ;; esac
 
 case "$install_dir" in /*) ;; *) fail 'CFPANEL_INSTALL_DIR must be absolute.' ;; esac
 [ ! -L "$install_dir" ] || fail 'Installation directory cannot be a symbolic link.'
@@ -115,7 +115,7 @@ if [ "$action" = uninstall ]; then
     printf 'CFPanel uninstalled. Data and credentials preserved: %s\ncloudflared was not removed.\n' "$data_dir"
     exit 0
 fi
-if [ "$action" = update ]; then
+if [ "$action" = update ] || [ "$action" = repair-updates ]; then
     [ -f "$binary" ] && [ -x "$binary" ] || fail 'CFPanel is not installed; use install first.'
 fi
 if [ "$os" = Android ]; then
@@ -220,6 +220,18 @@ for file in LICENSE README.md THIRD_PARTY_NOTICES.md VERSION bin/cfpanel; do
     [ -f "$tmp/package/$file" ] && [ ! -L "$tmp/package/$file" ] || fail 'Invalid installation package file.'
 done
 [ "$(tr -d '\r\n' < "$tmp/package/VERSION")" = "$version" ] || fail 'Package version mismatch.'
+if [ "$action" = repair-updates ]; then
+    was_running=false
+    if [ -f "$data_dir/instance.json" ]; then was_running=true; fi
+    stop_panel
+    chmod 700 "$tmp/package/bin/cfpanel"
+    repair_status=0
+    "$tmp/package/bin/cfpanel" --data-dir "$data_dir" update-backups archive || repair_status=$?
+    if [ "$was_running" = true ]; then "$binary" --data-dir "$data_dir" start || fail 'Cannot restart old CFPanel after archiving; start it manually.'; fi
+    [ "$repair_status" -eq 0 ] || fail 'Backups were preserved; complete pending recovery before retrying.'
+    printf '旧版本未替换，更新备份已本地归档。现在可以返回面板再次更新。\n'
+    exit 0
+fi
 check_install_files
 mkdir -p "$install_dir/bin"
 if [ "$command_path" != "$binary" ]; then

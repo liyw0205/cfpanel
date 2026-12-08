@@ -17,7 +17,7 @@ export function taskCategory(kind: string): TaskCategory {
 
 export const taskNames: Record<string, string> = {
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
-  'apps.token.set': '设置应用 Token', 'apps.token.clear': '清除应用单独配置', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
+  'apps.token.set': '设置独立 Token', 'apps.token.clear': '清除独立 Token', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
   'apps.worker.create': '创建 Worker', 'apps.worker.refresh': '读取 Worker 配置', 'apps.worker.adopt': '接管 Worker',
   'apps.worker.forget': '解除 Worker 本机管理',
   'apps.pages.create': '创建 Pages 项目', 'apps.pages.refresh': '刷新 Pages 状态', 'apps.pages.adopt': '接管 Pages 项目', 'apps.pages.forget': '解除 Pages 本机管理', 'apps.pages.deploy': '部署 Pages 产物',
@@ -49,8 +49,8 @@ export const taskNames: Record<string, string> = {
   'backup.create': '创建配置备份', 'backup.upload': '导入配置备份', 'backup.restore': '恢复配置备份',
 }
 const successMessages: Record<string, string> = {
-  'cloudflare.api-token.set': '全局 Token 验证成功并保存', 'cloudflare.api-token.clear': '全局 Token 清除成功，单独配置保留',
-  'apps.token.set': '应用 Token 验证成功并保存', 'apps.token.clear': '应用单独配置清除成功', 'apps.account.bind': '账号身份绑定成功', 'apps.refresh': '应用列表刷新成功',
+  'cloudflare.api-token.set': '全局 Token 设置保存成功', 'cloudflare.api-token.clear': '全局 Token 清除成功，单独配置保留',
+  'apps.token.set': '独立 Token 设置保存成功', 'apps.token.clear': '独立 Token 清除成功', 'apps.account.bind': '账号身份绑定成功', 'apps.refresh': '应用列表刷新成功',
   'apps.worker.create': 'Worker 创建并核验成功', 'apps.worker.refresh': 'Worker 配置读取成功', 'apps.worker.adopt': 'Worker 接管成功',
   'apps.worker.forget': '解除本机管理成功，远端 Worker 保留',
   'apps.pages.create': 'Pages 项目创建成功', 'apps.pages.refresh': 'Pages 状态刷新成功', 'apps.pages.adopt': 'Pages 项目接管成功', 'apps.pages.forget': '解除本机管理成功，远端 Pages 保留', 'apps.pages.deploy': 'Pages 部署并核验成功',
@@ -65,7 +65,7 @@ const successMessages: Record<string, string> = {
   'apps.worker.routes.refresh': '路由刷新成功', 'apps.worker.routes.create': '路由添加并核验成功', 'apps.worker.routes.update': '路由修改并核验成功', 'apps.worker.routes.delete': '路由删除并核验成功', 'apps.worker.routes.acknowledge': '当前路由状态确认成功',
   'apps.worker.dev.refresh': 'workers.dev 状态刷新成功', 'apps.worker.dev.configure': 'workers.dev 设置保存并核验成功', 'apps.worker.dev.acknowledge': '当前 workers.dev 状态确认成功',
   'cloudflare.refresh': '刷新成功', 'cloudflare.dns': '域名同步成功', 'cloudflare.login': 'Cloudflare 授权成功',
-  'cloudflare.dns-token.set': 'DNS Token 验证成功并保存', 'cloudflare.dns-token.clear': 'DNS Token 清除成功',
+  'cloudflare.dns-token.set': 'DNS Token 设置保存成功', 'cloudflare.dns-token.clear': 'DNS Token 清除成功',
   'cloudflare.zones.refresh': '区域刷新成功', 'cloudflare.records.refresh': 'DNS 记录刷新成功',
   'cloudflare.records.create': 'DNS 记录创建并核验成功', 'cloudflare.records.update': 'DNS 记录修改并核验成功', 'cloudflare.records.delete': 'DNS 记录删除并核验成功',
   'cloudflare.records.verify': 'DNS 写入核验成功', 'cloudflare.records.dismiss': '本地 DNS 写入核验锁已成功解除',

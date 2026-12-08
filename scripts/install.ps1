@@ -1,7 +1,7 @@
 param(
     [string]$Version = "",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "CFPanel"),
-    [ValidateSet("Install", "Update", "Uninstall")]
+    [ValidateSet("Install", "Update", "Uninstall", "Repair-Updates")]
     [string]$Action = "Install",
     [string]$DataDir = ""
 )
@@ -84,7 +84,7 @@ if ($Action -eq "Uninstall") {
     Write-Host "cloudflared was not removed."
     return
 }
-if ($Action -eq "Update" -and -not (Test-Path -LiteralPath $binary)) { throw "CFPanel is not installed; use Install first." }
+if ($Action -in @("Update", "Repair-Updates") -and -not (Test-Path -LiteralPath $binary)) { throw "CFPanel is not installed; use Install first." }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $repo = "https://github.com/liyw0205/cfpanel"
 $architecture = $env:PROCESSOR_ARCHITEW6432
@@ -212,6 +212,23 @@ try {
     $package = Join-Path $tmp "package"
     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $tmp $archive), $package)
     if ((Get-Content -Raw (Join-Path $package "VERSION")).Trim() -cne $Version) { throw "Package version mismatch." }
+    if ($Action -eq "Repair-Updates") {
+        $wasRunning = Test-Path -LiteralPath (Join-Path $DataDir "instance.json")
+        Stop-InstalledPanel
+        $repairStatus = 0
+        try {
+            & (Join-Path $package "bin/cfpanel.exe") --data-dir $DataDir update-backups archive
+            $repairStatus = $LASTEXITCODE
+        } finally {
+            if ($wasRunning) {
+                & $binary --data-dir $DataDir start
+                if ($LASTEXITCODE -ne 0) { throw "Cannot restart old CFPanel; start it manually." }
+            }
+        }
+        if ($repairStatus -ne 0) { throw "Backups preserved; finish pending recovery before retrying." }
+        Write-Host "Old binary preserved. Backups archived locally; retry the update in the panel."
+        return
+    }
     Assert-InstallationFiles
     New-Item -ItemType Directory -Force -Path $bin | Out-Null
     $staged = Join-Path $bin (".cfpanel-install-" + [Guid]::NewGuid().ToString("N") + ".exe")

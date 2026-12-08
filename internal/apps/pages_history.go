@@ -33,7 +33,7 @@ func (m *Manager) CachedPagesHistory(id, name, environment string, page int) (Pa
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, credential, _, _, err := m.resolve(id)
+	_, credential, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return PagesHistorySnapshot{}, err
 	}
@@ -58,7 +58,7 @@ func (m *Manager) CachedPagesLogs(id, name, deploymentID string) (PagesLogsSnaps
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, credential, _, _, err := m.resolve(id)
+	_, credential, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return PagesLogsSnapshot{}, err
 	}
@@ -78,7 +78,7 @@ func (m *Manager) CachedPagesLogs(id, name, deploymentID string) (PagesLogsSnaps
 }
 
 func (m *Manager) pagesHistoryIdentity(id, name, accountID, projectID string, credential Credential) error {
-	profile, current, _, _, err := m.resolve(id)
+	profile, current, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func (m *Manager) pagesHistoryIdentity(id, name, accountID, projectID string, cr
 }
 
 func (m *Manager) RefreshPagesHistory(ctx context.Context, id, name, environment string, page int) (PagesHistorySnapshot, error) {
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return PagesHistorySnapshot{}, err
 	}
@@ -129,7 +129,7 @@ func (m *Manager) RefreshPagesHistory(ctx context.Context, id, name, environment
 }
 
 func (m *Manager) RefreshPagesLogs(ctx context.Context, id, name, deploymentID string) (PagesLogsSnapshot, error) {
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return PagesLogsSnapshot{}, err
 	}

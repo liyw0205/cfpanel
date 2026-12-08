@@ -325,6 +325,9 @@ func captureData(s *store.Store, plan Plan) (*DataBackup, error) {
 	if !updateIDPattern.MatchString(plan.ID) {
 		return nil, errors.New("invalid update data backup identifier")
 	}
+	if _, err := archiveDataBackups(s, plan.ID); err != nil {
+		return nil, err
+	}
 	entries, err := boundedEntries(s, "updates/cfpanel")
 	if err != nil {
 		return nil, err

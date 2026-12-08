@@ -117,7 +117,7 @@ func (m *Manager) CachedPages(id, name string) (PagesSnapshot, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	profile, credential, _, _, err := m.resolve(id)
+	profile, credential, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return PagesSnapshot{}, err
 	}
@@ -140,7 +140,7 @@ func (m *Manager) savePages(record *Record, credential Credential, first bool) e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.Accounts.WithProfile(record.ProfileID, func() error {
-		profile, current, _, _, err := m.resolve(record.ProfileID)
+		profile, current, _, _, err := m.resolveFor(record.ProfileID, "pages")
 		if err != nil {
 			return err
 		}
@@ -232,7 +232,7 @@ func (m *Manager) CreatePages(ctx context.Context, id, name, branch string, run 
 	if !cloudflareapi.ValidPagesName(name) || !cloudflareapi.ValidPagesBranch(branch) {
 		return Record{}, ErrInput
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return Record{}, err
 	}
@@ -302,7 +302,7 @@ func (m *Manager) AdoptPages(ctx context.Context, id, name, fingerprint string, 
 	if !ValidFingerprint(fingerprint) {
 		return Record{}, ErrInput
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return Record{}, err
 	}
@@ -344,7 +344,7 @@ func matchesPagesDeployment(intent *PagesIntent, deployment cloudflareapi.PagesD
 }
 
 func (m *Manager) RefreshPages(ctx context.Context, id, name string) (PagesSnapshot, error) {
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return PagesSnapshot{}, err
 	}
@@ -429,7 +429,7 @@ func (m *Manager) RefreshPages(ctx context.Context, id, name string) (PagesSnaps
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	currentProfile, current, _, _, err := m.resolve(id)
+	currentProfile, current, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return PagesSnapshot{}, err
 	}
@@ -452,7 +452,7 @@ func (m *Manager) DeployPages(ctx context.Context, id, name, branch, environment
 	if !cloudflareapi.ValidPagesBranch(branch) || environment != "production" && environment != "preview" || !ValidFingerprint(fingerprint) || cloudflareapi.ValidatePagesArtifact(artifact) != nil {
 		return Record{}, cloudflareapi.ErrPagesArtifact
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return Record{}, err
 	}
@@ -561,14 +561,14 @@ func (m *Manager) DeployPages(ctx context.Context, id, name, branch, environment
 }
 
 func (m *Manager) ForgetPages(ctx context.Context, id, name string, revision int64) error {
-	_, credential, err := m.workerCredential(id)
+	_, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.Accounts.WithProfile(id, func() error {
-		_, current, _, _, err := m.resolve(id)
+		_, current, _, _, err := m.resolveFor(id, "pages")
 		if err != nil {
 			return err
 		}

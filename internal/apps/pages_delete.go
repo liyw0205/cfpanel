@@ -40,7 +40,7 @@ func (m *Manager) CachedPagesDelete(id, name string) (PagesDeleteSnapshot, error
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, credential, _, _, err := m.resolve(id)
+	_, credential, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return PagesDeleteSnapshot{}, err
 	}
@@ -63,7 +63,7 @@ func (m *Manager) RefreshPagesDelete(ctx context.Context, id, name string) (Page
 	if !cloudflareapi.ValidPagesName(name) {
 		return PagesDeleteSnapshot{}, ErrInput
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return PagesDeleteSnapshot{}, err
 	}
@@ -93,7 +93,7 @@ func (m *Manager) RefreshPagesDelete(ctx context.Context, id, name string) (Page
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	err = m.Accounts.WithProfile(id, func() error {
-		currentProfile, current, _, _, err := m.resolve(id)
+		currentProfile, current, _, _, err := m.resolveFor(id, "pages")
 		if err != nil {
 			return err
 		}
@@ -142,7 +142,7 @@ func (m *Manager) DeletePages(ctx context.Context, id, name string, request Page
 	if !cloudflareapi.ValidPagesName(name) || request.ConfirmName != name || request.Revision < 1 || !ValidFingerprint(request.Fingerprint) {
 		return result, ErrInput
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return result, err
 	}
@@ -193,7 +193,7 @@ func (m *Manager) DeletePages(ctx context.Context, id, name string, request Page
 		checkErr = ErrPagesDrift
 	}
 	if checkErr == nil {
-		currentProfile, currentToken, err := m.workerCredential(id)
+		currentProfile, currentToken, err := m.pagesCredential(id)
 		checkErr = err
 		if err == nil && (currentProfile.AccountID != profile.AccountID || tokenFingerprint(currentToken) != tokenFingerprint(credential)) {
 			checkErr = ErrRevision
@@ -227,7 +227,7 @@ func (m *Manager) AcknowledgePagesDelete(ctx context.Context, id, name string, r
 	if !cloudflareapi.ValidPagesName(name) || request.ConfirmName != name || request.Revision < 1 || !ValidFingerprint(request.Fingerprint) {
 		return result, ErrInput
 	}
-	_, credential, err := m.workerCredential(id)
+	_, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return result, err
 	}

@@ -4,8 +4,9 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
   view.setDefaultTimeout(6000);
   view.on('pageerror', error => errors.push(error.message));
   const identity = 'a'.repeat(32), now = new Date().toISOString();
-  const global = { configured: true, revision: 1, source: 'global', verifiedService: 'workers', accountId: identity };
-  const account = { id: 'legacy', name: '测试账号', accountId: identity, configured: true, revision: 0, source: 'global', override: false };
+  const global = { configured: true, revision: 1, source: 'global', verifiedService: 'workers', accountId: identity, services: ['dns', 'pages', 'workers'] };
+  const tokens = Object.fromEntries(['workers', 'pages'].map(service => [service, { configured: true, saved: false, enabled: false, revision: 0, effectiveRevision: 1, source: 'global' }]));
+  const account = { id: 'legacy', name: '测试账号', accountId: identity, configured: true, revision: 0, source: 'global', override: false, tokens };
   let tasks = [], sequence = 0, caches = new Map(), failRefresh = false;
   const profile = () => ({ ...account, state: 'missing', certificatePresent: false, dnsToken: { configured: global.configured, source: 'global', state: 'unverified', revision: global.revision } });
   const check = (ok, message) => { if (!ok) throw new Error(message); };
@@ -23,7 +24,7 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
     if (method === 'GET') {
       if (path === 'auth/state') return send({ setupRequired: false });
       if (path === 'auth/session') return send({ csrf: 'fixture' });
-      if (path === 'status') return send({ instanceId: 'apps-fixture', version: 'v0.12.4', port: 19119, startedAt: now });
+      if (path === 'status') return send({ instanceId: 'apps-fixture', version: 'v0.30.0', port: 19119, startedAt: now });
       if (path === 'config') return send({ cloudflared: { binaryMode: 'managed' }, runtime: { mode: 'process' }, tunnelDefaults: {}, update: { channel: 'stable' } });
       if (path === 'cloudflared/status') return send({ usable: false });
       if (path === 'cloudflare/status') return send(profile());
@@ -31,7 +32,7 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
       if (path === 'tasks') return send({ items: tasks });
       if (path === 'tunnels') return send({ items: [], stale: false, checkedAt: now });
       if (path === 'update/sources') return send({ items: [] });
-      if (path === 'panel-update') return send({ current: 'v0.12.4', latest: 'v0.12.4', available: false, stale: false });
+      if (path === 'panel-update') return send({ current: 'v0.30.0', latest: 'v0.30.0', available: false, stale: false });
       if (path === 'panel-update/history') return send({ items: [] });
       if (path === 'apps/accounts') return send({ items: [account], global });
       if (path === 'apps/accounts/legacy/applications') return send(caches.get(query.provider) || { items: [], stale: true, cacheMiss: true });
@@ -42,18 +43,14 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
       if (!failRefresh) caches.set(body.provider, { items: [{ name: body.provider === 'workers' ? 'generic-worker' : 'generic-pages', provider: body.provider, createdAt: now, modifiedAt: now, domains: ['site.example.com'], url: body.provider === 'pages' ? 'https://example.pages.dev' : undefined }], checkedAt: now, stale: false });
       return send(complete('apps.refresh', { provider: body.provider }, body.automatic, failRefresh), 202);
     }
-    if (path === 'apps/token' && method === 'PUT') {
-      check(body.token === 'global-fixture-secret' && body.revision === 1, 'Wrong global submission');
-      global.revision++; global.verifiedService = body.provider;
-      return send(complete('cloudflare.api-token.set'), 202);
-    }
-    if (path === 'apps/accounts/legacy/token' && method === 'PUT') {
-      account.override = true; account.source = 'override'; account.revision++;
+    if (path === 'apps/accounts/legacy/pages/token' && method === 'PUT') {
+      check(body.enabled && body.revision === 0 && body.token === 'override-fixture-secret', 'Wrong Pages override submission');
+      tokens.pages.saved = true; tokens.pages.enabled = true; tokens.pages.source = 'override'; tokens.pages.revision++; tokens.pages.effectiveRevision = tokens.pages.revision;
       return send(complete('apps.token.set'), 202);
     }
-    if (path === 'apps/accounts/legacy/token' && method === 'DELETE') {
+    if (path === 'apps/accounts/legacy/pages/token' && method === 'DELETE') {
       check(body.confirm && body.revision === 1, 'Override clear lacked revision/confirmation');
-      account.override = false; account.source = 'global'; account.revision++;
+      tokens.pages.saved = false; tokens.pages.enabled = false; tokens.pages.source = 'global'; tokens.pages.revision++; tokens.pages.effectiveRevision = global.revision;
       return send(complete('apps.token.clear'), 202);
     }
     throw new Error(`Unexpected mutation ${method} ${path}`);
@@ -66,21 +63,21 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
     check(calls.length === 1, 'Reload failed to reuse cached data');
     await view.getByRole('button', { name: 'Pages', exact: true }).click();
     await view.getByRole('cell', { name: 'generic-pages', exact: true }).waitFor();
-    check(await view.getByRole('link', { name: '访问', exact: true }).getAttribute('href') === 'https://example.pages.dev', 'Pages URL missing');
-    await view.getByRole('button', { name: '全局 Token', exact: true }).click();
-    await view.getByLabel('API Token', { exact: true }).fill('global-fixture-secret');
-    await view.getByLabel('验证读取权限', { exact: true }).selectOption('workers');
-    await view.getByRole('button', { name: '验证并保存', exact: true }).click();
+    check(await view.getByRole('link', { name: '访问 generic-pages', exact: true }).getAttribute('href') === 'https://example.pages.dev', 'Pages URL missing');
+    await view.getByRole('button', { name: 'Token', exact: true }).click();
+    await view.getByLabel('独立 API Token', { exact: true }).fill('override-fixture-secret');
+    await view.getByRole('switch', { name: '启用独立 Token' }).check();
+    await view.getByRole('button', { name: '保存', exact: true }).click();
     await view.getByRole('dialog').waitFor({ state: 'hidden' });
-    await view.getByRole('button', { name: '应用单独配置', exact: true }).click();
-    await view.getByLabel('API Token', { exact: true }).fill('override-fixture-secret');
-    await view.getByRole('button', { name: '验证并保存', exact: true }).click();
-    await view.getByText('使用单独配置', { exact: true }).waitFor();
-    await view.getByRole('button', { name: '应用单独配置', exact: true }).click();
-    check(await view.getByLabel('API Token', { exact: true }).inputValue() === '', 'Token was retained or echoed');
-    await view.getByRole('button', { name: '清除单独配置', exact: true }).click();
+    await view.getByRole('button', { name: 'Token', exact: true }).click();
+    await view.getByRole('dialog').locator('dd').filter({ hasText: /^独立 Token$/ }).waitFor();
+    check(await view.getByLabel('独立 API Token', { exact: true }).inputValue() === '', 'Token was retained or echoed');
+    await view.getByRole('button', { name: '清除 Token', exact: true }).click();
     await view.getByRole('button', { name: '确认清除', exact: true }).click();
-    await view.getByText('使用全局 Token', { exact: true }).waitFor();
+    await view.getByRole('dialog').waitFor({ state: 'hidden' });
+    await view.getByRole('button', { name: 'Token', exact: true }).click();
+    await view.getByRole('dialog').getByText('全局 Token', { exact: true }).waitFor();
+    await view.getByRole('button', { name: '关闭', exact: true }).click();
     failRefresh = true;
     await view.getByRole('button', { name: '刷新应用列表', exact: true }).click();
     await view.getByText('列表暂未更新，可重试刷新；详情见日志。', { exact: true }).waitFor();
@@ -93,7 +90,7 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
     for (const width of [390, 1440]) {
       await view.setViewportSize({ width, height: 960 });
       if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/application-list-${width}.png`, fullPage: true });
-      await view.getByRole('button', { name: '全局 Token', exact: true }).click();
+      await view.getByRole('button', { name: 'Token', exact: true }).click();
       sizes.push(await view.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth, dialog: document.querySelector('dialog')?.getBoundingClientRect().width })));
       if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/application-token-${width}.png`, fullPage: true });
       await view.getByRole('button', { name: '关闭', exact: true }).click();

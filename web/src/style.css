@@ -196,7 +196,8 @@ td .badge { margin-left: 0; }
 .tunnel-table td:first-child { min-width: 0; }
 .tunnel-table td { padding: 12px 8px; }
 .tunnel-actions { display: flex; gap: 4px; width: 128px; }
-.dns-token-form { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.token-scopes { display: flex; flex-wrap: wrap; gap: 16px; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; }
+.token-scopes legend { padding: 0 4px; }
 .dns-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; margin: 16px 0; }
 .dns-record-search { grid-template-columns: minmax(0, 1fr) minmax(130px, 180px) auto; }
 .dns-toolbar select { width: min(100%, 240px); }

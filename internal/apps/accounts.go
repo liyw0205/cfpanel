@@ -25,15 +25,17 @@ var (
 type Credential = cloudflareapi.TokenCredential
 
 type Account struct {
-	ID              string    `json:"id"`
-	Name            string    `json:"name"`
-	AccountID       string    `json:"accountId,omitempty"`
-	Configured      bool      `json:"configured"`
-	Revision        int64     `json:"revision"`
-	Source          string    `json:"source"`
-	Override        bool      `json:"override"`
-	VerifiedService string    `json:"verifiedService,omitempty"`
-	CheckedAt       time.Time `json:"checkedAt"`
+	ID              string                 `json:"id"`
+	Name            string                 `json:"name"`
+	AccountID       string                 `json:"accountId,omitempty"`
+	Configured      bool                   `json:"configured"`
+	Revision        int64                  `json:"revision"`
+	Source          string                 `json:"source"`
+	Override        bool                   `json:"override"`
+	VerifiedService string                 `json:"verifiedService,omitempty"`
+	CheckedAt       time.Time              `json:"checkedAt"`
+	Services        []string               `json:"services"`
+	Tokens          map[string]TokenStatus `json:"tokens,omitempty"`
 }
 
 type Snapshot struct {
@@ -50,6 +52,7 @@ type Manager struct {
 	Accounts               *cloudflared.AccountRegistry
 	Client                 *cloudflareapi.Client
 	BeforeWrite            func() error
+	BeforeTokenWrite       func() error
 	BeforeGlobalWrite      func() error
 	BeforeRecordWrite      func() error
 	BeforeDomainWrite      func() error
@@ -107,15 +110,33 @@ func (m *Manager) credential(id string) (cloudflared.AccountProfile, Credential,
 }
 
 func (m *Manager) resolve(id string) (cloudflared.AccountProfile, Credential, string, int64, error) {
-	profile, credential, _, err := m.credential(id)
+	return m.resolveFor(id, "workers")
+}
+
+func (m *Manager) resolveFor(id, service string) (cloudflared.AccountProfile, Credential, string, int64, error) {
+	if service == "dns" {
+		profile, ok := m.Accounts.Profile(id)
+		if !ok {
+			return profile, Credential{}, "missing", 0, os.ErrNotExist
+		}
+		global, err := cloudflareapi.ReadGlobalToken(m.Store)
+		source := "global"
+		if !global.Allows(service) {
+			global.Token = ""
+			source = "missing"
+		}
+		return profile, global, source, global.Revision, err
+	}
+	profile, credential, _, err := m.serviceCredential(id, service)
 	revision := credential.Revision
-	if err != nil || credential.Token != "" {
+	if err != nil || credential.Active() {
 		return profile, credential, "override", revision, err
 	}
 	credential, err = cloudflareapi.ReadGlobalToken(m.Store)
 	source := "global"
-	if credential.Token == "" {
+	if !credential.Allows(service) {
 		source = "missing"
+		credential.Token = ""
 	}
 	return profile, credential, source, revision, err
 }
@@ -126,7 +147,11 @@ func tokenFingerprint(c Credential) string {
 
 func (m *Manager) GlobalStatus() (Account, error) {
 	credential, err := cloudflareapi.ReadGlobalToken(m.Store)
-	return Account{Configured: credential.Token != "", AccountID: credential.AccountID, Revision: credential.Revision, Source: "global", VerifiedService: credential.VerifiedService, CheckedAt: credential.CheckedAt}, err
+	services := []string{"dns", "pages", "workers"}
+	if credential.Services != nil {
+		services = append([]string{}, (*credential.Services)...)
+	}
+	return Account{Configured: credential.Token != "", AccountID: credential.AccountID, Revision: credential.Revision, Source: "global", VerifiedService: credential.VerifiedService, CheckedAt: credential.CheckedAt, Services: services}, err
 }
 
 func (m *Manager) ListAccounts() ([]Account, error) {
@@ -139,6 +164,14 @@ func (m *Manager) ListAccounts() ([]Account, error) {
 			return nil, err
 		}
 		item := Account{ID: profile.ID, Name: profile.Name, AccountID: profile.AccountID, Configured: credential.Token != "", Revision: revision, Source: source, Override: source == "override"}
+		item.Tokens = map[string]TokenStatus{}
+		for _, service := range []string{"workers", "pages"} {
+			status, err := m.serviceStatus(entry.ID, service)
+			if err != nil {
+				return nil, err
+			}
+			item.Tokens[service] = status
+		}
 		if credential.AccountID == profile.AccountID {
 			item.VerifiedService, item.CheckedAt = credential.VerifiedService, credential.CheckedAt
 		}
@@ -269,7 +302,7 @@ func (m *Manager) Bind(ctx context.Context, id, accountID, provider string) erro
 	if !cloudflareapi.ValidAccountID(accountID) || !cloudflareapi.ValidProvider(provider) && provider != "dns" {
 		return ErrInput
 	}
-	_, credential, _, _, err := m.resolve(id)
+	_, credential, _, _, err := m.resolveFor(id, provider)
 	if err != nil {
 		return err
 	}
@@ -293,7 +326,7 @@ func (m *Manager) Bind(ctx context.Context, id, accountID, provider string) erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.Accounts.WithProfile(id, func() error {
-		_, current, _, _, err := m.resolve(id)
+		_, current, _, _, err := m.resolveFor(id, provider)
 		if err != nil {
 			return err
 		}
@@ -390,7 +423,7 @@ func (m *Manager) Cached(id, provider string) (Snapshot, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, credential, _, _, err := m.resolve(id)
+	_, credential, _, _, err := m.resolveFor(id, provider)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -420,7 +453,7 @@ func (m *Manager) Refresh(ctx context.Context, id, provider string) (Snapshot, e
 		return Snapshot{}, ErrInput
 	}
 	m.mu.Lock()
-	profile, credential, _, _, err := m.resolve(id)
+	profile, credential, _, _, err := m.resolveFor(id, provider)
 	m.mu.Unlock()
 	if err != nil {
 		return Snapshot{}, err
@@ -437,7 +470,7 @@ func (m *Manager) Refresh(ctx context.Context, id, provider string) (Snapshot, e
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, current, _, _, err := m.resolve(id)
+	_, current, _, _, err := m.resolveFor(id, provider)
 	if err != nil {
 		return Snapshot{}, err
 	}

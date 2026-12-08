@@ -41,7 +41,7 @@ func (m *Manager) CachedPagesDomains(id, name string) (PagesDomainsSnapshot, err
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	_, credential, _, _, err := m.resolve(id)
+	_, credential, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return PagesDomainsSnapshot{}, err
 	}
@@ -71,7 +71,7 @@ func pagesDomainDone(intent *PagesDomainIntent, items []cloudflareapi.PagesDomai
 }
 
 func (m *Manager) RefreshPagesDomains(ctx context.Context, id, name string) (PagesDomainsSnapshot, error) {
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return PagesDomainsSnapshot{}, err
 	}
@@ -108,7 +108,7 @@ func (m *Manager) RefreshPagesDomains(ctx context.Context, id, name string) (Pag
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	currentProfile, token, _, _, err := m.resolve(id)
+	currentProfile, token, _, _, err := m.resolveFor(id, "pages")
 	if err != nil {
 		return PagesDomainsSnapshot{}, err
 	}
@@ -141,7 +141,7 @@ func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string
 	if request.ConfirmName != name || !cloudflareapi.ValidPagesHostname(request.Hostname) || !ValidFingerprint(request.ProjectFingerprint) || action != "attach" && action != "detach" && action != "retry" || action != "attach" && (!ValidFingerprint(request.Fingerprint) || request.ConfirmHostname != request.Hostname) {
 		return result, ErrInput
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return result, err
 	}
@@ -244,7 +244,7 @@ func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string
 }
 
 func (m *Manager) AcknowledgePagesDomain(ctx context.Context, id, name string, revision int64) error {
-	_, credential, err := m.workerCredential(id)
+	_, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return err
 	}

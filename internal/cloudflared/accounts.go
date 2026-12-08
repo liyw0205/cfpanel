@@ -291,7 +291,7 @@ func (r *AccountRegistry) Profiles() []map[string]any {
 	return result
 }
 
-func (r *AccountRegistry) ConfigureDNSToken(ctx context.Context, run *tasks.Run, id, token string, revision int64) (map[string]any, error) {
+func (r *AccountRegistry) ConfigureDNSToken(ctx context.Context, run *tasks.Run, id, token string, revision int64, enable ...bool) (map[string]any, error) {
 	profile, ok := r.Profile(id)
 	if !ok {
 		return nil, os.ErrNotExist
@@ -311,14 +311,21 @@ func (r *AccountRegistry) ConfigureDNSToken(ctx context.Context, run *tasks.Run,
 	if r.Account(id) != account {
 		return nil, os.ErrNotExist
 	}
-	status, count, err := account.ConfigureDNSToken(ctx, profile.AccountID, token, revision)
+	var status DNSTokenStatus
+	var count int
+	var err error
+	if len(enable) != 0 {
+		status, count, err = account.SetDNSToken(ctx, profile.AccountID, token, revision, enable[0])
+	} else {
+		status, count, err = account.ConfigureDNSToken(ctx, profile.AccountID, token, revision)
+	}
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"accountId": id, "revision": status.Revision, "zoneCount": count, "verified": true}, nil
+	return map[string]any{"accountId": id, "revision": status.Revision, "zoneCount": count, "verified": status.State == "verified", "enabled": status.Enabled}, nil
 }
 
-func (r *AccountRegistry) ClearDNSToken(run *tasks.Run, id string, revision int64) (map[string]any, error) {
+func (r *AccountRegistry) ClearDNSToken(run *tasks.Run, id string, revision int64, scoped ...bool) (map[string]any, error) {
 	account := r.Account(id)
 	if account == nil {
 		return nil, os.ErrNotExist
@@ -331,7 +338,7 @@ func (r *AccountRegistry) ClearDNSToken(run *tasks.Run, id string, revision int6
 	if r.Account(id) != account {
 		return nil, os.ErrNotExist
 	}
-	if err := account.ClearDNSToken(revision); err != nil {
+	if err := account.clearDNSToken(revision, len(scoped) != 0 && scoped[0]); err != nil {
 		return nil, err
 	}
 	return map[string]any{"accountId": id, "cleared": true, "remoteTokenRevoked": false}, nil

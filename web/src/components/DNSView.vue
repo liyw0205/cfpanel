@@ -5,6 +5,7 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import ErrorNotice from './ErrorNotice.vue'
 import EditorDialog from './EditorDialog.vue'
+import APITokenSettings from './APITokenSettings.vue'
 import DNSAdvancedFields from './DNSAdvancedFields.vue'
 import { dnsAdvancedForms, dnsAdvancedDraft, validateDNSAdvanced, type DNSAdvancedData } from '../dns-advanced'
 import type { AccountProfile, DNSPendingWrite, DNSRecord, DNSRecordPage, DNSZonePage, Task } from '../types'
@@ -396,9 +397,9 @@ const dialogTitle = computed(() => {
 
 <template>
   <section class="section"><div class="tool-frame">
-    <div class="section-title"><h2>区域</h2><div class="row dns-toolbar"><select v-model="accountId" aria-label="选择 Cloudflare 账号"><option v-for="item in accounts" :key="item.id" :value="item.id">{{ item.name }}</option></select><button class="icon-button quiet" title="刷新当前区域页" aria-label="刷新当前区域页" :disabled="busy || zoneRefreshing || !account?.dnsToken?.configured" @click="refreshZones"><RefreshCw :size="18"/></button></div></div>
+    <div class="section-title"><h2>区域</h2><div class="row dns-toolbar"><APITokenSettings :account-id="accountId" service="dns" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)"/><select v-model="accountId" aria-label="选择 Cloudflare 账号"><option v-for="item in accounts" :key="item.id" :value="item.id">{{ item.name }}</option></select><button class="icon-button quiet" title="刷新当前区域页" aria-label="刷新当前区域页" :disabled="busy || zoneRefreshing || !account?.dnsToken?.configured" @click="refreshZones"><RefreshCw :size="18"/></button></div></div>
     <dl class="details"><div><dt>账号身份</dt><dd>{{ account?.accountId ? '已固定' : '待验证' }}</dd></div><div><dt>DNS Token</dt><dd>{{ account?.dnsToken?.source === 'global' ? '全局 · ' : '' }}{{ account?.dnsToken?.state === 'verified' ? '已验证' : account?.dnsToken?.state === 'unverified' ? '待核验 DNS 权限' : account?.dnsToken?.state === 'invalid' ? '状态异常' : '未配置' }}</dd></div><div><dt>当前区域写入权限</dt><dd>{{ zoneWriteState === 'verified' ? '已验证' : zoneWriteState === 'forbidden' ? '缺少 DNS Edit' : '尚未核验' }}</dd></div></dl>
-    <p v-if="!account?.dnsToken?.configured" class="notice">该账号尚未配置 DNS API Token。<button class="quiet" @click="emit('navigateCloudflare')">前往 Cloudflare 授权配置</button></p>
+    <p v-if="!account?.dnsToken?.configured" class="notice">当前账号没有可用 DNS Token。<button class="quiet" @click="emit('navigateCloudflare')">设置全局 Token</button></p>
     <form v-else class="dns-search" @submit.prevent="submitZoneSearch"><label class="search-input"><Search :size="18"/><input v-model="zoneSearchDraft" aria-label="搜索托管区域" placeholder="按完整域名搜索区域"/></label><button :disabled="busy || zoneBusy"><Search :size="17"/>搜索</button></form>
     <ErrorNotice v-if="error" :error="error"/>
     <div v-if="account?.dnsToken?.configured" class="table-scroll dns-zone-scroll">

@@ -217,6 +217,7 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 			var body struct {
 				Token    string `json:"token"`
 				Revision int64  `json:"revision"`
+				Enabled  *bool  `json:"enabled"`
 			}
 			if !decode(w, r, &body) {
 				return
@@ -226,14 +227,21 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			hash := sha256.Sum256([]byte(body.Token))
-			params := map[string]any{"accountId": id, "revision": body.Revision, "tokenHash": hex.EncodeToString(hash[:])}
+			params := map[string]any{"accountId": id, "revision": body.Revision, "tokenHash": hex.EncodeToString(hash[:]), "enabled": body.Enabled}
 			s.startTask(w, r, "cloudflare.dns-token.set", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				if body.Enabled != nil {
+					if err := s.App.UpgradeTokenSchema(); err != nil {
+						return nil, err
+					}
+					return registry.ConfigureDNSToken(ctx, run, id, body.Token, body.Revision, *body.Enabled)
+				}
 				return registry.ConfigureDNSToken(ctx, run, id, body.Token, body.Revision)
 			})
 		case http.MethodDelete:
 			var body struct {
 				Confirm  bool  `json:"confirm"`
 				Revision int64 `json:"revision"`
+				Scoped   bool  `json:"scoped"`
 			}
 			if !decode(w, r, &body) {
 				return
@@ -242,12 +250,17 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "invalid_input", "explicit confirmation required")
 				return
 			}
-			if body.Revision < 0 || account.DNSTokenStatus().Revision != body.Revision {
+			status := account.DNSTokenStatus()
+			revision := status.Revision
+			if body.Scoped {
+				revision = status.LocalRevision
+			}
+			if body.Revision < 0 || revision != body.Revision {
 				errorResponse(w, cloudflared.ErrDNSRevision)
 				return
 			}
 			s.startTask(w, r, "cloudflare.dns-token.clear", "account:"+id, map[string]any{"accountId": id, "revision": body.Revision}, func(_ context.Context, run *tasks.Run) (map[string]any, error) {
-				return registry.ClearDNSToken(run, id, body.Revision)
+				return registry.ClearDNSToken(run, id, body.Revision, body.Scoped)
 			})
 		default:
 			fail(w, 405, "method_not_allowed", "method not allowed")

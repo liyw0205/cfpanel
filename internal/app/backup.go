@@ -25,7 +25,7 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	}
 	for name, data := range files {
 		if name == "cloudflare/dns-token.json" || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/dns-token.json") {
-			if _, err := cloudflared.ParseDNSTokenCredential(data); err != nil {
+			if token, err := cloudflared.ParseDNSTokenCredential(data); err != nil || token.Disabled && cfg.SchemaVersion < 20 {
 				return nil, backup.ErrInvalid
 			}
 		}
@@ -61,14 +61,14 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 				return nil, backup.ErrInvalid
 			}
 		}
-		if name == cloudflareapi.GlobalTokenPath || name == "cloudflare/app-token.json" || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/app-token.json") {
+		if name == cloudflareapi.GlobalTokenPath || name == "cloudflare/app-token.json" || name == "cloudflare/workers-token.json" || name == "cloudflare/pages-token.json" || strings.HasPrefix(name, "cloudflare/accounts/") && (strings.HasSuffix(name, "/app-token.json") || strings.HasSuffix(name, "/workers-token.json") || strings.HasSuffix(name, "/pages-token.json")) {
 			credential, err := cloudflareapi.ParseToken(data)
-			if err != nil || cfg.SchemaVersion < 3 {
+			if err != nil || cfg.SchemaVersion < 3 || credential.Schema == 2 && cfg.SchemaVersion < 20 {
 				return nil, backup.ErrInvalid
 			}
 			identity := legacyIdentity
 			if strings.HasPrefix(name, "cloudflare/accounts/") {
-				identity = profileIdentities[strings.TrimSuffix(strings.TrimPrefix(name, "cloudflare/accounts/"), "/app-token.json")]
+				identity = profileIdentities[filepath.Base(filepath.Dir(name))]
 			}
 			if name != cloudflareapi.GlobalTokenPath && credential.AccountID != identity {
 				return nil, backup.ErrInvalid
@@ -120,7 +120,7 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 			return err
 		}
 		remove := []string{"cloudflare/dns/zones.json", "cloudflare/dns/records.json", "cloudflare/dns/scan.json", "cloudflare/dns/global-token-state.json"}
-		for _, name := range []string{cloudflareapi.GlobalTokenPath, "cloudflare/app-token.json"} {
+		for _, name := range []string{cloudflareapi.GlobalTokenPath, "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json"} {
 			if files[name] == nil {
 				remove = append(remove, name)
 			}

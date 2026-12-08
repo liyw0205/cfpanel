@@ -74,3 +74,57 @@ func TestDNSGlobalFallbackOverrideAndPermissionEvidence(t *testing.T) {
 		t.Fatal("global token changed")
 	}
 }
+
+func TestDNSServiceScopesAndDisabledOverridePreserveCredential(t *testing.T) {
+	a, _, _ := dnsAPIFixture(t, dnsFixtureAccountID)
+	ctx := context.Background()
+	services := []string{"pages"}
+	global := cloudflareapi.TokenCredential{Schema: 2, Services: &services, AccountID: dnsFixtureAccountID, Token: "fixture-global-token", Revision: 5, VerifiedService: "pages", CheckedAt: time.Now().UTC()}
+	if err := a.Store.WriteJSON(cloudflareapi.GlobalTokenPath, global); err != nil {
+		t.Fatal(err)
+	}
+	if status := a.DNSTokenStatus(); status.Configured || status.Source != "missing" {
+		t.Fatalf("unselected DNS used global token: %+v", status)
+	}
+	if _, _, err := a.SetDNSToken(ctx, dnsFixtureAccountID, "", 0, true); !errors.Is(err, ErrDNSNotConfigured) {
+		t.Fatalf("empty override enabled: %v", err)
+	}
+	status, _, err := a.SetDNSToken(ctx, dnsFixtureAccountID, "fixture-dns-token", 0, true)
+	if err != nil || !status.Saved || !status.Enabled || status.LocalRevision != 1 {
+		t.Fatalf("save override: %+v %v", status, err)
+	}
+	status, _, err = a.SetDNSToken(ctx, dnsFixtureAccountID, "", 1, false)
+	if err != nil || status.Configured || !status.Saved || status.Enabled || status.LocalRevision != 2 {
+		t.Fatalf("disable lost saved state: %+v %v", status, err)
+	}
+	credential, err := a.localDNSToken()
+	if err != nil || credential.Token != "fixture-dns-token" || !credential.Disabled {
+		t.Fatal("disable destroyed credential")
+	}
+	services = []string{"dns"}
+	global.Revision++
+	if err := a.Store.WriteJSON(cloudflareapi.GlobalTokenPath, global); err != nil {
+		t.Fatal(err)
+	}
+	status = a.DNSTokenStatus()
+	if !status.Configured || status.Source != "global" || status.LocalRevision != 2 || status.Revision != global.Revision {
+		t.Fatalf("disabled override did not inherit global: %+v", status)
+	}
+	status, _, err = a.SetDNSToken(ctx, dnsFixtureAccountID, "", 2, true)
+	if err != nil || status.Source != "override" || !status.Enabled {
+		t.Fatalf("reenable: %+v %v", status, err)
+	}
+	if _, _, err := a.SetDNSToken(ctx, dnsFixtureAccountID, "replacement-token", 2, false); !errors.Is(err, ErrDNSRevision) {
+		t.Fatalf("stale local revision accepted: %v", err)
+	}
+	status, _, err = a.SetDNSToken(ctx, dnsFixtureAccountID, "replacement-token", 3, false)
+	if err != nil || status.Source != "global" || status.Enabled || status.LocalRevision != 4 {
+		t.Fatalf("replacement disabled state: %+v %v", status, err)
+	}
+	if err := a.clearDNSToken(4, true); err != nil {
+		t.Fatal(err)
+	}
+	if status = a.DNSTokenStatus(); status.Saved || status.Source != "global" {
+		t.Fatalf("clear disabled override: %+v", status)
+	}
+}

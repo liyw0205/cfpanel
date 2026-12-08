@@ -124,6 +124,26 @@ $installer = [scriptblock]::Create((Invoke-WebRequest -UseBasicParsing https://r
 
 卸载保留所有数据、管理 Token、Cloudflare 凭证和其他自定义文件，不删除远端隧道、不卸载 cloudflared，也不停止独立 systemd 隧道。匹配的程序/公开文件和命令入口会被移除，未知命令或文件不删除；重复卸载可安全执行。这里没有清除数据选项。
 
+## 更新备份维护
+
+旧版因 `CFPanel data backup storage is full` 拒绝自更新时，不能仅刷新页面重试。可下载新版维护程序，仅归档较早的已完成更新数据备份，然后返回原面板继续更新：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh | sh -s -- repair-updates
+```
+
+此入口从 Releases 获取 v0.30.0 或更新版本，沿用安装器的源测速、回退与官方摘要校验。下载完成后才停止面板，归档后重启原版本；旧二进制与配置不替换。process 模式隧道随面板停止，重新启动仅按原自启策略恢复，非自启隧道需自行启动。
+
+自定义部署需传入原目录，避免指向其他安装：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/liyw0205/cfpanel/main/scripts/install.sh | CFPANEL_INSTALL_DIR=/path/to/install CFPANEL_BIN_DIR=/path/to/bin CFPANEL_DATA_DIR=/path/to/data sh -s -- repair-updates
+```
+
+Windows 使用 `install.ps1 -Action Repair-Updates`，原自定义目录通过 `-InstallDir`、`-DataDir` 指定。手动下载新版程序时，可先停止旧面板，再执行 `新版程序 --data-dir 原目录 update-backups archive`，然后用原程序启动。
+
+归档移动到原数据目录下 `updates/cfpanel/archive/`，不会删除内容或更改“备份管理”的 ZIP。当前更新、恢复引用及无法确认已结束的备份不移动；若仍有未决恢复，先完成恢复，不直接清空 `updates/`。
+
 ## Termux 的 cloudflared
 
 从 `v0.2.0` 开始，默认 managed 模式会检测 `$PREFIX/bin/cloudflared`。可在面板中明确安装，也可先在终端执行：

@@ -41,11 +41,13 @@
 
 ## DNS 管理
 
-DNS 管理与应用管理可共用全局 Cloudflare API Token，也可给每个账号单独配置 DNS Token。单独配置优先；清除单独配置后使用全局 Token。已有 DNS Token 自动保留为单独配置，更换全局 Token 不会覆盖它。Token 与隧道证书独立。
+DNS 管理与应用管理可共用全局 Cloudflare API Token。在 DNS 页点击“Token”配置当前账号的独立 DNS Token：启用时覆盖全局，关闭时保留值并回退已选中 DNS 的全局 Token。空值不可启用。已有独立 DNS Token 保持启用，更换全局 Token 不会覆盖它。Token 与隧道证书独立。
 
-在“Cloudflare 授权”中的“全局 Token”设置默认凭据，可点击“获取 Token”打开 [Cloudflare 官方 Token 管理页](https://dash.cloudflare.com/profile/api-tokens)。选择验证账号，填入 Cloudflare Account ID，选择 DNS、Workers 或 Pages 中的一项验证读取权限。没有隧道证书也可绑定 API 账号；全局 Token 用于其他账号时，该账号须绑定自己的 Account ID，Token 本身也须具有访问权限。全局 Token 不会自动赋予账号或服务权限。
+在“Cloudflare 授权”中设置全局 Token，可点击“获取 Token”打开 [Cloudflare 官方 Token 管理页](https://dash.cloudflare.com/profile/api-tokens)。选择账号、填入 Cloudflare Account ID，用 DNS、Pages、Workers 复选框选择适用范围；不勾选的功能不使用全局 Token。勾选不会修改 Cloudflare 权限。没有隧道证书也可绑定 API 账号；其他账号须绑定自己的 Account ID，并在 Token 的云端授权范围内。旧全局 Token 默认三项可用。保存新 Token 时核验所选服务的读取权限，切换已保存 Token 的范围或独立启用状态不用重新输入 Token；表单留空保留原值。
 
 DNS 读取需要目标区域的 `Zone Read` 与 `DNS Read`，写入记录还需要 `DNS Edit`。使用全局 Token 后，DNS 权限由实际区域读取单独核验；只验证了 Workers/Pages 不表示 DNS 已可用。真实写入返回后，账号状态会记录写权限已验证或被拒绝。Token 提交后表单清空，状态、任务和日志不会显示明文。
+
+新输入全局 Token 时至少选择一个服务；已保存的 Token 可取消全部范围并保留值。重新勾选对应服务即可恢复使用，不撤销云端 Token。
 
 DNS 管理页按账号自动加载该 Token 可访问的区域，默认选中当前页首个区域并加载 DNS 记录；已选区域仍在当前页时保留选择。可搜索完整区域名，按 DNS 名称和类型筛选记录并分页查看。进入页面、切换区域或查询条件时先显示已有缓存，缓存缺失或需要更新时自动读取当前页，无需先点刷新。
 
@@ -75,7 +77,7 @@ TLSA 名称以 `_端口._tcp`、`_udp` 或 `_sctp` 开头；SSHFP 支持 RSA、D
 
 “应用管理”支持按账号自动读取现有 Workers 和 Pages，切换平台、搜索名称或域名、手动刷新，以及打开 Pages 生产部署地址。无需安装 cloudflared 或导入隧道证书。Worker 详情会读取兼容配置、普通文本变量与资源绑定；Secret、JSON 和不支持类型只显示名称及类型，不返回原值。可以粘贴代码或选择 JavaScript 文件，新建单文件 ES Module Worker，设置兼容日期/标记、普通变量和 Secret；源代码上限为 16 MiB UTF-8，实际部署还受 Cloudflare 套餐限制。面板拒绝创建同名远端 Worker，代码与变量一次上传，完成前回读列表、设置和代码摘要。
 
-应用管理默认使用全局 Token，“应用单独配置”只覆盖所选账号的应用操作，不影响 DNS 单独配置。读取 Workers 需要 Workers Scripts 读取权限，读取 Pages 需要 Pages 读取权限。读取成功只证明当前平台可读，不推定部署权限。
+应用管理按当前平台选择 Token。Workers、Pages 页各有“Token”按钮，分别配置当前账号的独立值和启用状态，不再共用一个覆盖开关。启用时覆盖全局，关闭时保留值并回退全局；全局未勾选该平台且独立未启用时不可用。旧应用共享独立 Token 兼容两平台，改一个平台不影响另一个。读取 Workers 需要 Workers Scripts 读取权限，读取 Pages 需要 Pages 读取权限；部署、域名、资源读取仍需要相应权限。首次保存新范围/覆盖设置升级 config schema 20，降级需先恢复兼容备份。
 
 打开 Worker 详情会读取最新远端配置。确认完整名称后可明确接管；面板会再次读取并核对配置指纹，期间远端发生变化时拒绝接管。接管仅创建本机管理记录，不会写入或修改 Cloudflare 上的 Worker。已接管或由面板创建的记录会阻止删除仍被引用的本地账号，并随配置备份保存。
 
@@ -300,6 +302,8 @@ Termux：
 ### CFPanel
 
 “面板更新”显示 CFPanel 的版本、发布说明和下载源，与 `cloudflared` 更新相互独立。版本和下载源同样使用浮窗，支持单项和批量测速。更新面板需要明确确认重启；程序替换后会进行就绪和静态资源检查，失败时尝试恢复旧版本。
+
+从 `v0.30.0` 开始，自更新自动归档较早的已完成更新数据备份，给下一次备份预留位置。归档位于数据目录的 `updates/cfpanel/archive/<更新 ID>/data/`，内容不删除；最近七份、当前事务及恢复引用受保护，与“备份管理”的五份 ZIP 无关。旧版出现 `CFPanel data backup storage is full` 时，先运行[安装脚本的 repair-updates 维护入口](installation.md#更新备份维护)，再从原面板更新。它仅归档并重启原版本，不先替换程序或迁移配置；未知/未决恢复不自动清理。
 
 进入面板更新页会自动加载对应版本的发布说明，无需先打开版本浮窗；默认展示当前渠道检测到的版本，手动选择历史版本后切换到该版本说明。加载失败可单独重试，不影响更新检测与进度同步。
 

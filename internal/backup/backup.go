@@ -34,7 +34,7 @@ var ErrRecoveryRequired = errors.New("previous backup restore needs local recove
 var idPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$`)
 var tunnelPath = regexp.MustCompile(`^tunnels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(state.json|credentials.json)$`)
 var accountProfilePattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
-var accountPath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/(cert.pem|dns-token.json|dns-write-intents.json|app-token.json)$`)
+var accountPath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/(cert.pem|dns-token.json|dns-write-intents.json|app-token.json|workers-token.json|pages-token.json)$`)
 var legacyDNSWriteIntentPath = "cloudflare/dns-write-intents.json"
 var accountCachePath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/remote.json$`)
 var accountZoneCachePath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/dns/zones.json$`)
@@ -67,7 +67,7 @@ func allowed(name string) bool {
 	if apps.IsRecordPath(name) {
 		return true
 	}
-	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/api-token.json" || name == "cloudflare/app-token.json" || name == "cloudflare/dns-token.json" || name == legacyDNSWriteIntentPath || name == "cloudflare/accounts/registry.json" || accountPath.MatchString(name) || tunnelPath.MatchString(name)
+	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/api-token.json" || name == "cloudflare/app-token.json" || name == "cloudflare/workers-token.json" || name == "cloudflare/pages-token.json" || name == "cloudflare/dns-token.json" || name == legacyDNSWriteIntentPath || name == "cloudflare/accounts/registry.json" || accountPath.MatchString(name) || tunnelPath.MatchString(name)
 }
 func transactionPath(name string) bool {
 	if dnsScanCachePath.MatchString(name) || globalDNSCachePath.MatchString(name) {
@@ -100,7 +100,7 @@ func CheckPending(s *store.Store) error {
 func Collect(s *store.Store) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	names := []string{"config.json", "cloudflare/cert.pem"}
-	for _, name := range []string{"cloudflare/dns-token.json", "cloudflare/api-token.json", "cloudflare/app-token.json", legacyDNSWriteIntentPath} {
+	for _, name := range []string{"cloudflare/dns-token.json", "cloudflare/api-token.json", "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json", legacyDNSWriteIntentPath} {
 		if _, err := s.Stat(name); err == nil {
 			names = append(names, name)
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -144,7 +144,7 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 			}
 			accountIDs[entry.Name()] = true
 			profileRoot := "cloudflare/accounts/" + entry.Name() + "/"
-			for _, credential := range []string{"cert.pem", "dns-token.json", "dns-write-intents.json", "app-token.json"} {
+			for _, credential := range []string{"cert.pem", "dns-token.json", "dns-write-intents.json", "app-token.json", "workers-token.json", "pages-token.json"} {
 				path := profileRoot + credential
 				if _, err := s.Stat(path); err == nil {
 					names = append(names, path)

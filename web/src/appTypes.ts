@@ -1,3 +1,4 @@
+export type ServiceTokenStatus = { configured: boolean; saved: boolean; enabled: boolean; source: 'global' | 'override' | 'missing'; revision: number; effectiveRevision: number }
 export type AppAccount = {
   id: string
   name: string
@@ -8,6 +9,8 @@ export type AppAccount = {
   override: boolean
   verifiedService?: string
   checkedAt: string
+  services?: string[]
+  tokens?: Record<string, ServiceTokenStatus>
 }
 export type AppAccounts = { items: AppAccount[]; global: AppAccount }
 export type CloudApplication = { name: string; provider: string; modifiedAt?: string; createdAt?: string; domains?: string[]; url?: string; deployment?: string; source?: string; etag?: string; tag?: string; hasModules?: boolean; hasAssets?: boolean }

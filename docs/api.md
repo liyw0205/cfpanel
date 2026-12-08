@@ -111,9 +111,9 @@ const overview = await response.json();
 | `POST /api/cloudflare/accounts/{accountId}/login` | 启动该账号的官方浏览器授权任务，返回 `202 Task` |
 | `POST /api/cloudflare/accounts/{accountId}/cert/import` | 单文件 multipart `file`，最多 64 KiB；验证账号身份后返回 `202 Task` |
 | `POST /api/cloudflare/accounts/{accountId}/logout` | `{ "confirm": true, "revision": 1 }`；只清除本地证书，不调用远端 revoke |
-| `GET /api/cloudflare/accounts/{accountId}/dns-token` | 返回 `configured`、`state`、`revision`、`checkedAt`、`source`（global/override/missing）和 `override`，不返回 Token |
-| `PUT /api/cloudflare/accounts/{accountId}/dns-token` | `{ "token": "...", "revision": 0 }`；验证 Token 及区域账号归属后返回 `202 Task` |
-| `DELETE /api/cloudflare/accounts/{accountId}/dns-token` | `{ "confirm": true, "revision": 1 }`；仅清除单独配置及 DNS 缓存，恢复使用全局 Token，返回 `202 Task`；有待核验写入时拒绝，不清除全局 Token |
+| `GET /api/cloudflare/accounts/{accountId}/dns-token` | 返回有效 `configured/state/revision/source` 及独立 `saved/enabled/localRevision`，不返回 Token |
+| `PUT /api/cloudflare/accounts/{accountId}/dns-token` | `{ "token": "...", "enabled": true, "revision": 0 }`；revision 使用 localRevision；token 留空保留保存值，关闭保留值并回退全局。省略 enabled 兼容旧接口的有效 revision；返回 `202 Task` |
+| `DELETE /api/cloudflare/accounts/{accountId}/dns-token` | `{ "confirm": true, "scoped": true, "revision": 1 }`；revision 使用 localRevision。只清除单独配置及 DNS 缓存，恢复已启用 DNS 的全局 Token；有待核验写入时拒绝。省略 scoped 兼容旧接口 |
 | `GET /api/cloudflare/accounts/{accountId}/zones?page=1&search=example.com` | 返回本地缓存的可访问区域分页；search 是完整区域名 |
 | `POST /api/cloudflare/accounts/{accountId}/zones/refresh` | `{ "page": 1, "search": "", "automatic": false }`；只读取当前区域页，返回 `202 Task`；automatic 可选 |
 | `GET /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records?page=1&type=A&search=www.example.com` | 返回本地缓存的 DNS 记录分页；筛选条件按当前 zone 校验 |
@@ -155,14 +155,17 @@ URI 请求示例：
 
 ## API Token 与应用管理
 
-所有账号复用 Cloudflare 本地 profile，不要求隧道证书。面板级全局 Token 同时供 DNS 和应用管理使用；各账号的 DNS 单独配置、应用单独配置分别优先于全局，清除单独配置后回退全局。已有 DNS Token 保持为单独配置，不自动替换。以下路径中的 `{id}` 是本地 profile ID，正文中的 `accountId` 是 32 位 Cloudflare Account ID。
+所有账号复用 Cloudflare 本地 profile，不要求隧道证书。全局 Token 通过 `services` 选择 DNS、Pages、Workers 的适用范围，各账号各服务的独立 Token 启用后覆盖全局，关闭时保留值并回退。以下路径中的 `{id}` 是本地 profile ID，正文中的 `accountId` 是 32 位 Cloudflare Account ID。
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |
-| `GET /api/apps/accounts` | `{ "items": [...], "global": {...} }`；账号项包含 `id`、`name`、`accountId`、`configured`、`source`、`override`、`revision` 及最近读取核验状态 |
-| `GET /api/apps/token` | 全局 Token 状态：`configured`、`accountId`、`revision`、`verifiedService`、`checkedAt`；不返回明文 |
-| `PUT /api/apps/token` | `profileId`、`accountId`、`token`、`provider`（dns/workers/pages）、当前全局 `revision`；验证后保存，返回 `202 Task` |
+| `GET /api/apps/accounts` | `{ "items": [...], "global": {...} }`；账号项包含身份及 `tokens.workers/pages`，各含 `configured`、`saved`、`enabled`、`source`、独立 `revision`、`effectiveRevision`；兼容顶层应用状态表示 Workers |
+| `GET /api/apps/token` | 全局 Token 状态：`configured`、`accountId`、`revision`、`services`、`verifiedService`、`checkedAt`；不返回明文 |
+| `PUT /api/apps/token` | `profileId`、`accountId`、`token`、`services`（dns/pages/workers 数组）、当前全局 `revision`；token 留空保留已有值，可用空数组关闭全部范围。新值至少选一项并核验读取权限，返回 `202 Task`；旧 provider 参数继续兼容 |
 | `DELETE /api/apps/token` | `{ "confirm": true, "revision": 1 }`；清除本机全局 Token，保留各单独配置，返回 `202 Task` |
+| `PUT /api/apps/accounts/{id}/workers/token` | `accountId`、`token`、`enabled`、独立 `revision`；空 token 保留已保存值，未保存不得启用；返回 `202 Task` |
+| `PUT /api/apps/accounts/{id}/pages/token` | 同上，仅覆盖 Pages，不改变 Workers 或 DNS |
+| `DELETE /api/apps/accounts/{id}/{workers\|pages}/token` | `confirm: true`、独立 `revision`；清除该平台独立值并回退全局，返回 `202 Task` |
 | `PUT /api/apps/accounts/{id}/token` | `accountId`、`token`、`provider`（workers/pages）、当前应用单独配置 `revision`；返回 `202 Task` |
 | `DELETE /api/apps/accounts/{id}/token` | `{ "confirm": true, "revision": 1 }`；清除应用覆盖并回退全局，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/bind` | `accountId`、`provider`（dns/workers/pages）；使用有效应用 Token 或全局 Token 验证并固定身份，返回 `202 Task` |
@@ -170,7 +173,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/refresh` | `{ "provider": "workers", "automatic": false }`；读取所选平台的完整列表并更新缓存，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建 ES Module Worker，支持用下述 `bundle` 替代 `source`，可使用 `plain_text`、`secret_text` 绑定，返回 `202 Task` |
 | `POST /api/apps/worker-bundle/preview` | 已登录且通过 CSRF 的单文件 multipart，字段 `file`，最多 20 MiB ZIP；只在内存解析并返回 `WorkerBundle`，不保存文件或访问 Cloudflare |
-| `GET /api/apps/accounts/{id}/resources?type=kv_namespace` | 实时读取当前应用有效 Token 可访问的资源，type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`，省略为默认。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`；不读取资源内容，不返回部分分页结果 |
+| `GET /api/apps/accounts/{id}/resources?type=kv_namespace&provider=pages` | provider 为 workers/pages，省略默认 workers；使用对应平台的有效 Token。type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`，不读取资源内容、不返回部分分页结果 |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
@@ -512,6 +515,8 @@ UpdateInfo 包含 `current`、`latest`、`available`、`installable`、`checkedA
 `restartRunning` 省略时默认 true，只恢复更新前实际运行的隧道；设为 false 时必须 `confirmStopped=true`。external 模式只读。Termux 使用 pkg 候选，`version` 为空、source 为空或 `direct`，可提交检查返回的 `packageVersion` 固定候选；不能选择 GitHub 历史版本或代理源。此处更新的是 cloudflared，不是 CFPanel。
 
 ## CFPanel 自更新
+
+自更新数据备份最多保留八份活动目录。v0.30.0 起自动将最早的已完成备份移到 `updates/cfpanel/archive/<id>/data/`，保留最近七份并为本次备份预留一份；当前 journal、运行恢复及未知/未决状态受保护。归档内容不删除，原 plan 元数据仍保留，不触碰用户 ZIP 备份。停止服务后可用新版 CLI `--data-dir PATH update-backups archive` 整理旧版积满的备份；安装器 `repair-updates` 仅运行此维护命令并重启旧程序，不替换二进制或迁移配置。
 
 | 方法与路径 | 请求与响应 |
 | --- | --- |

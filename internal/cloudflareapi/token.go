@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/liyw0205/cfpanel/internal/store"
@@ -20,6 +21,25 @@ type TokenCredential struct {
 	Revision        int64     `json:"revision"`
 	VerifiedService string    `json:"verifiedService,omitempty"`
 	CheckedAt       time.Time `json:"checkedAt"`
+	Services        *[]string `json:"services,omitempty"`
+	Enabled         *bool     `json:"enabled,omitempty"`
+}
+
+func (c TokenCredential) Allows(service string) bool {
+	return c.Token != "" && (c.Services == nil || slices.Contains(*c.Services, service))
+}
+
+func (c TokenCredential) Active() bool { return c.Token != "" && (c.Enabled == nil || *c.Enabled) }
+
+func ValidTokenServices(services []string) bool {
+	seen := map[string]bool{}
+	for _, service := range services {
+		if service != "dns" && !ValidProvider(service) || seen[service] {
+			return false
+		}
+		seen[service] = true
+	}
+	return len(services) <= 3
 }
 
 func ValidToken(token string) bool {
@@ -36,7 +56,7 @@ func ValidToken(token string) bool {
 
 func ParseToken(data []byte) (TokenCredential, error) {
 	var token TokenCredential
-	if len(data) > 64<<10 || json.Unmarshal(data, &token) != nil || token.Schema != 1 || !ValidAccountID(token.AccountID) || token.Revision < 1 || token.Revision >= 1<<52 || token.Token != "" && (!ValidToken(token.Token) || !ValidProvider(token.VerifiedService) && token.VerifiedService != "dns" || token.CheckedAt.IsZero()) {
+	if len(data) > 64<<10 || json.Unmarshal(data, &token) != nil || (token.Schema != 1 && token.Schema != 2) || !ValidAccountID(token.AccountID) || token.Revision < 1 || token.Revision >= 1<<52 || token.Token != "" && (!ValidToken(token.Token) || !ValidProvider(token.VerifiedService) && token.VerifiedService != "dns" || token.CheckedAt.IsZero()) || token.Enabled != nil && *token.Enabled && token.Token == "" || token.Services != nil && !ValidTokenServices(*token.Services) || token.Schema == 1 && (token.Enabled != nil || token.Services != nil) {
 		return TokenCredential{}, ErrTokenFile
 	}
 	return token, nil

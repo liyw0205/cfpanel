@@ -25,7 +25,7 @@ import (
 	"github.com/liyw0205/cfpanel/web"
 )
 
-var version = "v0.29.0"
+var version = "v0.30.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -70,7 +70,7 @@ func run(args []string) error {
 	}
 	if rest[0] == "help" {
 		defaultDir, _ := config.DefaultDataDir()
-		fmt.Println("CFPanel " + version + "\n\nUsage: cfpanel [--data-dir PATH] <command>\n  serve                    foreground Web service\n  start|stop|restart        background service control\n  status                   service status\n  service install|uninstall|status  Linux panel systemd registration\n  config show|example      configuration\n  config set KEY VALUE     persist a configuration field\n  auth reset               reset administrator Token locally\n  version                  version\n\nDefault: 0.0.0.0:19119, data: " + defaultDir)
+		fmt.Println("CFPanel " + version + "\n\nUsage: cfpanel [--data-dir PATH] <command>\n  serve                    foreground Web service\n  start|stop|restart        background service control\n  status                   service status\n  service install|uninstall|status  Linux panel systemd registration\n  config show|example      configuration\n  config set KEY VALUE     persist a configuration field\n  auth reset               reset administrator Token locally\n  update-backups archive   archive old update backups (panel stopped)\n  version                  version\n\nDefault: 0.0.0.0:19119, data: " + defaultDir)
 		return nil
 	}
 	absolute, legacy, err := config.ResolveDataDir(*dir)
@@ -81,6 +81,15 @@ func run(args []string) error {
 		fmt.Fprintln(os.Stderr, "Using existing legacy data directory: "+absolute+"; stop and back up before relocating it.")
 	}
 	switch rest[0] {
+	case "update-backups":
+		if len(rest) != 2 || rest[1] != "archive" {
+			return errors.New("usage: update-backups archive (stop the panel first)")
+		}
+		count, err := panelupdate.ArchiveUpdateBackups(absolute)
+		if err == nil {
+			fmt.Printf("Archived %d old update data backups locally in %s\n", count, filepath.Join(absolute, "updates", "cfpanel", "archive"))
+		}
+		return err
 	case "serve":
 		return serve(absolute)
 	case "service":

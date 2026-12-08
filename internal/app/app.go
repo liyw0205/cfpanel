@@ -106,6 +106,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Cloudflare = a.Accounts.Legacy()
 	a.Apps = apps.New(s, a.Accounts)
 	a.Apps.BeforeWrite = a.UpgradeAppsSchema
+	a.Apps.BeforeTokenWrite = func() error { return a.upgradeSchema(20) }
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites
 	a.Apps.BeforeRecordWrite = a.UpgradeApplicationRecordsSchema
 	a.Apps.BeforeDomainWrite = func() error { return a.upgradeSchema(5) }
@@ -220,6 +221,8 @@ func (a *App) UpgradeIngressSchema() error {
 func (a *App) UpgradeAppsSchema() error {
 	return a.upgradeSchema(3)
 }
+
+func (a *App) UpgradeTokenSchema() error { return a.upgradeSchema(20) }
 
 func (a *App) UpgradeApplicationRecordsSchema() error {
 	return a.upgradeSchema(4)

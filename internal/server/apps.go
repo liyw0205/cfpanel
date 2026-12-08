@@ -22,6 +22,10 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) >= 4 && parts[0] == "accounts" && parts[2] == "pages" {
+		if len(parts) == 4 && parts[3] == "token" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+			s.scopedTokenAPI(w, r, parts[1], "pages")
+			return
+		}
 		s.pagesAPI(w, r, parts)
 		return
 	}
@@ -33,7 +37,7 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		result, err := manager.ListWorkerResources(ctx, parts[1], kind, jurisdiction)
+		result, err := manager.ListWorkerResources(ctx, parts[1], kind, jurisdiction, r.URL.Query().Get("provider"))
 		if err != nil {
 			errorResponse(w, err)
 			return
@@ -54,6 +58,10 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) >= 4 && parts[0] == "accounts" && parts[2] == "workers" {
+		if len(parts) == 4 && parts[3] == "token" && (r.Method == http.MethodPut || r.Method == http.MethodDelete) {
+			s.scopedTokenAPI(w, r, parts[1], "workers")
+			return
+		}
 		s.workerAPI(w, r, parts)
 		return
 	}
@@ -92,11 +100,12 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	if global || action == "token" {
 		if r.Method == http.MethodPut {
 			var body struct {
-				ProfileID string `json:"profileId"`
-				AccountID string `json:"accountId"`
-				Token     string `json:"token"`
-				Provider  string `json:"provider"`
-				Revision  int64  `json:"revision"`
+				ProfileID string   `json:"profileId"`
+				AccountID string   `json:"accountId"`
+				Token     string   `json:"token"`
+				Provider  string   `json:"provider"`
+				Revision  int64    `json:"revision"`
+				Services  []string `json:"services"`
 			}
 			if !decode(w, r, &body) {
 				return
@@ -104,7 +113,8 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 			if global {
 				id = body.ProfileID
 			}
-			if s.App.Accounts.Account(id) == nil || !cloudflareapi.ValidAccountID(body.AccountID) || !cloudflareapi.ValidToken(body.Token) || !cloudflareapi.ValidProvider(body.Provider) && !(global && body.Provider == "dns") || body.Revision < 0 {
+			scoped := global && body.Services != nil
+			if s.App.Accounts.Account(id) == nil || !cloudflareapi.ValidAccountID(body.AccountID) || !scoped && (!cloudflareapi.ValidToken(body.Token) || !cloudflareapi.ValidProvider(body.Provider) && !(global && body.Provider == "dns")) || scoped && (body.Token != "" && (!cloudflareapi.ValidToken(body.Token) || len(body.Services) == 0) || !cloudflareapi.ValidTokenServices(body.Services)) || body.Revision < 0 {
 				fail(w, 400, "invalid_input", "请选择账号、有效的 Account ID、Token 和验证平台")
 				return
 			}
@@ -113,15 +123,25 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 				kind, target = "cloudflare.api-token.set", "cloudflare-api-token"
 			}
 			s.startTask(w, r, kind, target, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-				ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+				timeout := 45 * time.Second
+				if scoped {
+					timeout = 90 * time.Second
+				}
+				ctx, cancel := context.WithTimeout(ctx, timeout)
 				defer cancel()
 				if err := run.Phase("verifying_api_token", false); err != nil {
 					return nil, err
 				}
-				if err := manager.Configure(ctx, id, body.AccountID, body.Token, body.Provider, body.Revision, global); err != nil {
+				var err error
+				if scoped {
+					err = manager.ConfigureToken(ctx, id, body.AccountID, body.Token, "workers", body.Revision, body.Services, false, true)
+				} else {
+					err = manager.Configure(ctx, id, body.AccountID, body.Token, body.Provider, body.Revision, global)
+				}
+				if err != nil {
 					return nil, err
 				}
-				return map[string]any{"profileId": id, "global": global, "verifiedService": body.Provider, "readAccessVerified": true, "writeAccessVerified": false}, nil
+				return map[string]any{"profileId": id, "global": global, "services": body.Services, "verifiedService": body.Provider, "readAccessVerified": body.Token != "", "writeAccessVerified": false}, nil
 			})
 			return
 		}

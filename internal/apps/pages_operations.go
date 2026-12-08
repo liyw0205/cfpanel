@@ -46,7 +46,7 @@ func (m *Manager) OperatePages(ctx context.Context, id, name string, request Pag
 	if !ValidPagesOperationRequest(name, request) {
 		return Record{}, ErrInput
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return Record{}, err
 	}

@@ -17,7 +17,7 @@ func TestShellInstallerOffline(t *testing.T) {
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("requires POSIX shell")
 	}
-	for _, mode := range []string{"linux", "termux", "pinned", "fallback", "bad-digest", "html-probe", "all-failed", "no-probes", "missing-digest", "duplicate-asset", "invalid-version", "bad-contents", "custom-bin", "linked-command", "direct-bin", "command-conflict", "update", "update-failed", "update-missing", "update-stop", "update-stop-failed", "uninstall", "uninstall-again", "uninstall-unrelated", "uninstall-stop", "data-default", "legacy-data", "systemd", "update-systemd", "uninstall-systemd"} {
+	for _, mode := range []string{"linux", "termux", "pinned", "fallback", "bad-digest", "html-probe", "all-failed", "no-probes", "missing-digest", "duplicate-asset", "invalid-version", "bad-contents", "custom-bin", "linked-command", "direct-bin", "command-conflict", "update", "update-failed", "update-missing", "update-stop", "update-stop-failed", "uninstall", "uninstall-again", "uninstall-unrelated", "uninstall-stop", "data-default", "legacy-data", "systemd", "update-systemd", "uninstall-systemd", "repair", "repair-stopped", "repair-failed", "repair-download-failed", "repair-stop-failed"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := filepath.Join(dir, "tools")
@@ -25,6 +25,14 @@ func TestShellInstallerOffline(t *testing.T) {
 				t.Fatal(err)
 			}
 			program := "#!/bin/sh\nprintf 'CFPanel v0.2.0\\n'\n"
+			if strings.HasPrefix(mode, "repair") {
+				program = `#!/bin/sh
+[ "$1" = --data-dir ] && [ "$3/$4" = update-backups/archive ] || exit 9
+printf 'archive\n' >> "$FIXTURE_CONTROL_LOG"
+[ "$FIXTURE_MODE" != repair-failed ] || exit 1
+printf 'Archived 1 old update backup\n'
+`
+			}
 			if strings.Contains(mode, "systemd") {
 				program = `#!/bin/sh
 if [ "$1" = version ]; then printf 'CFPanel v0.2.0\n'; exit; fi
@@ -116,7 +124,7 @@ case "$url" in
   */releases/download/v0.2.0/*.zip)
     printf '%s\n' "$url" >> "$FIXTURE_LOG"
     case "$FIXTURE_MODE/$source" in
-      all-failed/*|update-failed/*|fallback/ghfast) printf partial > "$output"; exit 22 ;;
+      all-failed/*|update-failed/*|repair-download-failed/*|fallback/ghfast) printf partial > "$output"; exit 22 ;;
       bad-digest/ghfast) printf corrupt > "$output" ;;
       *) cp "$FIXTURE_ZIP" "$output" ;;
     esac ;;
@@ -189,6 +197,22 @@ esac
 				t.Fatal(err)
 			}
 			oldProgram := "old program"
+			if strings.HasPrefix(mode, "repair") {
+				oldProgram = `#!/bin/sh
+[ "$1" = --data-dir ] || exit 9
+case "$3" in
+  stop) printf 'stop\n' >> "$FIXTURE_CONTROL_LOG"
+        [ "$FIXTURE_MODE" != repair-stop-failed ] || exit 1
+        rm -f "$2/instance.json" ;;
+  start) printf 'start\n' >> "$FIXTURE_CONTROL_LOG"
+         printf fixture > "$2/instance.json" ;;
+  *) exit 9 ;;
+esac
+`
+				if mode != "repair-stopped" {
+					writeFixture(t, filepath.Join(installDir, "data", "instance.json"), []byte("fixture instance"), 0600)
+				}
+			}
 			if strings.Contains(mode, "systemd") {
 				oldProgram = program
 				if mode != "systemd" {
@@ -223,6 +247,8 @@ esac
 				action = "update"
 			} else if strings.HasPrefix(mode, "uninstall") {
 				action = "uninstall"
+			} else if strings.HasPrefix(mode, "repair") {
+				action = "repair-updates"
 			}
 			cmd := exec.Command("sh", "../install.sh", action)
 			version := ""
@@ -239,12 +265,12 @@ esac
 			xdgData := filepath.Join(dir, "xdg-data")
 			cmd.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+xdgData, "PATH="+bin+string(os.PathListSeparator)+commandDir+string(os.PathListSeparator)+os.Getenv("PATH"), "PREFIX="+prefix, "CFPANEL_INSTALL_DIR="+installDir, "CFPANEL_BIN_DIR="+binOverride, "CFPANEL_DATA_DIR="+dataOverride, "CFPANEL_VERSION="+version, "FIXTURE_ZIP="+fixture, "FIXTURE_DIGEST="+digest, "FIXTURE_LOG="+log, "FIXTURE_NETWORK_LOG="+networkLog, "FIXTURE_CONTROL_LOG="+controlLog, "FIXTURE_MODE="+mode, "FIXTURE_METADATA="+filepath.Join(dir, "release.json"))
 			output, err := cmd.CombinedOutput()
-			wantSuccess := mode == "linux" || mode == "termux" || mode == "pinned" || mode == "fallback" || mode == "bad-digest" || mode == "html-probe" || mode == "custom-bin" || mode == "linked-command" || mode == "direct-bin" || mode == "update" || mode == "update-stop" || mode == "data-default" || mode == "legacy-data" || strings.Contains(mode, "systemd") || action == "uninstall"
+			wantSuccess := mode == "linux" || mode == "termux" || mode == "pinned" || mode == "fallback" || mode == "bad-digest" || mode == "html-probe" || mode == "custom-bin" || mode == "linked-command" || mode == "direct-bin" || mode == "update" || mode == "update-stop" || mode == "data-default" || mode == "legacy-data" || strings.Contains(mode, "systemd") || action == "uninstall" || mode == "repair" || mode == "repair-stopped"
 			if (err == nil) != wantSuccess {
 				t.Fatalf("installer result: %v\n%s", err, output)
 			}
 			data, readErr := os.ReadFile(filepath.Join(installDir, "bin", "cfpanel"))
-			if wantSuccess && action != "uninstall" && (readErr != nil || string(data) != program) {
+			if wantSuccess && action != "uninstall" && action != "repair-updates" && (readErr != nil || string(data) != program) {
 				t.Fatalf("program not installed: %v", readErr)
 			}
 			if !wantSuccess && mode != "update-missing" && (readErr != nil || string(data) != oldProgram) {
@@ -254,6 +280,38 @@ esac
 				if data, err := os.ReadFile(filepath.Join(installDir, "data", "sentinel")); err != nil || string(data) != "preserve" {
 					t.Fatal("installer changed existing data")
 				}
+			}
+			if action == "repair-updates" {
+				if readErr != nil || string(data) != oldProgram {
+					t.Fatal("repair replaced the old binary")
+				}
+				want := "stop\narchive\nstart\n"
+				switch mode {
+				case "repair-stopped":
+					want = "archive\n"
+				case "repair-download-failed":
+					want = ""
+				case "repair-stop-failed":
+					want = "stop\n"
+				}
+				lifecycle, _ := os.ReadFile(controlLog)
+				if string(lifecycle) != want {
+					t.Fatalf("repair lifecycle: %q, want %q", lifecycle, want)
+				}
+				_, instanceErr := os.Stat(filepath.Join(installDir, "data", "instance.json"))
+				if (instanceErr == nil) != (mode != "repair-stopped") {
+					t.Fatal("repair did not preserve the old panel running state")
+				}
+				if _, err := os.Lstat(commandPath); !os.IsNotExist(err) {
+					t.Fatal("repair changed command installation")
+				}
+				if _, err := os.Stat(filepath.Join(installDir, "VERSION")); !os.IsNotExist(err) {
+					t.Fatal("repair changed installed version metadata")
+				}
+				if wantSuccess && !strings.Contains(string(output), "旧版本未替换") {
+					t.Fatalf("repair did not report preserved installation: %s", output)
+				}
+				return
 			}
 			if wantSuccess && (mode == "data-default" || mode == "legacy-data") {
 				wantDir := filepath.Join(xdgData, "cfpanel")

@@ -48,7 +48,7 @@ func (m *Manager) ChangePagesConfig(ctx context.Context, id, name string, reques
 	if request.ConfirmName != name || !ValidFingerprint(request.Fingerprint) || cloudflareapi.ValidatePagesConfig(request.PagesConfigChange) != nil {
 		return result, ErrInput
 	}
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return result, err
 	}
@@ -150,7 +150,7 @@ func (m *Manager) ChangePagesConfig(ctx context.Context, id, name string, reques
 }
 
 func (m *Manager) AcknowledgePagesConfig(ctx context.Context, id, name, fingerprint string, revision int64) error {
-	profile, credential, err := m.workerCredential(id)
+	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return err
 	}

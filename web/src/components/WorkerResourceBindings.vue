@@ -5,7 +5,7 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import type { WorkerResource, WorkerResourceRow } from '../appTypes'
 
-const props = defineProps<{ modelValue: WorkerResourceRow[]; accountId: string; disabled?: boolean }>()
+const props = defineProps<{ modelValue: WorkerResourceRow[]; accountId: string; disabled?: boolean; provider?: 'workers' | 'pages' }>()
 const emit = defineEmits<{ 'update:modelValue': [rows: WorkerResourceRow[]]; valid: [valid: boolean] }>()
 const lists = reactive<Record<string, WorkerResource[]>>({}), errors = reactive<Record<string, string>>({}), loading = reactive<Record<string, boolean>>({})
 const requests = new Map<string, AbortController>()
@@ -26,7 +26,7 @@ async function load(scope: string) {
   const controller = new AbortController(), account = props.accountId
   requests.set(scope, controller); loading[scope] = true; errors[scope] = ''
   const [type = '', jurisdiction = ''] = scope.split(':')
-  const query = new URLSearchParams({ type, jurisdiction })
+  const query = new URLSearchParams({ type, jurisdiction, provider: props.provider || 'workers' })
   try {
     const result = await api<{items:WorkerResource[]}>(`apps/accounts/${encodeURIComponent(account)}/resources?${query}`, 'GET', undefined, undefined, controller.signal)
     if (!controller.signal.aborted && props.accountId === account) lists[scope] = result.items

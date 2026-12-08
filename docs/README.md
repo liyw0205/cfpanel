@@ -6,7 +6,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [安装与平台说明](installation.md)：一键脚本、Windows、Termux 及支持的架构。
 - [更新与卸载](installation.md#更新与卸载)：脚本更新、移除程序及保留数据。
 - [首次配置与登录](usage.md#首次配置与登录)：管理 Token 设置、登录和本地重置。
-- [Cloudflare 授权](usage.md#cloudflare-授权)：多账号浏览器授权、证书导入与独立 DNS Token。
+- [Cloudflare 授权](usage.md#cloudflare-授权)：多账号浏览器授权、证书导入与全局 API Token。
 - [DNS 管理](usage.md#dns-管理)：可访问区域和 DNS 记录的分页查看与管理。
 - [应用管理](usage.md#应用管理)：全局/单独 API Token、Worker 部署/配置/删除、资源绑定、域名、路由及 workers.dev。
 - [Pages 部署](usage.md#pages-静态部署)：Direct Upload 新建与接管、目录/ZIP 静态产物、生产与预览、状态核验。
@@ -27,6 +27,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [v0.26.0 更新日志](releases/v0.26.0.md)：已编译 Pages Functions 与路由上传、配置保留及只读恢复。
 - [v0.27.0 更新日志](releases/v0.27.0.md)：Pages 远端删除、名称与身份确认、数据保留及只读恢复。
 - [v0.28.0 更新日志](releases/v0.28.0.md)：已有 Git Pages 构建设置、部署记录、日志与未知结果恢复。
+- [v0.30.0 更新日志](releases/v0.30.0.md)：更新备份自动归档、旧版解堵入口及按服务 Token 覆盖。
 - [v0.29.0 更新日志](releases/v0.29.0.md)：Git 分支部署、部署重试、生产回滚及未决状态保护。
 - [v0.25.0 更新日志](releases/v0.25.0.md)：Pages 生产/预览 KV、D1、R2 资源绑定管理与只读恢复。
 - [v0.24.0 更新日志](releases/v0.24.0.md)：Pages 环境变量、Secret、兼容设置与独立意图保护。

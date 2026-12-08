@@ -12,8 +12,19 @@ type WorkerResourcesSnapshot struct {
 	CheckedAt time.Time                      `json:"checkedAt"`
 }
 
-func (m *Manager) ListWorkerResources(ctx context.Context, id, kind, jurisdiction string) (WorkerResourcesSnapshot, error) {
-	profile, credential, err := m.workerCredential(id)
+func (m *Manager) ListWorkerResources(ctx context.Context, id, kind, jurisdiction string, provider ...string) (WorkerResourcesSnapshot, error) {
+	service := "workers"
+	if len(provider) != 0 && provider[0] != "" {
+		service = provider[0]
+	}
+	if !cloudflareapi.ValidProvider(service) {
+		return WorkerResourcesSnapshot{}, ErrInput
+	}
+	readCredential := m.workerCredential
+	if service == "pages" {
+		readCredential = m.pagesCredential
+	}
+	profile, credential, err := readCredential(id)
 	if err != nil {
 		return WorkerResourcesSnapshot{}, err
 	}
@@ -23,7 +34,7 @@ func (m *Manager) ListWorkerResources(ctx context.Context, id, kind, jurisdictio
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	currentProfile, current, _, _, err := m.resolve(id)
+	currentProfile, current, _, _, err := m.resolveFor(id, service)
 	if err != nil {
 		return WorkerResourcesSnapshot{}, err
 	}

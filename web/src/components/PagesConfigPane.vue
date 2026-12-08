@@ -97,7 +97,7 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
         <p v-else class="pages-variable-value meta">{{ row.action === 'delete' ? '将删除此变量' : row.type === 'plain_text' ? row.value : row.type === 'secret_text' ? 'Secret 原值不可读取' : '扩展变量保持原样' }}</p>
       </div>
       <p v-if="!draft.variables.length" class="meta">没有环境变量</p>
-      <WorkerResourceBindings v-model="draft.resources" :account-id="accountId" :disabled="busy || !editable || env.wranglerManaged" @valid="resourcesValid = $event"/>
+      <WorkerResourceBindings v-model="draft.resources" :account-id="accountId" provider="pages" :disabled="busy || !editable || env.wranglerManaged" @valid="resourcesValid = $event"/>
       <label>输入完整项目名称确认保存<input v-model="confirmation" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
       <div class="form-actions"><button class="primary" :disabled="!!validation || confirmation !== projectName"><Save :size="18"/>保存{{ environment === 'production' ? '生产' : '预览' }}配置</button></div>
       <p v-if="validation && validation !== '未选择配置变更'" class="meta">{{ validation }}</p>
