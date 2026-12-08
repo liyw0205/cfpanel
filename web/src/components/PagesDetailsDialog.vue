@@ -68,7 +68,7 @@ async function finish(task: Task) {
   if ((task.kind === 'apps.pages.delete' || task.kind.startsWith('apps.pages.deletion.')) && task.state === 'succeeded' && task.result?.deleted === true) { emit('close'); return }
   if (task.kind === 'apps.pages.delete' || task.kind.startsWith('apps.pages.deletion.')) { await load(); return }
   if (task.kind.startsWith('apps.pages.deployments.') || task.kind.startsWith('apps.pages.logs.')) return
-  failed.value = !task.kind.startsWith('apps.pages.domains.') && !task.kind.startsWith('apps.pages.config.') && !task.kind.startsWith('apps.pages.build.') && task.state !== 'succeeded'
+  failed.value = !task.kind.startsWith('apps.pages.domains.') && !task.kind.startsWith('apps.pages.config.') && !task.kind.startsWith('apps.pages.build.') && !task.kind.startsWith('apps.pages.operation.') && task.state !== 'succeeded'
   await load()
   if (task.kind !== 'apps.pages.refresh' && snapshot.value?.cacheMiss) setTimeout(() => { if (!disposed) void start('refresh', true) }, 0)
 }
@@ -81,10 +81,11 @@ watch(() => props.tasks, tasks => {
 }, { immediate: true })
 watch(environment, () => { confirmName.value = '' })
 function automatic() {
-  if (document.visibilityState !== 'visible' || !['details', 'deploy'].includes(tab.value) || record.value?.pagesDeleteIntent || busy.value || failed.value || Date.now() < automaticAt) return
+  const tracking = tab.value === 'history' && pending.value && record.value?.pages?.kind === 'operation' && record.value.pages.deploymentId
+  if (disposed || document.visibilityState !== 'visible' || !['details', 'deploy'].includes(tab.value) && !tracking || record.value?.pagesDeleteIntent || busy.value || failed.value || Date.now() < automaticAt) return
   if (pending.value || snapshot.value?.stale || snapshot.value?.cacheMiss) void start('refresh', true)
 }
-onMounted(async () => { await load(); automatic(); timer = setInterval(automatic, 15000) })
+onMounted(async () => { await load(); if (disposed) return; automatic(); timer = setInterval(automatic, 15000) })
 onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
 </script>
 
@@ -131,6 +132,6 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
     <PagesConfigPane v-if="tab === 'config' && project" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <PagesDeletePane v-if="tab === 'delete'" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load" @deleted="emit('close')"/>
     <PagesBuildPane v-if="tab === 'build' && project" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
-    <PagesHistoryPane v-if="tab === 'history' && project" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
+    <PagesHistoryPane v-if="tab === 'history' && project" :account-id="accountId" :project-name="projectName" :project="project" :record="record" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @verify="failed = false; start('refresh')"/>
   </EditorDialog>
 </template>

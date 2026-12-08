@@ -14,6 +14,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [Pages 环境配置](usage.md#pages-环境配置)：生产/预览变量、Secret、兼容设置、KV/D1/R2 绑定及待核验恢复。
 - [Pages 远端删除](usage.md#pages-远端删除)：项目和部署删除、域名关联预览、外部数据保留及只读核验。
 - [Pages Git 构建与部署记录](usage.md#pages-git-构建与部署记录)：已有 Git 集成构建设置、生产/预览分页记录和构建日志浮窗。
+- [Pages 部署操作](usage.md#pages-部署操作)：Git 分支部署、重试与生产回滚，提交状态和只读核验。
 - [备份管理](usage.md#备份管理)：最多 5 份 ZIP，创建、下载、上传保存、列表恢复与删除。
 - [隧道管理](usage.md#隧道管理)：创建、配置、启动、停止、日志和删除。
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
@@ -26,6 +27,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [v0.26.0 更新日志](releases/v0.26.0.md)：已编译 Pages Functions 与路由上传、配置保留及只读恢复。
 - [v0.27.0 更新日志](releases/v0.27.0.md)：Pages 远端删除、名称与身份确认、数据保留及只读恢复。
 - [v0.28.0 更新日志](releases/v0.28.0.md)：已有 Git Pages 构建设置、部署记录、日志与未知结果恢复。
+- [v0.29.0 更新日志](releases/v0.29.0.md)：Git 分支部署、部署重试、生产回滚及未决状态保护。
 - [v0.25.0 更新日志](releases/v0.25.0.md)：Pages 生产/预览 KV、D1、R2 资源绑定管理与只读恢复。
 - [v0.24.0 更新日志](releases/v0.24.0.md)：Pages 环境变量、Secret、兼容设置与独立意图保护。
 - [v0.19.0 更新日志](releases/v0.19.0.md)：区域路由增删改、workers.dev 与版本预览独立开关、待核验恢复。

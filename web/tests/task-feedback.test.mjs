@@ -54,9 +54,23 @@ test('fast terminal responses and SSE-before-response are not lost', () => {
 
 test('all named operations get distinct success feedback', () => {
   for (const kind of Object.keys(taskNames)) {
-    const result = createTaskFeedbackTracker().accept(task('succeeded', kind));
+    const result = createTaskFeedbackTracker().accept(task('succeeded', kind, 'fixture', { result: { deploymentVerified: true } }));
     assert.equal(result.kind, 'status');
     assert.ok(result.message.includes('成功') || ['本机授权已清除', '备份已保存', '配置恢复完成'].includes(result.message));
+  }
+});
+
+test('Pages operation acceptance is distinct from a verified remote deployment', () => {
+  for (const action of ['trigger', 'retry', 'rollback']) {
+    const kind = `apps.pages.operation.${action}`;
+    assert.equal(taskCategory(kind), 'applications');
+    const accepted = createTaskFeedbackTracker().accept(task('succeeded', kind, 'submitted', { result: { deploymentSubmitted: true, deploymentVerified: false } }));
+    assert.match(accepted.message, /已提交.*等待云端构建/);
+    assert.doesNotMatch(accepted.message, /成功/);
+    const verified = createTaskFeedbackTracker().accept(task('succeeded', kind, 'verified', { result: { deploymentVerified: true } }));
+    assert.match(verified.message, /成功.*已核验/);
+    const unknown = createTaskFeedbackTracker().accept(task('partial', kind, 'unknown', { result: { verifyRequired: true } }));
+    assert.match(unknown.message, /不要重复提交/);
   }
 });
 

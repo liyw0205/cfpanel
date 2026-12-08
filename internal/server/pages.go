@@ -33,7 +33,10 @@ func pagesTaskResult(id string, record apps.Record, err error) (map[string]any, 
 	result := map[string]any{"profileId": id, "name": record.Name, "status": record.Status, "revision": record.Revision}
 	if record.Pages != nil {
 		result["deploymentId"], result["environment"] = record.Pages.DeploymentID, record.Pages.Environment
-		result["deploymentVerified"] = record.Pages.Kind == "deploy" && record.Status == "ready"
+		result["deploymentVerified"] = (record.Pages.Kind == "deploy" || record.Pages.Kind == "operation") && record.Status == "ready"
+		if record.Pages.Kind == "operation" {
+			result["action"], result["deploymentSubmitted"] = record.Pages.Action, record.Pages.Submitted && record.Pages.Accepted
+		}
 		if record.Pages.UsesFunctions != nil {
 			result["usesFunctions"] = *record.Pages.UsesFunctions
 		}
@@ -122,6 +125,26 @@ func (s *Server) pagesAPI(w http.ResponseWriter, r *http.Request, parts []string
 			}
 			_, err := s.App.Apps.RefreshPages(ctx, id, name)
 			return map[string]any{"profileId": id, "name": name}, err
+		})
+		return
+	}
+	if parts[4] == "operation" {
+		var body apps.PagesOperationRequest
+		if !decode(w, r, &body) {
+			return
+		}
+		if !apps.ValidPagesOperationRequest(name, body) {
+			fail(w, 400, "invalid_input", "请核对 Pages 部署、分支和项目名称")
+			return
+		}
+		s.startTask(w, r, "apps.pages.operation."+body.Action, "account:"+id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			record, err := s.App.Apps.OperatePages(ctx, id, name, body, run)
+			if record.Name == "" {
+				record.Name = name
+			}
+			return pagesTaskResult(id, record, err)
 		})
 		return
 	}

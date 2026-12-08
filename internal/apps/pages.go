@@ -21,6 +21,9 @@ var (
 
 type PagesIntent struct {
 	Kind                    string    `json:"kind"`
+	Action                  string    `json:"action,omitempty"`
+	TargetDeploymentID      string    `json:"targetDeploymentId,omitempty"`
+	CommitHash              string    `json:"commitHash,omitempty"`
 	ProjectID               string    `json:"projectId,omitempty"`
 	ProductionBranch        string    `json:"productionBranch"`
 	Branch                  string    `json:"branch,omitempty"`
@@ -36,7 +39,7 @@ type PagesIntent struct {
 }
 
 func parsePagesRecord(file string, record Record) (Record, error) {
-	if (record.Schema < 8 || record.Schema > 14) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
+	if (record.Schema < 8 || record.Schema > 15) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
 		return Record{}, ErrRecord
 	}
 	intent := record.Pages
@@ -46,7 +49,14 @@ func parsePagesRecord(file string, record Record) (Record, error) {
 	if (intent.Kind == "adopt" || intent.Accepted || record.Status == "ready") && !cloudflareapi.ValidPagesID(intent.ProjectID) {
 		return Record{}, ErrRecord
 	}
-	if intent.Kind != "adopt" && intent.Kind != "create" && intent.Kind != "deploy" {
+	if intent.Kind != "adopt" && intent.Kind != "create" && intent.Kind != "deploy" && intent.Kind != "operation" {
+		return Record{}, ErrRecord
+	}
+	if intent.Kind == "operation" {
+		if record.Schema < 15 || !validPagesOperationIntent(intent) {
+			return Record{}, ErrRecord
+		}
+	} else if intent.Action != "" || intent.TargetDeploymentID != "" || intent.CommitHash != "" {
 		return Record{}, ErrRecord
 	}
 	if record.Schema < 12 && intent.UsesFunctions != nil || intent.Kind != "deploy" && intent.UsesFunctions != nil || record.Schema >= 12 && intent.Kind == "deploy" && intent.UsesFunctions == nil && !intent.LegacyFunctionsEvidence || intent.LegacyFunctionsEvidence && (record.Schema < 13 || intent.Kind != "deploy" || intent.UsesFunctions != nil) {
@@ -56,7 +66,7 @@ func parsePagesRecord(file string, record Record) (Record, error) {
 		if !cloudflareapi.ValidPagesID(intent.ProjectID) || !cloudflareapi.ValidPagesBranch(intent.Branch) || intent.Environment != "production" && intent.Environment != "preview" || (intent.Branch == intent.ProductionBranch) != (intent.Environment == "production") || !ValidFingerprint(intent.ArtifactSHA256) || !strings.HasPrefix(intent.Marker, "CFPanel ") || len(intent.Marker) != len("CFPanel ")+24 || !taskIDPattern.MatchString(strings.TrimPrefix(intent.Marker, "CFPanel ")) || intent.DeploymentID != "" && !cloudflareapi.ValidPagesID(intent.DeploymentID) || intent.Accepted && (!intent.Submitted || intent.DeploymentID == "") {
 			return Record{}, ErrRecord
 		}
-	} else if intent.Branch != "" || intent.Environment != "" || intent.Marker != "" || intent.DeploymentID != "" || intent.ArtifactSHA256 != "" {
+	} else if intent.Kind != "operation" && (intent.Branch != "" || intent.Environment != "" || intent.Marker != "" || intent.DeploymentID != "" || intent.ArtifactSHA256 != "") {
 		return Record{}, ErrRecord
 	}
 	if record.PagesDomainIntent != nil && (record.Schema < 9 || record.Status != "ready" && record.Status != "failed" || !validPagesDomainIntent(record.PagesDomainIntent) || record.PagesDomainIntent.ProjectID != intent.ProjectID) {
@@ -176,6 +186,11 @@ func (m *Manager) savePages(record *Record, credential Credential, first bool) e
 		}
 		if record.Schema >= 14 && m.BeforePagesBuild != nil {
 			if err := m.BeforePagesBuild(); err != nil {
+				return err
+			}
+		}
+		if record.Schema >= 15 && m.BeforePagesOperation != nil {
+			if err := m.BeforePagesOperation(); err != nil {
 				return err
 			}
 		}
@@ -356,7 +371,12 @@ func (m *Manager) RefreshPages(ctx context.Context, id, name string) (PagesSnaps
 		}
 		intent := record.Pages
 		pending := record.Status == "unknown" || record.Status == "deploying"
-		if intent.Kind == "create" && pending && intent.Accepted && intent.ProjectID == project.ID && intent.ProductionBranch == project.ProductionBranch && project.Source == "direct_upload" {
+		if intent.Kind == "operation" {
+			deployment, err = m.refreshPagesOperation(ctx, id, name, project, record, credential)
+			if err != nil {
+				return PagesSnapshot{}, err
+			}
+		} else if intent.Kind == "create" && pending && intent.Accepted && intent.ProjectID == project.ID && intent.ProductionBranch == project.ProductionBranch && project.Source == "direct_upload" {
 			record.Status, record.TaskID, record.Fingerprint = "ready", "", project.Fingerprint
 			if err := m.savePages(record, credential, false); err != nil {
 				return PagesSnapshot{}, err

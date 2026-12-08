@@ -24,6 +24,7 @@ export const taskNames: Record<string, string> = {
   'apps.pages.domains.refresh': '刷新 Pages 域名', 'apps.pages.domains.attach': '添加 Pages 域名', 'apps.pages.domains.detach': '解除 Pages 域名', 'apps.pages.domains.retry': '重新验证 Pages 域名', 'apps.pages.domains.acknowledge': '确认 Pages 域名状态',
   'apps.pages.config.save': '保存 Pages 环境配置', 'apps.pages.config.acknowledge': '确认 Pages 环境配置',
   'apps.pages.build.save': '保存 Pages 构建设置', 'apps.pages.build.acknowledge': '确认 Pages 构建设置', 'apps.pages.deployments.refresh': '刷新 Pages 部署记录', 'apps.pages.logs.refresh': '读取 Pages 构建日志',
+  'apps.pages.operation.trigger': '部署 Git 分支', 'apps.pages.operation.retry': '重试 Pages 部署', 'apps.pages.operation.rollback': '回滚 Pages 生产部署',
   'apps.worker.delete': '删除远端 Worker', 'apps.worker.deletion.refresh': '核对 Worker 删除状态', 'apps.worker.deletion.acknowledge': '接受 Worker 删除状态',
   'apps.pages.delete': '删除远端 Pages', 'apps.pages.deletion.refresh': '核对 Pages 删除状态', 'apps.pages.deletion.acknowledge': '接受 Pages 删除状态',
   'apps.worker.update': '更新 Worker 代码与变量',
@@ -79,6 +80,9 @@ function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
   if (task.result?.verifyRequired === true) return { kind: 'alert', message: `${name}已提交，但远端结果尚未核验，请刷新应用并查看日志；不要重复提交。` }
   if (task.state === 'succeeded') {
+    if (task.kind.startsWith('apps.pages.operation.')) return task.result?.deploymentVerified === true
+      ? { kind: 'status', message: `${name}成功，远端部署已核验。` }
+      : { kind: 'status', message: `${name}已提交，等待云端构建完成。` }
     if (task.result?.activationPending === true) return { kind: 'status', message: `${name}提交并核验成功，域名仍待 DNS 或证书验证。` }
     if (task.result?.needsReview === true) return { kind: 'alert', message: `${name}完成，但结果仍需人工核验，请查看日志。` }
     if (task.result?.cacheRefreshed === false) return { kind: 'alert', message: `${name}已核验成功，但本地记录缓存未刷新，请手动刷新记录。` }

@@ -324,6 +324,24 @@ URI 请求示例：
 
 任务 kind 为 apps.pages.deployments.refresh 与 apps.pages.logs.refresh，只保存名称、部署ID、页码与计数等安全元数据，不持久化原始日志。缓存按账号/项目/有效Token隔离，项目同名替换拒绝信任旧身份；失败不清空原缓存。原始日志只在内存缓存并去敏，显示上限2,000行/每行16KiB/总约1MiB，作为文本返回。GET不发起远端读取，cacheMiss时先提交refresh。
 
+### Pages 部署操作
+
+路径仍以 `/api/apps/accounts/{id}/pages/{name}` 为前缀。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `POST .../operation` | confirmName、revision、project.fingerprint、action、branch、environment；返回 202 Task |
+| `POST .../refresh` | 可选 automatic；只读核验已提交的操作，不重新提交 |
+| `POST .../adopt` | confirmName、revision、project.fingerprint、acknowledge=true；核对后接受当前状态，只解除本地未决保护 |
+
+`action` 为 trigger、retry 或 rollback，`environment` 为 production/preview。production 分支须等于当前生产分支，preview 须不同。trigger 只支持 github/gitlab，部署分支 HEAD，不传 targetDeploymentId 或 commitHash；retry 还须传终态目标的 targetDeploymentId、branch、environment、commitHash，与远端回读一致。rollback 同样需要目标字段，只支持成功且非当前的 production 部署，Git/Direct Upload 均可用。commitHash 最多128字节，缺省为空；分支最多128字节。没有 cancel 操作，不将 DELETE 当取消。
+
+写入要求同一已接管的 ready/failed 项目且无未决配置、域名或删除意图，使用账号的应用有效 Token，需要 Pages Read/Edit。先保存 config19/record15，`pages.kind="operation"` 记录 action、targetDeploymentId、commitHash、projectId、branch、productionBranch、environment、submitted、accepted、deploymentId、startedAt。再次核对项目指纹及目标后单次 POST，不修改环境配置。
+
+任务 kind 为 `apps.pages.operation.trigger/retry/rollback`。明确接受结果含 deploymentSubmitted=true、deploymentId、environment、status、revision；只有核验完成才有 deploymentVerified=true。长构建返回 succeeded/status=deploying/deploymentVerified=false，表示提交成功而非已上线。refresh 按 ID 核验，preview deploy/success 可完成，production 还要求 canonical 部署指向此 ID；远端 failure/canceled 结束为 failed。
+
+响应未知时 partial + verifyRequired，未取得部署 ID 不从列表猜测或重发；回滚只读确认目标成功且 canonical 一致可恢复。未决状态阻止后续写入及 forget。明确接受只结束本地保护，不取消云端构建或重放操作；备份恢复也不重放。同名不同项目 ID 拒绝沿用记录，指纹检查不是远端原子锁。
+
 ### Pages 远端删除
 
 | 方法与路径 | 请求与响应 |
