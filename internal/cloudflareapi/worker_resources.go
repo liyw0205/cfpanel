@@ -78,6 +78,7 @@ type WorkerResource struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Jurisdiction string `json:"jurisdiction,omitempty"`
+	CreatedAt    string `json:"createdAt,omitempty"`
 }
 
 type WorkerResourceChange struct {
@@ -141,6 +142,8 @@ type resourceItem struct {
 	Title        string `json:"title"`
 	Name         string `json:"name"`
 	Jurisdiction string `json:"jurisdiction"`
+	CreatedOn    string `json:"created_at"`
+	CreationDate string `json:"creation_date"`
 }
 
 func (item resourceItem) view(kind, jurisdiction string) (WorkerResource, error) {
@@ -148,8 +151,10 @@ func (item resourceItem) view(kind, jurisdiction string) (WorkerResource, error)
 	switch kind {
 	case "d1":
 		result.ID, result.Name = item.UUID, item.Name
+		result.CreatedAt = item.CreatedOn
 	case "r2_bucket":
 		result.ID, result.Name, result.Jurisdiction = item.Name, item.Name, jurisdiction
+		result.CreatedAt = item.CreationDate
 		actual := item.Jurisdiction
 		if actual == "default" {
 			actual = ""
@@ -194,7 +199,7 @@ func (c *Client) ListWorkerResources(ctx context.Context, token, accountID, kind
 		if err != nil {
 			return nil, err
 		}
-		if info.Page != 0 && info.Page != page || info.TotalCount < 0 || info.TotalPages < 0 {
+		if batch == nil || info.Page != 0 && info.Page != page || info.TotalCount < 0 || info.TotalPages < 0 || kind != "r2_bucket" && info.Cursor != "" {
 			return nil, ErrResourceListIncomplete
 		}
 		for _, raw := range batch {

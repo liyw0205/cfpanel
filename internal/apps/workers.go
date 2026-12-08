@@ -239,6 +239,9 @@ func (m *Manager) CheckAccountUnused(id string) error {
 		if len(file.Items) > 0 {
 			return ErrResourceCreatePending
 		}
+		if len(file.Resources) > 0 {
+			return ErrAccountInUse
+		}
 	}
 	names, err := RecordFiles(m.Store, 1024)
 	if err != nil {

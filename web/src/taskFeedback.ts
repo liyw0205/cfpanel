@@ -20,6 +20,7 @@ export const taskNames: Record<string, string> = {
   'apps.source.github': '导入 GitHub 源码',
   'apps.source.build': '源码独立构建',
   'apps.resources.create': '新建云端资源', 'apps.resources.resolve': '核验云端资源',
+  'apps.resources.register': '关联已有资源', 'apps.resources.preview': '扫描资源引用', 'apps.resources.delete': '删除云端资源', 'apps.resources.verify': '核验资源删除', 'apps.resources.forget': '解除资源记录',
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
   'apps.token.set': '设置独立 Token', 'apps.token.clear': '清除独立 Token', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
   'apps.worker.create': '创建 Worker', 'apps.worker.refresh': '读取 Worker 配置', 'apps.worker.adopt': '接管 Worker',
@@ -56,6 +57,7 @@ export const taskNames: Record<string, string> = {
   'backup.create': '创建配置备份', 'backup.upload': '导入配置备份', 'backup.restore': '恢复配置备份',
 }
 const successMessages: Record<string, string> = {
+  'apps.resources.register': '已有资源关联成功，未自动绑定或部署', 'apps.resources.preview': '资源引用扫描成功', 'apps.resources.delete': '云端资源删除并核验成功', 'apps.resources.verify': '资源删除状态核验成功', 'apps.resources.forget': '本机资源记录解除成功，云端资源与数据保留',
   'apps.source.github': 'GitHub 源码导入成功，已固定 Commit，尚未构建或部署',
   'apps.source.build': '源码构建与产物校验成功，尚未部署',
   'cloudflare.api-token.set': '全局 Token 设置保存成功', 'cloudflare.api-token.clear': '全局 Token 清除成功，单独配置保留',
@@ -90,6 +92,10 @@ type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
   if (task.kind.startsWith('apps.resources.')) {
+    if (task.result?.resourceDeleted === true) return { kind: 'status', message: '云端资源删除并核验成功。' }
+    if (task.result?.acceptedPresent === true) return { kind: 'status', message: '资源仍存在的状态接受成功，未重复删除；再次删除需重新预览。' }
+    if (['apps.resources.delete', 'apps.resources.verify'].includes(task.kind) && task.result?.verifyRequired === true) return { kind: 'alert', message: '资源删除结果仍待核验，请在资源管理中只读核验；不会重复删除，详情见应用日志。' }
+    if (task.kind === 'apps.resources.preview' && task.state === 'succeeded' && (task.result?.preview as { blockers?: unknown[] } | undefined)?.blockers?.length) return { kind: 'alert', message: '资源引用预览完成，当前不满足删除条件。' }
     if (task.result?.abandoned === true) return { kind: 'status', message: '本地核验已放弃，云端资源和数据未修改。' }
     if (task.result?.resourceVerified === true) return { kind: 'status', message: task.result.accepted ? '所选资源已核验并接受，未重复创建。' : '资源创建并核验成功，尚未部署应用。' }
     if (task.result?.verifyRequired === true) return { kind: 'alert', message: '资源新建结果仍待核验，请在新建资源浮窗查看；未重复创建，详情见应用日志。' }

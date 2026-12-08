@@ -49,6 +49,9 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 			// Workers scripts currently returns a single page; accept pagination metadata if present.
 			endpoint := fmt.Sprintf("/accounts/%s/workers/scripts?page=%d&per_page=100", accountID, page)
 			info, err = c.JSON(ctx, token, http.MethodGet, endpoint, nil, &scripts)
+			if err == nil && scripts == nil {
+				return nil, ErrResourceListIncomplete
+			}
 			for _, script := range scripts {
 				batch = append(batch, Application{Name: script.ID, Provider: provider, ModifiedAt: script.Modified, CreatedAt: script.Created, ETag: script.ETag, Tag: script.Tag, HasModules: script.Modules, HasAssets: script.Assets})
 			}
@@ -67,6 +70,9 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 				} `json:"canonical_deployment"`
 			}
 			info, err = c.JSON(ctx, token, http.MethodGet, fmt.Sprintf("/accounts/%s/pages/projects?page=%d&per_page=100", accountID, page), nil, &projects)
+			if err == nil && projects == nil {
+				return nil, ErrResourceListIncomplete
+			}
 			for _, project := range projects {
 				item := Application{Name: project.Name, Provider: provider, CreatedAt: project.Created, Domains: project.Domains, Source: "direct_upload"}
 				if project.Source != nil && project.Source.Type != "" {

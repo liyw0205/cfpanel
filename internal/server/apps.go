@@ -18,6 +18,10 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) >= 3 && parts[0] == "accounts" && parts[2] == "resources" && !(len(parts) == 3 && r.Method == http.MethodGet) {
+		if len(parts) >= 4 && (parts[3] == "managed" || parts[3] == "register") {
+			s.resourceLifecycleAPI(w, r, parts)
+			return
+		}
 		s.resourceCreateAPI(w, r, parts)
 		return
 	}

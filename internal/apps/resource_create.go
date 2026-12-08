@@ -29,13 +29,14 @@ type ResourceCreateRequest struct {
 }
 
 type ResourceCreateIntent struct {
-	TaskID       string    `json:"taskId"`
-	Provider     string    `json:"provider"`
-	Type         string    `json:"type"`
-	Name         string    `json:"name"`
-	Jurisdiction string    `json:"jurisdiction,omitempty"`
-	ResourceID   string    `json:"resourceId,omitempty"`
-	CreatedAt    time.Time `json:"createdAt"`
+	TaskID          string    `json:"taskId"`
+	Provider        string    `json:"provider"`
+	Type            string    `json:"type"`
+	Name            string    `json:"name"`
+	Jurisdiction    string    `json:"jurisdiction,omitempty"`
+	ResourceID      string    `json:"resourceId,omitempty"`
+	RemoteCreatedAt string    `json:"remoteCreatedAt,omitempty"`
+	CreatedAt       time.Time `json:"createdAt"`
 }
 
 type ResourceCreateFile struct {
@@ -43,6 +44,7 @@ type ResourceCreateFile struct {
 	ProfileID string                 `json:"profileId"`
 	AccountID string                 `json:"accountId"`
 	Items     []ResourceCreateIntent `json:"items"`
+	Resources []ManagedResource      `json:"resources,omitempty"`
 }
 
 func ResourceCreatePath(id string) string {
@@ -56,7 +58,7 @@ func IsResourceCreatePath(name string) bool { return resourceCreatePathPattern.M
 
 func ParseResourceCreateFile(name string, data []byte) (ResourceCreateFile, error) {
 	var file ResourceCreateFile
-	if !IsResourceCreatePath(name) || len(data) > 256<<10 || json.Unmarshal(data, &file) != nil || file.Schema != 1 || file.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(file.ProfileID) || ResourceCreatePath(file.ProfileID) != name || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || len(file.Items) > maxResourceCreates {
+	if !IsResourceCreatePath(name) || len(data) > 256<<10 || json.Unmarshal(data, &file) != nil || file.Schema != 1 && file.Schema != 2 || file.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(file.ProfileID) || ResourceCreatePath(file.ProfileID) != name || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || len(file.Items) > maxResourceCreates || file.Schema == 1 && file.Resources != nil || !validManagedResources(file.Resources) {
 		return file, ErrResourceCreateFile
 	}
 	seen, names := map[string]bool{}, map[string]bool{}
@@ -66,6 +68,11 @@ func ParseResourceCreateFile(name string, data []byte) (ResourceCreateFile, erro
 			return file, ErrResourceCreateFile
 		}
 		seen[item.TaskID], names[key] = true, true
+		if item.RemoteCreatedAt != "" {
+			if _, err := time.Parse(time.RFC3339Nano, item.RemoteCreatedAt); err != nil || file.Schema != 2 || item.Type != "r2_bucket" || item.ResourceID == "" {
+				return file, ErrResourceCreateFile
+			}
+		}
 	}
 	return file, nil
 }
@@ -132,7 +139,7 @@ func (m *Manager) saveResourceCreate(id string, intent ResourceCreateIntent, acc
 			} else {
 				file.Items[i] = intent
 			}
-			return m.Store.WriteJSON(ResourceCreatePath(id), file)
+			return m.saveResourceFile(file)
 		}
 		return ErrRevision
 	})
@@ -179,11 +186,16 @@ func (m *Manager) CreateResource(ctx context.Context, id string, request Resourc
 				return ErrResourceCreatePending
 			}
 		}
-		if len(file.Items) >= maxResourceCreates {
+		if len(file.Items) >= maxResourceCreates || len(file.Resources)+len(file.Items) >= maxManagedResources {
 			return ErrResourceCreatePending
 		}
 		if m.BeforeResourceCreate != nil {
 			if err := m.BeforeResourceCreate(); err != nil {
+				return err
+			}
+		}
+		if m.BeforeResourceInventory != nil {
+			if err := m.BeforeResourceInventory(); err != nil {
 				return err
 			}
 		}
@@ -194,7 +206,8 @@ func (m *Manager) CreateResource(ctx context.Context, id string, request Resourc
 			return err
 		}
 		file.Items = append(file.Items, intent)
-		if err := m.Store.WriteJSON(ResourceCreatePath(id), file); err != nil {
+		file.Schema = 2
+		if err := m.saveResourceFile(file); err != nil {
 			return err
 		}
 		created, submitErr = m.Client.CreateWorkerResource(ctx, credential.Token, profile.AccountID, intent.Type, intent.Name, intent.Jurisdiction)
@@ -216,6 +229,9 @@ func (m *Manager) CreateResource(ctx context.Context, id string, request Resourc
 		return result, submitErr
 	}
 	intent.ResourceID = created.ID
+	if intent.Type == "r2_bucket" {
+		intent.RemoteCreatedAt = created.CreatedAt
+	}
 	if err := m.saveResourceCreate(id, intent, profile.AccountID, false); err != nil {
 		return result, err
 	}
@@ -226,10 +242,10 @@ func (m *Manager) CreateResource(ctx context.Context, id string, request Resourc
 	if err != nil {
 		return result, err
 	}
-	if verified.Name != intent.Name {
+	if verified.Name != intent.Name || intent.RemoteCreatedAt != "" && !sameResourceCreationTime(intent.RemoteCreatedAt, verified.CreatedAt) {
 		return result, cloudflareapi.ErrWorkerResource
 	}
-	if err := m.saveResourceCreate(id, intent, profile.AccountID, true, credential); err != nil {
+	if err := m.completeResourceCreate(id, intent, profile.AccountID, credential, verified); err != nil {
 		return result, err
 	}
 	result["verifyRequired"], result["resourceVerified"], result["resource"] = false, true, verified
@@ -304,7 +320,7 @@ func (m *Manager) ResolveResourceCreate(ctx context.Context, id string, request 
 	if item.Name != intent.Name {
 		return result, cloudflareapi.ErrWorkerResource
 	}
-	if err := m.saveResourceCreate(id, intent, file.AccountID, true, credential); err != nil {
+	if err := m.completeResourceCreate(id, intent, file.AccountID, credential, item); err != nil {
 		return result, err
 	}
 	result["verifyRequired"], result["resourceVerified"], result["resource"], result["accepted"] = false, true, item, intent.ResourceID == ""
@@ -325,6 +341,11 @@ func (m *Manager) HasPendingResourceCreates() error {
 		}
 		if len(file.Items) > 0 {
 			return ErrResourceCreatePending
+		}
+		for _, resource := range file.Resources {
+			if resource.Delete != nil {
+				return ErrResourceDeletePending
+			}
 		}
 	}
 	return nil

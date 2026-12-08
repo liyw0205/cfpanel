@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.42.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.43.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -174,6 +174,12 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建 ES Module Worker，支持用下述 `bundle` 替代 `source`，可使用 `plain_text`、`secret_text` 绑定，返回 `202 Task` |
 | `POST /api/apps/worker-bundle/preview` | 已登录且通过 CSRF 的单文件 multipart，字段 `file`，最多 20 MiB ZIP；只在内存解析并返回 `WorkerBundle`，不保存文件或访问 Cloudflare |
 | `GET /api/apps/accounts/{id}/resources?type=kv_namespace&provider=pages` | provider 为 workers/pages，省略默认 workers；使用对应平台的有效 Token。type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`，不读取资源内容、不返回部分分页结果 |
+| `GET /api/apps/accounts/{id}/resources/managed` | 只读本机资源归属清单 `{ "items": [...] }`，包含本机 24 位十六进制 id、provider、ownership、资源元数据、revision 和可选 deleteIntent，不访问云端 |
+| `POST /api/apps/accounts/{id}/resources/register` | provider、type、resourceId、jurisdiction、confirmName；读取云端元数据后仅关联本机记录，ownership 为 referenced，不授予删除权，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/preview` | 当前 revision；核验身份并扫描引用，task.result.preview 包含 record、remote、references、blockers、scanComplete、fingerprint、checkedAt；只读云端，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/delete` | revision、confirmName、最新 preview 的 fingerprint、confirmDataLoss: true、confirmScope: true；重新预览通过后保存意图，仅一次 DELETE，完整列表核验不存在才成功，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/verify` | revision、confirmName，可选 acceptPresent: true；只读核验未决删除，明确接受仍存在后才解除意图，后续删除必须重新预览，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/forget` | revision、confirmName；仅解除本机记录，未决删除拒绝解除，不发送云请求，返回 `202 Task` |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
 | `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
@@ -204,6 +210,10 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/access/{scope}/acknowledge` | `confirmName`、`revision`；重新读取并接受对应 scope 的当前状态，不重新写入远端，返回 `202 Task` |
 
 账号项的 `revision` 对应应用单独配置，未配置为 0；`global.revision` 独立用于全局配置。DNS Token 接口中的 revision 对应当前有效凭据。配置失败不替换原 Token，revision 冲突需重读后再提交。全局 Token 的 `accountId` 表示最近验证账号，不限制其他已绑定账号使用；各账号是否可访问仍由 Cloudflare 权限决定。
+
+资源删除独立于应用删除，仅允许有确证创建归属、身份未变且无引用的资源。扫描使用当前账号 Workers 和 Pages 两套有效 Token，包含 Worker 设置及全部可读版本、Pages 双环境配置；公开 API 不能证明 Functions 历史绑定完整时阻止删除。confirmScope 要求用户确认 Token 覆盖账号全部应用、没有其他使用方或并行发布，列表不能自行证明权限全范围。R2 以名称、管辖区域和原始创建时间核对代际，不清空非空桶。缺权限、未读完分页、身份漂移及未决应用操作均阻止写入。
+
+删除结果包含 entryId、verifyRequired，可包含 resourceDeleted、outcome（absent/present/replaced）及 acceptedPresent。响应丢失、404、重启或核验失败保留 deleteIntent，不重放 DELETE。本机解除结果为 forgotten: true；资源新建成功移除原意图与新增归属是同次原子写入，最多 256 条资源记录，首次写入升级 config schema 28 / 资源清单 schema 2。配置备份包含清单和意图，不包含资源数据；当前未决资源删除拒绝恢复覆盖。旧版创建记录不追溯认定归属，没有原始 R2 创建时间的记录不授予删除权。
 
 带 `services` 的全局保存任务结果包含 `saved`、实际可用的 `services`、`invalidToken`、`checks`、`readAccessVerified` 与 `writeAccessVerified: false`。`checks` 逐项记录 `service`、`state`（`verified` / `denied` / `invalid` / `unavailable`）及去敏 `message`。新 Token 验证全部所选范围；留空保存只核验新启用范围或变更后的验证账号。明确拒绝某些服务而其他服务可用时任务成功，只保存可用范围。所有服务拒绝、Token 无效或任何服务暂时无法验证时任务失败，`saved: false`，原配置不变；失败结果里的 `services` 只是本次确认可用的候选，不是已保存范围。网络、限流、资源不存在及不完整响应不自动认定为权限不足。
 

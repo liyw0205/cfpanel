@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import { Database, Plus, RefreshCw, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
 import { reportError } from '../feedback'
 import type { WorkerResource, WorkerResourceRow } from '../appTypes'
 import type { Task } from '../types'
 import ResourceCreateDialog from './ResourceCreateDialog.vue'
+import ResourceManagerDialog from './ResourceManagerDialog.vue'
 
 const props = defineProps<{ modelValue: WorkerResourceRow[]; accountId: string; tasks: Task[]; disabled?: boolean; provider?: 'workers' | 'pages' }>()
 const emit = defineEmits<{ 'update:modelValue': [rows: WorkerResourceRow[]]; valid: [valid: boolean]; busy: [value: boolean]; changed: [task?: Task, message?: string] }>()
 const creating = ref(false), creatingIndex = ref(-1), creatingType = ref('kv_namespace'), creatingScope = ref('')
+const managing = ref(false)
 const lists = reactive<Record<string, WorkerResource[]>>({}), errors = reactive<Record<string, string>>({}), loading = reactive<Record<string, boolean>>({})
 const requests = new Map<string, AbortController>()
 let disposed = false
@@ -52,6 +54,7 @@ async function load(scope: string) {
   finally { if (requests.get(scope) === controller) { requests.delete(scope); loading[scope] = false } }
 }
 watch(() => [props.accountId, props.provider], () => {
+  managing.value = false
   creating.value = false
   for (const controller of requests.values()) controller.abort()
   requests.clear()
@@ -64,7 +67,7 @@ onUnmounted(() => { disposed = true; for (const controller of requests.values())
 
 <template>
   <div class="form-stack worker-resource-bindings">
-    <div class="section-title"><h3 class="subsection-title">资源绑定</h3><div class="row"><button type="button" class="quiet" :disabled="disabled" @click="openCreate()"><Plus :size="17"/>新建资源</button><button type="button" class="quiet" :disabled="disabled || modelValue.length >= 100" @click="add"><Plus :size="17"/>添加资源绑定</button></div></div>
+    <div class="section-title"><h3 class="subsection-title">资源绑定</h3><div class="row"><button type="button" class="icon-button quiet" title="云端资源管理" aria-label="云端资源管理" :disabled="disabled" @click="managing = true"><Database :size="18"/></button><button type="button" class="quiet" :disabled="disabled" @click="openCreate()"><Plus :size="17"/>新建资源</button><button type="button" class="quiet" :disabled="disabled || modelValue.length >= 100" @click="add"><Plus :size="17"/>添加资源绑定</button></div></div>
     <div v-for="(row,index) in modelValue" :key="index" class="resource-binding-row">
       <label>绑定名称<input :value="row.name" :readonly="row.existing" :disabled="disabled" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" autocomplete="off" spellcheck="false" @input="change(index,{name:($event.target as HTMLInputElement).value})"/></label>
       <label>资源类型<select :value="row.type" aria-label="资源类型" :disabled="disabled || row.existing" @change="change(index,{type:($event.target as HTMLSelectElement).value,resource:'',jurisdiction:''})"><option v-for="type in types" :key="type.value" :value="type.value">{{ type.label }}</option></select></label>
@@ -85,6 +88,7 @@ onUnmounted(() => { disposed = true; for (const controller of requests.values())
     <p v-if="!modelValue.length" class="meta">没有 KV、D1 或 R2 绑定</p>
     <p v-if="modelValue.some(row=>row.action==='delete')" class="notice">解除绑定保留资源及其中的数据。</p>
     <ResourceCreateDialog v-if="creating" :account-id="accountId" :provider="provider || 'workers'" :tasks="tasks" :disabled="disabled" :type="creatingType" :jurisdiction="creatingScope" @close="creating = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @created="created"/>
+    <ResourceManagerDialog v-if="managing" :key="`${accountId}:${provider}`" :account-id="accountId" :provider="provider || 'workers'" :tasks="tasks" :disabled="disabled" @close="managing = false" @busy="emit('busy',$event)" @changed="(task,message) => emit('changed',task,message)"/>
   </div>
 </template>
 

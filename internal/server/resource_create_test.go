@@ -47,14 +47,14 @@ func TestCloudflareResourceCreateAndRecovery(t *testing.T) {
 			if kind == "d1" {
 				return map[string]string{"uuid": item.ID, "name": item.Name}
 			}
-			return map[string]string{"name": item.Name, "jurisdiction": item.Jurisdiction}
+			return map[string]string{"name": item.Name, "jurisdiction": item.Jurisdiction, "creation_date": item.CreatedAt}
 		}
 		if r.Method == http.MethodPost {
 			mutations++
 			// Read directly: the submitter holds the manager lock until this response.
 			data, readErr := a.Store.Read(apps.ResourceCreatePath("legacy"), 256<<10)
 			journal, parseErr := apps.ParseResourceCreateFile(apps.ResourceCreatePath("legacy"), data)
-			if readErr != nil || parseErr != nil || len(journal.Items) == 0 || a.Config().SchemaVersion != 25 {
+			if readErr != nil || parseErr != nil || len(journal.Items) == 0 || a.Config().SchemaVersion != 28 {
 				t.Error("POST preceded durable intent/schema")
 			}
 			var body map[string]string
@@ -79,13 +79,18 @@ func TestCloudflareResourceCreateAndRecovery(t *testing.T) {
 			}
 			if kind == "r2_bucket" {
 				item.ID = name
+				item.CreatedAt = "2026-12-09T00:00:00Z"
 			}
 			resources[scope] = append(resources[scope], item)
 			if mode == "lost" {
 				_, _ = fmt.Fprint(w, `{"success":`)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": view(item)})
+			metadata := view(item)
+			if mode == "missing-generation" {
+				delete(metadata, "creation_date")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": metadata})
 			return
 		}
 		if r.Method != http.MethodGet {
@@ -151,6 +156,15 @@ func TestCloudflareResourceCreateAndRecovery(t *testing.T) {
 	}
 	if mutations != 3 {
 		t.Fatal("resource POST was repeated")
+	}
+	managed, err := a.Apps.ManagedResources("legacy")
+	if err != nil || len(managed) != 3 {
+		t.Fatal("created resources lack persistent inventory", err)
+	}
+	for _, item := range managed {
+		if item.Ownership != "created" || item.Revision != 1 {
+			t.Fatal("known creation ID lost ownership")
+		}
 	}
 	if task := create("kv_namespace", "new-resource", "", "workers"); task.State != "failed" || mutations != 3 {
 		t.Fatal("existing resource was modified")
@@ -225,6 +239,15 @@ func TestCloudflareResourceCreateAndRecovery(t *testing.T) {
 	if result := submit(base+"/resolve", resolution); result.State != "succeeded" || result.Result["accepted"] != true || mutations != before {
 		t.Fatalf("explicit acceptance: %+v", result)
 	}
+	managed, err = a.Apps.ManagedResources("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range managed {
+		if item.Resource.Name == "lost-resource" && item.Ownership != "referenced" {
+			t.Fatal("unknown-ID candidate acquired deletion rights")
+		}
+	}
 	if err := a.RestoreBackup(ctx, packed); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +258,36 @@ func TestCloudflareResourceCreateAndRecovery(t *testing.T) {
 	if result := submit(base+"/resolve", resolution); result.State != "succeeded" || result.Result["abandoned"] != true {
 		t.Fatalf("abandon: %+v", result)
 	}
+	mode = "read-failed"
+	task = create("r2_bucket", "generation-bucket", "eu", "workers")
+	if task.Result["verifyRequired"] != true {
+		t.Fatal("failed R2 read lost intent")
+	}
+	index := len(resources["r2_bucket:eu"]) - 1
+	resources["r2_bucket:eu"][index].CreatedAt = "2026-12-09T00:00:01Z"
+	mode = "success"
+	before = mutations
+	if result := submit(base+"/resolve", apps.ResourceCreateResolution{IntentID: task.ID, ConfirmName: "generation-bucket"}); result.State != "failed" || mutations != before {
+		t.Fatal("R2 replacement acquired ownership during recovery", result)
+	}
+	resources["r2_bucket:eu"][index].CreatedAt = "2026-12-09T08:00:00+08:00"
+	if result := submit(base+"/resolve", apps.ResourceCreateResolution{IntentID: task.ID, ConfirmName: "generation-bucket"}); result.State != "succeeded" || mutations != before {
+		t.Fatal("equivalent R2 generation failed recovery", result)
+	}
+	mode = "missing-generation"
+	if result := create("r2_bucket", "unproven-bucket", "eu", "workers"); result.State != "succeeded" {
+		t.Fatal("R2 metadata without generation failed safe registration", result)
+	}
+	managed, err = a.Apps.ManagedResources("legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range managed {
+		if entry.Resource.Name == "unproven-bucket" && entry.Ownership != "referenced" {
+			t.Fatal("unproven R2 generation acquired deletion rights")
+		}
+	}
+	mode = "success"
 	token = "resource-pages-override"
 	if err := a.Apps.ConfigureToken(ctx, "legacy", accountID, token, "pages", 0, nil, true, false); err != nil {
 		t.Fatal(err)
