@@ -1,6 +1,6 @@
 export default async function sourceBuild(browserPage, { baseURL = 'http://127.0.0.1:19249', screenshotDir } = {}) {
   const context = await browserPage.context().browser().newContext()
-  const page = await context.newPage(), errors = [], checks = [], fixture = { sequence: 0, writes: 0, target: 'workers', mode: 'success', result: null, github: false, origin: undefined }
+  const page = await context.newPage(), errors = [], checks = [], fixture = { sequence: 0, writes: 0, target: 'workers', mode: 'success', result: null, github: false, origin: undefined, secretBuilds: 0, lastSecrets: [], keys: [] }
   page.setDefaultTimeout(8000)
   page.on('pageerror', error => errors.push(error.message))
   try {
@@ -22,7 +22,14 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
       }
       else if (endpoint === 'apps/source-build/inspect') result = { params: { ...request.postDataJSON(), command: 'npm run build', install: true, entry: 'src/index.ts', output: 'dist', compatibilityDate: '2026-01-01', compatibilityFlags: ['nodejs_compat'] }, name: 'source-fixture', environments: ['staging'], review: ['kv_namespaces：未自动应用到部署配置，请在部署前单独核对'], blocked: [] }
       else if (endpoint === 'apps/source-build/build') {
-        const params = request.postDataJSON(), taskId = (++fixture.sequence).toString(16).padStart(24, '0')
+        const { secrets = [], ...params } = request.postDataJSON(), taskId = (++fixture.sequence).toString(16).padStart(24, '0')
+        fixture.lastSecrets = secrets
+        fixture.keys.push(request.headers()['idempotency-key'])
+        if (secrets.length) {
+          if (secrets.length !== 1 || secrets[0].name !== 'NPM_TOKEN' || secrets[0].value !== 'fixture-build-secret-1234') throw Error('build secrets not transmitted separately')
+          fixture.secretBuilds++
+        }
+        if (fixture.mode === 'request-failed') { await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'internal_error', message: 'fixture request failed' } }) }); return }
         const receipt = { buildId: taskId, params, image: 'sha256:'+'a'.repeat(64), wrangler: '4.171.1', artifactSha256: 'b'.repeat(64), createdAt: new Date().toISOString(), review: ['kv_namespaces：部署前单独配置'], origin: fixture.origin }
         fixture.result = { receipt, ...(params.target === 'workers' ? { bundle: { mainModule: 'index.js', modules: [{ name: 'index.js', type: 'esm', content: 'ZXhwb3J0IGRlZmF1bHQge30=' }] } } : { artifact: { files: [{ name: 'index.html', content: 'PGgxPmJ1aWx0PC9oMT4=' }] } }) }
         result = { taskId, kind: 'apps.source.build', targetId: 'source-build', state: fixture.mode === 'failed' ? 'failed' : 'succeeded', startedAt: new Date().toISOString(), result: fixture.mode === 'failed' ? { deployed: false } : { sourceBuild: receipt, artifactReady: true, deployed: false }, error: fixture.mode === 'failed' ? 'fixture compiler failed' : undefined }
@@ -79,10 +86,16 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
         const dialog = await mount(target, github)
         if (github) await dialog.getByText('Commit ' + 'c'.repeat(40), { exact: true }).waitFor()
         if (await dialog.getByLabel('项目根目录', { exact: true }).inputValue() !== 'repo') throw Error('archive wrapper root not detected')
-        if (screenshotDir && github) await page.screenshot({ path: `${screenshotDir}/v040-source-${target}-${width}.png`, fullPage: true })
+        await dialog.getByRole('button', { name: '添加构建 Secret', exact: true }).click()
+        if (await dialog.getByRole('button', { name: '开始独立构建', exact: true }).isEnabled()) throw Error('empty secret allowed build')
+        await dialog.getByRole('textbox', { name: '构建 Secret 1 名称', exact: true }).fill('NPM_TOKEN')
+        await dialog.getByLabel('构建 Secret 1 值', { exact: true }).fill('fixture-build-secret-1234')
+        if (screenshotDir && github) await page.screenshot({ path: `${screenshotDir}/v041-source-${target}-${width}.png`, fullPage: true })
         await dialog.getByRole('button', { name: '开始独立构建', exact: true }).click()
         const accept = dialog.getByRole('button', { name: target === 'workers' ? '载入产物与兼容配置' : '载入产物', exact: true })
         await accept.waitFor()
+        if (await dialog.getByLabel('构建 Secret 1 值', { exact: true }).count()) throw Error('accepted build retained secret input')
+        if (JSON.stringify(fixture.result.receipt).includes('fixture-build-secret-1234')) throw Error('secret entered receipt')
         if (await accept.isEnabled()) throw Error('unreviewed config was loadable')
         await dialog.getByLabel('已核对这些差异，部署前单独配置', { exact: true }).check()
         await accept.click(); await dialog.waitFor({ state: 'detached' })
@@ -100,6 +113,28 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
         checks.push({ width, target, github, configReview: true, noAutomaticDeployment: fixture.writes === 0 })
       }
     }
+    fixture.mode = 'request-failed'
+    const retryDialog = await mount('pages')
+    await retryDialog.getByRole('button', { name: '添加构建 Secret', exact: true }).click()
+    await retryDialog.getByLabel('构建 Secret 1 名称', { exact: true }).fill('CLOUDFLARE_API_TOKEN')
+    await retryDialog.getByLabel('构建 Secret 1 值', { exact: true }).fill('fixture-build-secret-1234')
+    if (await retryDialog.getByRole('button', { name: '开始独立构建', exact: true }).isEnabled()) throw Error('Cloudflare credential override allowed')
+    await retryDialog.getByLabel('构建 Secret 1 名称', { exact: true }).fill('NPM_TOKEN')
+    await retryDialog.getByRole('button', { name: '添加构建 Secret', exact: true }).click()
+    await retryDialog.getByLabel('构建 Secret 2 名称', { exact: true }).fill('NPM_TOKEN')
+    await retryDialog.getByLabel('构建 Secret 2 值', { exact: true }).fill('fixture-build-secret-1234')
+    if (await retryDialog.getByRole('button', { name: '开始独立构建', exact: true }).isEnabled()) throw Error('duplicate secrets allowed')
+    await retryDialog.getByRole('button', { name: '移除构建 Secret 2', exact: true }).click()
+    const failedRequest = page.waitForResponse(response => response.url().endsWith('/apps/source-build/build') && response.status() === 503)
+    await retryDialog.getByRole('button', { name: '开始独立构建', exact: true }).click(); await failedRequest
+    await page.waitForFunction(() => [...document.querySelectorAll('button')].some(button => button.textContent.includes('开始独立构建') && !button.disabled))
+    if (await retryDialog.getByLabel('构建 Secret 1 值', { exact: true }).inputValue() !== 'fixture-build-secret-1234') throw Error('request failure cleared secret input')
+    fixture.mode = 'success'
+    await retryDialog.getByRole('button', { name: '开始独立构建', exact: true }).click()
+    await retryDialog.getByRole('button', { name: '载入产物', exact: true }).waitFor()
+    if (fixture.keys.at(-1) !== fixture.keys.at(-2)) throw Error('unchanged request did not reuse idempotency key')
+    if (await retryDialog.getByLabel('构建 Secret 1 值', { exact: true }).count()) throw Error('retry acceptance retained secret')
+    if (await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes('fixture-build-secret-1234'))) throw Error('secret cached in browser storage')
     fixture.mode = 'failed'
     const dialog = await mount('workers')
     await dialog.getByRole('button', { name: '开始独立构建', exact: true }).click()
@@ -120,6 +155,6 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
     await unavailableDialog.getByText('独立构建执行器未就绪', { exact: true }).waitFor()
     if (await unavailableDialog.getByRole('button', { name: '开始独立构建', exact: true }).isEnabled()) throw Error('unavailable executor allowed build')
     if (fixture.writes || errors.length) throw Error(JSON.stringify({ writes: fixture.writes, errors }))
-    return { checks, retryAfterFailure: true, cancellation: true, unavailableExecutor: true, pageErrors: errors, cloudWrites: fixture.writes }
+    return { checks, secretBuilds: fixture.secretBuilds, secretValidationAndClear: true, requestFailurePreservesSecret: true, retryAfterFailure: true, cancellation: true, unavailableExecutor: true, pageErrors: errors, cloudWrites: fixture.writes }
   } finally { await context.close() }
 }

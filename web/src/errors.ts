@@ -7,6 +7,7 @@ const messages: Record<string, string> = {
   rate_limited: '请求过于频繁，请稍后重试。',
   already_configured: '面板已配置，请登录。',
   invalid_input: '提交内容不符合要求，请检查输入和确认项。',
+  build_secrets: '构建 Secret 名称不能重复或覆盖执行器、Cloudflare 授权环境；每项密钥须为 8 至 4096 字节，最多 32 项、总计 32 KiB。',
   invalid_credentials: '证书或隧道凭据格式无效，请检查所选文件。',
   upload_too_large: '上传文件超过大小限制。',
   invalid_upload: '上传目录或文件无效，请检查所选文件。',

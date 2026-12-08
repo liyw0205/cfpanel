@@ -91,6 +91,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, sourcebuild.ErrSecrets):
+		status, code, message = 400, "build_secrets", err.Error()
 	case errors.Is(err, sourcebuild.ErrInput), errors.Is(err, sourcebuild.ErrArchive):
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, sourcebuild.ErrGitHub):

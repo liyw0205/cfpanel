@@ -1,14 +1,14 @@
 import { spawn } from 'node:child_process'
-import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readdir, realpath, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const tools = path.dirname(fileURLToPath(import.meta.url))
 const wrangler = path.join(tools, 'node_modules/wrangler/bin/wrangler.js')
 
-function run(command, args, cwd, input) {
+function run(command, args, cwd, input, env) {
   return new Promise((resolve, reject) => {
-    const process = spawn(command, args, { cwd, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+    const process = spawn(command, args, { cwd, env, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
     process.stdout.pipe(globalThis.process.stderr, { end: false })
     process.stderr.pipe(globalThis.process.stderr, { end: false })
     process.on('error', reject)
@@ -56,11 +56,12 @@ async function collect(root, worker = false) {
 
 export async function build(work, request, execute = run, cli = wrangler) {
   const { params, config } = request
+  const buildEnv = { ...process.env, ...Object.fromEntries((request.secrets || []).map(secret => [secret.name, secret.value])) }
   const root = confined(path.join(work, 'source'), params.root)
   await realDirectory(root)
   await mkdir(path.join(work, 'home'), { recursive: true })
-  if (params.install) await execute('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], root)
-  if (params.command) await execute('/bin/sh', ['-eu', '-c', params.command], root)
+  if (params.install) await execute('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], root, undefined, buildEnv)
+  if (params.command) await execute('/bin/sh', ['-eu', '-c', params.command], root, undefined, buildEnv)
   await realDirectory(root)
   const flags = params.compatibilityFlags.flatMap(flag => ['--compatibility-flag', flag])
   if (params.target === 'workers') {
@@ -98,6 +99,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     await run('tar', ['-xf', '-', '-C', '/work'], '/work', process.stdin)
     setTimeout(() => process.exit(124), 10 * 60 * 1000).unref()
     const request = JSON.parse(await readFile('/work/request.json', 'utf8'))
+    await unlink('/work/request.json')
     const result = await build('/work', request)
     process.stdout.write(JSON.stringify(result))
   } catch (error) {

@@ -170,7 +170,10 @@ func (m *Manager) Inspect(params Params) (Inspection, error) {
 	return inspect(files, params)
 }
 
-func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params) (map[string]any, error) {
+func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secrets ...Secret) (map[string]any, error) {
+	if err := ValidateSecrets(secrets); err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	if m.building {
 		m.mu.Unlock()
@@ -203,10 +206,11 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params) (map
 	if len(inspection.Blocked) > 0 {
 		return nil, ErrInput
 	}
-	input, err := sourceTar(files, params, inspection.ConfigJSON)
+	input, err := sourceTar(files, params, inspection.ConfigJSON, secrets...)
 	if err != nil {
 		return nil, err
 	}
+	defer clear(input)
 	status := m.Status(ctx)
 	if !status.Ready {
 		return nil, ErrUnavailable
@@ -216,12 +220,17 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params) (map
 		return nil, err
 	}
 	receipt := Receipt{BuildID: run.ID(), Params: params, Image: status.Image, Wrangler: status.Wrangler, CreatedAt: time.Now().UTC(), Review: inspection.Review, Origin: origin}
+	metadata, _ := json.Marshal(receipt)
+	forms := secretForms(secrets)
+	if containsBuildSecret(metadata, forms) {
+		return nil, ErrSecrets
+	}
 	progress := map[string]any{"sourceBuild": receipt, "deployed": false}
 	if err := run.SnapshotResult(progress); err != nil {
 		return nil, err
 	}
 	data, logs, err := m.Executor.Build(ctx, run.ID(), status.Image, input, func(phase string) error { return run.Phase(phase, true) })
-	progress["buildLog"] = logs
+	progress["buildLog"] = redactBuildLog(logs, secrets)
 	if err != nil {
 		if ctx.Err() != nil {
 			return progress, ctx.Err()
@@ -236,6 +245,20 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params) (map
 		return progress, ErrBuild
 	}
 	result.Receipt = receipt
+	if result.Bundle != nil {
+		for _, module := range result.Bundle.Modules {
+			if containsBuildSecret([]byte(module.Name), forms) || containsBuildSecret(module.Content, forms) {
+				return progress, ErrSecretArtifact
+			}
+		}
+	}
+	if result.Artifact != nil {
+		for _, file := range result.Artifact.Files {
+			if containsBuildSecret([]byte(file.Name), forms) || containsBuildSecret(file.Content, forms) {
+				return progress, ErrSecretArtifact
+			}
+		}
+	}
 	if params.Target == "workers" {
 		if result.Artifact != nil || result.Bundle == nil || cloudflareapi.ValidateWorkerBundle(*result.Bundle) != nil {
 			return progress, cloudflareapi.ErrWorkerBundle

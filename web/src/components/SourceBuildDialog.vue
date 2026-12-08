@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Check, Download, FileArchive, Hammer, RefreshCw, X } from '@lucide/vue'
+import { Check, Download, FileArchive, Hammer, Plus, RefreshCw, Trash2, X } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { SourceBuildParams, SourceImport, SourceInspection, SourceBuildResult, SourceBuildStatus } from '../sourceBuildTypes'
+import type { SourceBuildParams, SourceBuildSecret, SourceImport, SourceInspection, SourceBuildResult, SourceBuildStatus } from '../sourceBuildTypes'
 import EditorDialog from './EditorDialog.vue'
 
 const props = defineProps<{ target: 'workers' | 'pages'; tasks: Task[]; disabled?: boolean }>()
@@ -15,6 +15,7 @@ const loading = ref(false), submitting = ref(false), pending = ref(false), taskI
 const root = ref('.'), config = ref(''), environment = ref(''), flags = ref(''), result = ref<SourceBuildResult>()
 const sourceMode = ref<'zip' | 'github'>('zip'), repository = ref(''), githubRef = ref('')
 const fileInput = ref<HTMLInputElement>()
+const buildSecrets = ref<SourceBuildSecret[]>([])
 const controller = new AbortController(), handled = new Set<string>()
 let disposed = false, requestKey = '', requestBody = ''
 const busy = computed(() => loading.value || submitting.value || pending.value)
@@ -22,8 +23,19 @@ const task = computed(() => props.tasks.find(item => item.taskId === taskId.valu
 const configs = computed(() => source.value?.configs.filter(name => root.value === '.' || name.startsWith(root.value + '/')).map(name => root.value === '.' ? name : name.slice(root.value.length + 1)) || [])
 const recent = computed(() => props.tasks.filter(item => item.kind === 'apps.source.build' && item.state === 'succeeded' && (item.result?.sourceBuild as SourceBuildResult['receipt'] | undefined)?.params.target === props.target && item.result?.artifactReady))
 const phaseLabels: Record<string, string> = { queued: '等待任务', preparing: '准备任务', resolving_github_source: '正在解析 GitHub 版本', downloading_github_source: '正在下载固定 commit 源码', validating_github_source: '正在校验源码 ZIP', checking_source_build: '检查源码与执行器', building_source_container: '正在独立构建', validating_build_artifact: '正在校验产物' }
-const valid = computed(() => !!params.value && !!status.value?.ready && !inspection.value?.blocked.length && (props.target === 'workers' ? !!params.value.entry.trim() : !!params.value.output.trim()) && !!params.value.compatibilityDate)
+const secretsValid = computed(() => {
+  const names = new Set<string>(), encoder = new TextEncoder()
+  let total = 0
+  return buildSecrets.value.length <= 32 && buildSecrets.value.every(secret => {
+    const length = encoder.encode(secret.value).length, name = secret.name.toUpperCase()
+    total += length
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(secret.name) || names.has(secret.name) || /^(?:PATH|HOME|CI|ENV|BASH_ENV|NODE_OPTIONS|NODE_PATH|WRANGLER_SEND_METRICS|CLOUDFLARE_(?:API_TOKEN|API_KEY|EMAIL|ACCOUNT_ID)|CF_(?:API_TOKEN|API_KEY|API_EMAIL|ACCOUNT_ID))$/.test(name) || /^(?:LD_|DYLD_|NPM_CONFIG_)/.test(name) || length < 8 || length > 4096 || !secret.value.trim() || secret.value.includes('\0')) return false
+    names.add(secret.name); return total <= 32 * 1024
+  })
+})
+const valid = computed(() => secretsValid.value && !!params.value && !!status.value?.ready && !inspection.value?.blocked.length && (props.target === 'workers' ? !!params.value.entry.trim() : !!params.value.output.trim()) && !!params.value.compatibilityDate)
 watch(busy, value => emit('busy', value), { immediate: true })
+watch(buildSecrets, () => { requestKey = ''; requestBody = '' }, { deep: true, flush: 'sync' })
 
 async function loadStatus() {
   loading.value = true
@@ -105,7 +117,9 @@ async function start() {
   try {
     const serialized = JSON.stringify(body)
     if (!requestKey || requestBody !== serialized) { requestBody = serialized; requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('') }
-    await observe(await api<Task>('apps/source-build/build', 'POST', body, requestKey, controller.signal), '源码构建任务已创建')
+    const value = await api<Task>('apps/source-build/build', 'POST', { ...body, secrets: buildSecrets.value.map(secret => ({ ...secret })) }, requestKey, controller.signal)
+    buildSecrets.value = []
+    await observe(value, '源码构建任务已创建')
   } catch (cause) { if (!disposed) reportError(cause) }
   finally { submitting.value = false }
 }
@@ -119,7 +133,7 @@ async function cancel() {
 function accept() { if (result.value && !busy.value && (!result.value.receipt.review.length || review.value)) { emit('built', result.value); emit('close') } }
 watch(task, value => { if (value && !activeTaskStates.includes(value.state)) void finish(value) })
 onMounted(loadStatus)
-onUnmounted(() => { disposed = true; controller.abort(); emit('busy', false) })
+onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []; requestKey = ''; requestBody = ''; emit('busy', false) })
 </script>
 
 <template>
@@ -142,6 +156,15 @@ onUnmounted(() => { disposed = true; controller.abort(); emit('busy', false) })
           <template v-if="params">
             <label>构建命令<input v-model="params.command" maxlength="2048" autocomplete="off" spellcheck="false"/></label>
             <label class="check-label"><input v-model="params.install" type="checkbox"/>使用 package-lock.json 执行 npm ci</label>
+            <div class="form-stack source-build-secrets">
+              <div class="section-title"><h3 class="subsection-title">构建 Secret</h3><button type="button" class="icon-button quiet" title="添加构建 Secret" aria-label="添加构建 Secret" :disabled="buildSecrets.length >= 32" @click="buildSecrets.push({ name: '', value: '' })"><Plus :size="18"/></button></div>
+              <div v-for="(secret, index) in buildSecrets" :key="index" class="source-build-secret-row">
+                <label>名称<input v-model="secret.name" :aria-label="`构建 Secret ${index + 1} 名称`" maxlength="64" required autocomplete="off" spellcheck="false"/></label>
+                <label>值<input v-model="secret.value" :aria-label="`构建 Secret ${index + 1} 值`" type="password" maxlength="4096" required autocomplete="new-password" spellcheck="false"/></label>
+                <button type="button" class="icon-button quiet danger" :title="`移除构建 Secret ${index + 1}`" :aria-label="`移除构建 Secret ${index + 1}`" @click="buildSecrets.splice(index, 1)"><Trash2 :size="18"/></button>
+              </div>
+              <p v-if="buildSecrets.length && !secretsValid" class="notice" role="status">请填写不重复的环境变量名称和 8 至 4096 字节的密钥；不能覆盖执行器或 Cloudflare 授权环境。</p>
+            </div>
             <label v-if="target === 'workers'">源码入口（相对配置文件目录）<input v-model="params.entry" required maxlength="240" autocomplete="off" spellcheck="false"/></label>
             <label v-else>产物目录（相对项目根目录）<input v-model="params.output" required maxlength="240" autocomplete="off" spellcheck="false"/></label>
             <div class="source-build-grid"><label>兼容日期<input v-model="params.compatibilityDate" type="date" required/></label><label>兼容标记<input v-model="flags" autocomplete="off" spellcheck="false"/></label></div>
@@ -170,5 +193,8 @@ onUnmounted(() => { disposed = true; controller.abort(); emit('busy', false) })
 .source-build-result { border-top: 1px solid var(--line); padding-top: 16px; }
 .source-build-review ul, .source-build-result ul { margin: 0; padding-left: 24px; font-size: 14px; line-height: 20px; }
 .source-build-review, .source-build-result, .source-build-origin { overflow-wrap: anywhere; }
+.source-build-secrets { border-top: 1px solid var(--line); padding-top: 16px; }
+.source-build-secret-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px; gap: 12px; align-items: end; }
+.source-build-secret-row label { min-width: 0; }
 @media (max-width: 600px) { .source-build-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

@@ -142,12 +142,16 @@ Worker 的“多模块产物”编辑器和 Pages 的产物输入提供“源码
 此功能可选，不给面板主机强制安装 Node/npm/Wrangler。使用本机 Docker 的 Linux 容器执行器，管理员明确准备镜像：
 
 ```sh
-docker build -t cfpanel-source-builder:v1 'https://github.com/liyw0205/cfpanel.git#v0.40.0:scripts/source-builder'
+docker build -t cfpanel-source-builder:v2 'https://github.com/liyw0205/cfpanel.git#v0.41.0:scripts/source-builder'
 ```
 
 这一步会下载 Node 基础镜像和固定版本 Wrangler，不由面板自动执行。Docker 使用本机默认 Unix socket；Windows Docker Desktop 使用本机 named pipe 和 Linux containers。当前不提供 rootless 自定义 socket 或远程 Docker 配置。Termux 没有本机 Docker 执行器时仍可上传外部构建产物，不影响隧道、DNS 和应用管理。
 
-开始构建前需要信任上传源码及其构建脚本。勾选依赖安装时使用 `npm ci --ignore-scripts`，要求项目根目录有 `package-lock.json`；需安装期脚本的项目可在构建命令中明确处理。构建命令仅在非 root 容器内执行，不继承面板 Token、不挂载宿主目录；根文件系统只读，源码和依赖放在有界临时内存目录，构建最长 10 分钟。不提供构建 Secret 输入。
+开始构建前需要信任上传源码及其构建脚本。勾选依赖安装时使用 `npm ci --ignore-scripts`，要求项目根目录有 `package-lock.json`；需安装期脚本的项目可在构建命令中明确处理。构建命令仅在非 root 容器内执行，不继承面板 Token、不挂载宿主目录；根文件系统只读，源码和依赖放在有界临时内存目录，构建最长 10 分钟。
+
+构建浮窗的“构建 Secret”可添加私有包凭据等环境变量。每项值为 8 至 4096 字节，最多 32 项、合计 32 KiB；名称不能重复或覆盖执行器、Cloudflare 授权环境。Secret 只提供给本次 npm ci 和显式构建命令，不作为应用运行时变量，也不进入 Wrangler 环境。任务接受后清空输入；提交失败保留便于重试，关闭浮窗后丢弃，不缓存值。使用过旧 v1 构建镜像的用户需按上面命令明确准备 v2，面板不会自动下载。
+
+Secret 不保存到任务、回执、配置或备份。成功、失败及取消的日志先遮罩已知值和常见 JSON/URL/Base64/hex 编码，再截断；检测到这些密钥进入产物时构建失败，不保存产物或部署。源码仍可以自行变换或向网络发送密钥，遮罩不是对任意构建代码的保密保证，不要将 Secret 用作公开前端构建变量。
 
 Worker 使用 Wrangler dry-run 返回完整模块及明确入口；Pages 构建后保留静态资源，使用官方命令编译 `functions/` 或 `_worker.js`，保留服务端模块和路由。Worker + Assets 源码尚不支持完整构建，不能只载入一半；仍可分别上传已经构建的代码和静态资源。
 
@@ -159,7 +163,7 @@ Worker 使用 Wrangler dry-run 返回完整模块及明确入口；Pages 构建�
 
 载入构建产物后，部署表单显示构建来源关联。手动修改或替换产物会取消关联，也可点击解除图标保留产物但移除关联；修改变量或兼容配置不改变产物摘要。后端只接受成功且仍可校验的构建任务，产物摘要或类型不一致、缓存缺失会在调用 Cloudflare 前拒绝部署。Worker 新建/更新和 Pages Direct Upload 部署均支持此关联。
 
-应用详情的“最近源码部署尝试”保存构建回执、仓库/commit、参数、镜像/工具版本、摘要、环境/分支和部署任务。它是最近一次使用构建产物的部署尝试，不是当前线上版本证明；失败、回滚或外部修改不会将其改称当前版本。手动部署不覆盖这条历史来源，接管、刷新及配置备份恢复会保留。记录首次写入升级 config schema 26 / Worker record 11 / Pages record 17；配置 ZIP 保存来源元数据，不包含源码、产物缓存或云资源数据，恢复不会自动下载、构建或部署。旧版降级须使用兼容备份。上游自动更新提醒、构建 Secret 和资源内容迁移仍待后续。
+应用详情的“最近源码部署尝试”保存构建回执、仓库/commit、参数、镜像/工具版本、摘要、环境/分支和部署任务。它是最近一次使用构建产物的部署尝试，不是当前线上版本证明；失败、回滚或外部修改不会将其改称当前版本。手动部署不覆盖这条历史来源，接管、刷新及配置备份恢复会保留。记录首次写入升级 config schema 26 / Worker record 11 / Pages record 17；配置 ZIP 保存来源元数据，不包含源码、产物缓存或云资源数据，恢复不会自动下载、构建或部署。旧版降级须使用兼容备份。上游自动更新提醒和资源内容迁移仍待后续。
 
 ### Worker 云端部署与版本回滚
 

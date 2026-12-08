@@ -259,10 +259,12 @@ URI 请求示例：
 | `POST /api/apps/source-build/import` | 单文件 multipart `file`，源码 ZIP 最多 16 MiB；返回 `sourceId`（ZIP SHA256）、`files`、`bytes`、候选 `roots` 和 `configs` |
 | `POST /api/apps/source-build/github` | `repository` 为公开 `owner/repo` 或规范 GitHub HTTPS URL，`ref` 可为分支、Tag、完整 SHA 或空；返回 `202 Task`，支持 `Idempotency-Key` |
 | `POST /api/apps/source-build/inspect` | `sourceId`、`target`（workers/pages）、`root`、`config`、`environment`；返回建议 `params`、`name`、`environments`、待核对 `review` 和阻止构建的 `blocked`，不运行源码 |
-| `POST /api/apps/source-build/build` | 完整构建参数，返回 `202 Task`；支持 `Idempotency-Key`，不会自动重跑重启前任务 |
+| `POST /api/apps/source-build/build` | 完整构建参数及可选 `secrets: [{name, value}]`，返回 `202 Task`；支持 `Idempotency-Key`，不会自动重跑重启前任务 |
 | `GET /api/apps/source-build/results/{taskId}` | 仅成功且 `artifactReady: true` 的源码构建任务可读取；返回 `receipt` 及 `bundle` 或 `artifact`，重新校验产物摘要 |
 
-完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，不支持构建 Secret，常见凭据明文赋值会被拒绝。Wrangler 配置支持 TOML/JSON/JSONC。
+完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
+
+`secrets` 最多 32 项，名称须为 `[A-Za-z_][A-Za-z0-9_]{0,63}` 且不重复；值为非空有效 UTF-8、8 至 4096 字节、不得包含 NUL，合计最多 32 KiB。禁止覆盖 PATH/HOME/CI、Node/加载器/npm 执行器配置及 Cloudflare 授权环境；非法输入返回 `400 build_secrets`，不创建任务。`inspect` 不接受 Secret。值仅在当前任务内存和容器 stdin/临时目录传递，进入 npm ci 和显式构建命令，不进入 Wrangler 环境、Params、Receipt、任务结果、配置或备份。构建执行器需使用 v2 镜像；旧 v1 不会被误认为支持 Secret。
 
 `apps.source.github` 阶段为 `resolving_github_source`、`downloading_github_source`、`validating_github_source`，可使用任务取消接口。成功结果 `{ source, deployed: false }`；`source.origin` 为 `{ type: "github", repository, ref, commit }`，ZIP 导入为 `{ type: "zip" }`。后端固定完整 40 位 commit 后下载 ZIP，仅访问 `api.github.com`/`codeload.github.com`，禁止重定向，不发送 Cloudflare 凭据；两分钟总限时，沿用源码大小及文件校验。公开仓库解析、下载或限流失败使任务失败，重新导入需明确操作。
 
@@ -270,7 +272,7 @@ Worker 新建/更新及 Pages `/deploy` 请求可附带 `sourceBuildId`。后端
 
 首次保存来源升级 config schema 26 / Worker record 11 / Pages record 17，纳入配置 ZIP 和更新关键文件保护。ZIP 只保存元数据，不含源码或构建产物缓存，不自动重建或部署；旧 schema 备份携带新来源时拒绝。非法或陈旧关联为 `409 build_source_changed`；GitHub 上游错误为 `github_source_unavailable`（异步任务错误保留在日志）。
 
-`apps.source.build` 任务归应用日志。阶段为 `checking_source_build`、`building_source_container`、`validating_build_artifact`；使用 `POST /api/tasks/{taskId}/cancel` 取消。结果含 `deployed: false`、`sourceBuild` 回执、最多 64 KiB 的 `buildLog`，成功增加 `artifactReady: true`。回执记录源码摘要/参数、实际镜像 ID、Wrangler 版本、产物摘要和待核对清单，不在任务 JSON 中保存完整产物。日志仍可能包含编译器输出的源码片段，不应在源码或命令中携带凭据；常见凭据字段脱敏不是通用 Secret 存储能力。
+`apps.source.build` 任务归应用日志。阶段为 `checking_source_build`、`building_source_container`、`validating_build_artifact`；使用 `POST /api/tasks/{taskId}/cancel` 取消。结果含 `deployed: false`、`sourceBuild` 回执、最多 64 KiB 的 `buildLog`（超限附截断标记），成功增加 `artifactReady: true`。回执记录源码摘要/参数、实际镜像 ID、Wrangler 版本、产物摘要和待核对清单，不在任务 JSON 中保存完整产物。成功/失败/取消日志先遮罩已知 Secret 及 JSON/URL/Base64/hex 常见编码，再裁剪；产物文件名或内容检测到这些值时构建失败，不缓存或部署。任意源码自行变换/外传密钥不能靠遮罩彻底阻止，仍须信任构建代码，不要在源码或命令中填写凭据。
 
 ZIP 展开最多 32 MiB/2,000 文件，拒绝链接、路径穿越、依赖目录、`.git` 和实际 `.env`/`.dev.vars` 文件。源码与成功产物分别最多缓存四份，24 小时失效，不包含在配置 ZIP 备份。缓存缺失返回 `404 build_cache_missing`；非法输入为 `400 invalid_input`。执行器未就绪、编译失败或无效产物会使任务失败，不返回可载入产物。构建产物必须由前端明确载入，再使用原部署接口；变量/绑定/迁移等清单不自动应用。执行器准备和平台限制见[源码构建说明](usage.md#源码-zip-与独立构建)。
 

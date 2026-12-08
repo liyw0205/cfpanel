@@ -288,7 +288,7 @@ func validateParams(params Params) error {
 	return nil
 }
 
-func sourceTar(files []File, params Params, config json.RawMessage) ([]byte, error) {
+func sourceTar(files []File, params Params, config json.RawMessage, secrets ...Secret) ([]byte, error) {
 	var out bytes.Buffer
 	w := tar.NewWriter(&out)
 	for _, file := range files {
@@ -300,9 +300,10 @@ func sourceTar(files []File, params Params, config json.RawMessage) ([]byte, err
 		}
 	}
 	request, err := json.Marshal(struct {
-		Params Params          `json:"params"`
-		Config json.RawMessage `json:"config"`
-	}{params, config})
+		Params  Params          `json:"params"`
+		Config  json.RawMessage `json:"config"`
+		Secrets []Secret        `json:"secrets,omitempty"`
+	}{params, config, secrets})
 	if err != nil {
 		return nil, err
 	}

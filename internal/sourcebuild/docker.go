@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const BuilderImage = "cfpanel-source-builder:v1"
+const BuilderImage = "cfpanel-source-builder:v2"
 const WranglerVersion = "4.171.1"
 
 var taskIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
@@ -110,10 +110,9 @@ func (d *docker) Build(ctx context.Context, id, image string, input []byte, phas
 	cmd := dockerCommand(ctx, dockerArgs(name, d.namespace, image)...)
 	var output, logs boundedBuffer
 	output.limit, output.overflow = 90<<20, cancel
-	logs.limit, logs.truncate = 64<<10, true
+	logs.limit, logs.truncate = 96<<10, true
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(input), &output, &logs
 	err := cmd.Run()
-	text := strings.ToValidUTF8(logs.String(), "?")
-	text = secretField.ReplaceAllString(text, "${1}[redacted]")
-	return output.Bytes(), text, err
+	// The manager redacts task-local secrets before clipping the public log.
+	return output.Bytes(), logs.String(), err
 }

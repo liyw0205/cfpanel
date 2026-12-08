@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { build } from '../../scripts/source-builder/build.mjs'
@@ -59,9 +59,32 @@ test('Compiler failure never yields an artifact', async t => {
   const work = await workspace(t)
   await assert.rejects(build(work, { params: defaults, config: {} }, async () => { throw new Error('compiler failed') }), /compiler failed/)
 })
+test('Task secrets reach only install and custom build, not Wrangler or the parent environment', async t => {
+  const work = await workspace(t), calls = [], secret = 'fixture-private-registry-key'
+  const execute = async (command, args, cwd, input, env) => {
+    calls.push({ command, env })
+    if (command !== 'node') return
+    const out = args[args.indexOf('--outdir') + 1], meta = args[args.indexOf('--metafile') + 1]
+    await mkdir(out); await writeFile(path.join(out, 'index.js'), 'export default {}')
+    await writeFile(meta, JSON.stringify({ outputs: { [path.join(out, 'index.js')]: { entryPoint: 'src/index.ts' } } }))
+  }
+  await build(work, { params: defaults, config: {}, secrets: [{ name: 'PRIVATE_REGISTRY_KEY', value: secret }] }, execute)
+  assert.equal(calls[0].env.PRIVATE_REGISTRY_KEY, secret)
+  assert.equal(calls[1].env.PRIVATE_REGISTRY_KEY, secret)
+  assert.equal(calls[2].env, undefined)
+  assert.notEqual(process.env.PRIVATE_REGISTRY_KEY, secret)
+  assert.ok(!(await readFile(path.join(work, 'source/.cfpanel-build.json'), 'utf8')).includes(secret))
+})
 test('Artifact symlinks and escaping output directories are rejected', async t => {
   const work = await workspace(t)
   await mkdir(path.join(work, 'source/dist')); await symlink('/etc/passwd', path.join(work, 'source/dist/leak'))
   await assert.rejects(build(work, { params: { ...defaults, target: 'pages', install: false, command: '' }, config: {} }), /links/)
   await assert.rejects(build(work, { params: { ...defaults, target: 'pages', install: false, command: '', output: '../outside' }, config: {} }), /escapes/)
+})
+test('Real custom build subprocess receives task secrets without modifying the parent environment', async t => {
+  const work = await workspace(t)
+  const params = { ...defaults, target: 'pages', install: false, command: 'test "$PRIVATE_REGISTRY_KEY" = "fixture-subprocess-key"; mkdir dist; printf "safe output" > dist/index.html' }
+  const result = await build(work, { params, config: {}, secrets: [{ name: 'PRIVATE_REGISTRY_KEY', value: 'fixture-subprocess-key' }] })
+  assert.equal(Buffer.from(result.artifact.files[0].content, 'base64').toString(), 'safe output')
+  assert.notEqual(process.env.PRIVATE_REGISTRY_KEY, 'fixture-subprocess-key')
 })

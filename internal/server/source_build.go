@@ -61,12 +61,16 @@ func (s *Server) sourceBuildAPI(w http.ResponseWriter, r *http.Request, parts []
 		return
 	}
 	if len(parts) == 2 && (parts[1] == "inspect" || parts[1] == "build") && r.Method == http.MethodPost {
-		var body sourcebuild.Params
+		var body sourcebuild.BuildRequest
 		if !decode(w, r, &body) {
 			return
 		}
 		if parts[1] == "inspect" {
-			result, err := manager.Inspect(body)
+			if len(body.Secrets) != 0 {
+				errorResponse(w, sourcebuild.ErrSecrets)
+				return
+			}
+			result, err := manager.Inspect(body.Params)
 			if err != nil {
 				errorResponse(w, err)
 				return
@@ -74,8 +78,13 @@ func (s *Server) sourceBuildAPI(w http.ResponseWriter, r *http.Request, parts []
 			respond(w, 200, result)
 			return
 		}
+		if err := sourcebuild.ValidateSecrets(body.Secrets); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		// startTask hashes input for idempotency; only the closure receives values.
 		s.startTask(w, r, "apps.source.build", "source-build", body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-			return manager.Build(ctx, run, body)
+			return manager.Build(ctx, run, body.Params, body.Secrets...)
 		})
 		return
 	}

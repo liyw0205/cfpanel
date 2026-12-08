@@ -1,6 +1,7 @@
 import type { PagesArtifact, WorkerBundle } from './appTypes'
 
 export type SourceBuildParams = { sourceId: string; target: 'workers' | 'pages'; root: string; config: string; environment: string; command: string; install: boolean; entry: string; output: string; compatibilityDate: string; compatibilityFlags: string[] }
+export type SourceBuildSecret = { name: string; value: string }
 export type SourceOrigin = { type: 'zip' | 'github'; repository?: string; ref?: string; commit?: string }
 export type SourceImport = { sourceId: string; files: number; bytes: number; roots: string[]; configs: string[]; origin?: SourceOrigin }
 export type SourceInspection = { params: SourceBuildParams; name: string; environments: string[]; review: string[]; blocked: string[] }

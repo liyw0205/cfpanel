@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -11,8 +12,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
@@ -23,6 +26,8 @@ import (
 type sourceBuildFixture struct {
 	target, mode string
 	calls        int
+	secret, logs string
+	received     bool
 }
 
 func (f *sourceBuildFixture) Status(context.Context) sourcebuild.ExecutorStatus {
@@ -30,25 +35,162 @@ func (f *sourceBuildFixture) Status(context.Context) sourcebuild.ExecutorStatus 
 }
 func (f *sourceBuildFixture) Build(ctx context.Context, id, image string, data []byte, phase func(string) error) ([]byte, string, error) {
 	f.calls++
+	if f.secret != "" {
+		reader := tar.NewReader(bytes.NewReader(data))
+		for {
+			header, err := reader.Next()
+			if err != nil {
+				break
+			}
+			if header.Name == "request.json" {
+				var request struct {
+					Secrets []sourcebuild.Secret `json:"secrets"`
+				}
+				content, _ := io.ReadAll(reader)
+				_ = json.Unmarshal(content, &request)
+				f.received = len(request.Secrets) == 1 && request.Secrets[0].Name == "NPM_TOKEN" && request.Secrets[0].Value == f.secret
+			}
+		}
+	}
 	if err := phase("building_source_container"); err != nil {
 		return nil, "", err
 	}
 	if f.mode == "failed" {
-		return nil, "compiler fixture failed", errors.New("fixture compile failure")
+		return nil, "compiler fixture failed " + f.logs, errors.New("fixture compile failure " + f.secret)
+	}
+	if f.mode == "cancel" {
+		<-ctx.Done()
+		return nil, f.logs, ctx.Err()
 	}
 	var value any
 	if f.target == "workers" {
 		bundle := cloudflareapi.SingleWorkerBundle("index.js", "export default {fetch(){return new Response('compiled')}}")
+		if f.mode == "leak" {
+			bundle = cloudflareapi.SingleWorkerBundle("index.js", "export default {key:'"+f.secret+"'}")
+		}
 		value = sourcebuild.Result{Bundle: &bundle}
 	} else {
 		artifact := cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("<h1>compiled</h1>")}, {Name: "_worker.js/index.js", Content: []byte("export default {fetch(){return new Response('functions')}}")}, {Name: "_routes.json", Content: []byte(`{"version":1,"include":["/*"],"exclude":[]}`)}}}
+		if f.mode == "leak" {
+			artifact.Files[0].Content = []byte(f.secret)
+		}
 		value = sourcebuild.Result{Artifact: &artifact}
 	}
 	if f.mode == "invalid" {
 		value = sourcebuild.Result{}
 	}
 	result, _ := json.Marshal(value)
-	return result, "fixture compile log", nil
+	return result, "fixture compile log " + f.logs, nil
+}
+
+func TestSourceBuildSecretsNeverEnterTasksCacheOrBackup(t *testing.T) {
+	for _, target := range []string{"workers", "pages"} {
+		for _, mode := range []string{"success", "failed", "cancel", "leak"} {
+			t.Run(target+"/"+mode, func(t *testing.T) {
+				a, s, cookie, csrf := testServer(t)
+				secret := "isolated-build-secret-1234"
+				fixture := &sourceBuildFixture{target: target, mode: mode, secret: secret, logs: "compiler: " + secret + " done"}
+				defer a.Tasks.Close()
+				a.SourceBuild.Executor = fixture
+				var zipData bytes.Buffer
+				writer := zip.NewWriter(&zipData)
+				file, _ := writer.Create("index.ts")
+				_, _ = io.WriteString(file, "export default {}")
+				_ = writer.Close()
+				source, err := a.SourceBuild.Import(zipData.Bytes())
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := sourcebuild.BuildRequest{Params: sourcebuild.Params{SourceID: source.ID, Target: target, Root: ".", Entry: "index.ts", Output: "dist", CompatibilityDate: "2026-01-01"}, Secrets: []sourcebuild.Secret{{Name: "NPM_TOKEN", Value: secret}}}
+				data, _ := json.Marshal(body)
+				response := call(s, "POST", "/api/apps/source-build/build", string(data), cookie, csrf, "http://panel.test")
+				if response.Code != 202 || strings.Contains(response.Body.String(), secret) {
+					t.Fatal(response.Code, response.Body)
+				}
+				var task tasks.Task
+				_ = json.Unmarshal(response.Body.Bytes(), &task)
+				if mode == "cancel" {
+					for range 200 {
+						current, _ := a.Tasks.Get(task.ID)
+						if current.Phase == "building_source_container" {
+							break
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+					if err := a.Tasks.Cancel(task.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				task = waitForTask(t, a.Tasks, task.ID)
+				if !fixture.received {
+					t.Fatal("executor did not receive task-only secrets")
+				}
+				if mode == "success" && task.State != "succeeded" || mode == "cancel" && task.State != "cancelled" || mode != "success" && mode != "cancel" && task.State != "failed" {
+					t.Fatal("unexpected terminal state", task)
+				}
+				if !strings.Contains(task.Result["buildLog"].(string), "[redacted]") {
+					t.Fatal("known secret was not redacted", task)
+				}
+				response = call(s, "GET", "/api/tasks/"+task.ID, "", cookie, csrf, "")
+				if strings.Contains(response.Body.String(), secret) {
+					t.Fatal("secret returned in task")
+				}
+				result, err := a.SourceBuild.Result(task.ID)
+				if mode == "success" && err != nil || mode != "success" && err == nil {
+					t.Fatal("invalid artifact cache state", result, err)
+				}
+				files, err := backup.Collect(a.Store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for name, content := range files {
+					if strings.Contains(string(content), secret) || strings.HasPrefix(name, "source-build/") {
+						t.Fatal("secret/source cache backed up", name)
+					}
+				}
+				err = filepath.WalkDir(a.Store.Dir, func(path string, entry os.DirEntry, err error) error {
+					if err != nil {
+						return err
+					}
+					if !entry.IsDir() {
+						content, err := os.ReadFile(path)
+						if err != nil {
+							return err
+						}
+						if strings.Contains(string(content), secret) {
+							t.Fatal("secret persisted", path)
+						}
+					}
+					return nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Tasks.Close()
+				reopened, err := tasks.Open(a.Store)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer reopened.Close()
+				current, _ := reopened.Get(task.ID)
+				if current.State != task.State || fixture.calls != 1 {
+					t.Fatal("task replayed after restart", current)
+				}
+			})
+		}
+	}
+}
+
+func TestSourceBuildRejectsInvalidSecretsBeforeTask(t *testing.T) {
+	a, s, cookie, csrf := testServer(t)
+	fixture := &sourceBuildFixture{target: "workers"}
+	a.SourceBuild.Executor = fixture
+	for _, endpoint := range []string{"build", "inspect"} {
+		response := call(s, "POST", "/api/apps/source-build/"+endpoint, `{"secrets":[{"name":"PATH","value":"private-fixture"}]}`, cookie, csrf, "http://panel.test")
+		if response.Code != 400 || strings.Contains(response.Body.String(), "private-fixture") || fixture.calls != 0 {
+			t.Fatal("invalid secret reached task/executor", response.Code, response.Body)
+		}
+	}
 }
 func TestSourceBuildAPIImportInspectBuildAndReadArtifact(t *testing.T) {
 	a, s, cookie, csrf := testServer(t)
