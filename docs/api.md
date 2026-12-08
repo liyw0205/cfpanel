@@ -286,6 +286,18 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 
 全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建、独立删除及 KV/D1/R2 内容管理见对应章节，配置备份不包含资源数据。
 
+### Worker 监控
+
+`GET /api/apps/accounts/{id}/workers/{name}/analytics?range=24h`，需要面板登录。`range` 仅接受 `1h`、`24h`、`7d`，默认 `24h`。后端调用固定只读 GraphQL 查询，使用对应 Workers 的有效 Token 和目标账号，需要 `Account Analytics Read`；不接受自定义查询或云端写入参数。
+
+返回 `name`、`range`、`start`、`end`、`bucketSeconds`、`totals`、`series`、`statuses`、`checkedAt`、`cached`。时间为 UTC RFC3339，结束时间截到分钟，范围为 `[start,end)`。三种范围分别按 60/3600/21600 秒分组。`totals` 包含 `requests`、`errors`、`subrequests`、`cpuTimeP50Ms`、`cpuTimeP99Ms`；无数据时为 `null`。`series` 为 `{time,requests,errors}`，仅返回实际存在的分组；`statuses` 为 `{status,requests,errors}`，状态为 Workers 调用状态，不是 HTTP 状态码。
+
+汇总不按时间或调用状态分组，CPU 分位数直接读取云端并从微秒换算为毫秒，不平均分组分位数。查询排除 dispatch namespace。账号不匹配、部分 GraphQL 错误、缺失字段、重复或越界时段和达到行数上限均拒绝返回部分统计。合法空数组与未授权、无账号响应分开处理；采样后的分组不要求与独立汇总精确相等。
+
+内存缓存最多128项、同时两次云端查询，同查询合并；成功和普通失败缓存一分钟，检测到限流后统一退避五分钟。缓存绑定本地账号、云端账号、Worker、范围和有效 Token，换 Token 后失效；查询途中身份变化返回409。失败不返回新的 `checkedAt`，前端保留当前窗口旧数据；响应 `Cache-Control: no-store`。没有自动重试、持久监控缓存或配置格式升级。
+
+GraphQL 数据或权限错误及上游 HTTP 403 返回 `worker_analytics_unavailable`（502，提示核对 `Account Analytics Read`）；本机查询繁忙/退避返回 `worker_analytics_busy`（429）。其他上游 HTTP 鉴权、限流和网络错误沿用标准 Cloudflare API 错误映射。原始上游错误不会回显。没有云端修改任务，也不把监控统计当成资源账单或配额。
+
 ### 源码 ZIP 与独立构建
 
 所有接口需要面板登录，POST 需要同源和 CSRF 校验；无需 Cloudflare Token。导入、识别和构建不部署应用、不创建云资源。

@@ -95,6 +95,9 @@ type Manager struct {
 	pagesDeletions          map[string]PagesDeleteSnapshot
 	pagesHistory            map[string]PagesHistorySnapshot
 	pagesLogs               map[string]PagesLogsSnapshot
+	analytics               map[string]*workerAnalyticsCache
+	analyticsRunning        int
+	analyticsRetryAfter     time.Time
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {

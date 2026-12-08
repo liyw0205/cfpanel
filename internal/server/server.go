@@ -92,6 +92,10 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, cloudflareapi.ErrWorkerAnalytics):
+		status, code, message = 502, "worker_analytics_unavailable", err.Error()
+	case errors.Is(err, apps.ErrAnalyticsBusy):
+		status, code, message = 429, "worker_analytics_busy", err.Error()
 	case errors.Is(err, apps.ErrR2MutationPending), errors.Is(err, apps.ErrR2MutationChanged):
 		status, code, message = 409, "r2_mutation_conflict", err.Error()
 	case errors.Is(err, apps.ErrR2Archive), errors.Is(err, cloudflareapi.ErrR2Metadata):

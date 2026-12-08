@@ -15,6 +15,7 @@ import WorkerUpdatePane from './WorkerUpdatePane.vue'
 import WorkerDeletePane from './WorkerDeletePane.vue'
 import WorkerHistoryPane from './WorkerHistoryPane.vue'
 import WorkerDeploymentsPane from './WorkerDeploymentsPane.vue'
+import WorkerAnalyticsPane from './WorkerAnalyticsPane.vue'
 
 const props = defineProps<{
   accountId: string
@@ -25,7 +26,7 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
 
 const snapshot = ref<WorkerSnapshot>()
-const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history' | 'deployments'>('configuration')
+const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history' | 'deployments' | 'analytics'>('configuration')
 const domainBusy = ref(false)
 const accessBusy = ref(false)
 const updateBusy = ref(false)
@@ -146,6 +147,7 @@ onMounted(async () => {
       <button role="tab" :aria-selected="tab === 'workers-dev'" :class="{ selected: tab === 'workers-dev' }" :disabled="busy || deleted" @click="tab = 'workers-dev'">workers.dev</button>
       <button role="tab" :aria-selected="tab === 'history'" :class="{ selected: tab === 'history' }" :disabled="busy" @click="tab = 'history'">历史</button>
       <button role="tab" :aria-selected="tab === 'deployments'" :class="{ selected: tab === 'deployments' }" :disabled="busy || deleted" @click="tab = 'deployments'">云端部署</button>
+      <button role="tab" :aria-selected="tab === 'analytics'" :class="{ selected: tab === 'analytics' }" :disabled="busy || deleted" @click="tab = 'analytics'">监控</button>
       <button role="tab" :aria-selected="tab === 'deletion'" :class="{ selected: tab === 'deletion' }" :disabled="busy" @click="tab = 'deletion'"><Trash2 :size="16"/>删除</button>
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
@@ -153,6 +155,7 @@ onMounted(async () => {
     <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :restore-config="historyConfig" :initial-git-hub="upstreamSource" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; upstreamSource = undefined; historySource = ''; historyConfig = false; tab = 'configuration'; load()"/></div>
     <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode"/>
     <WorkerDeploymentsPane v-if="tab === 'deployments'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deploymentsBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
+    <WorkerAnalyticsPane v-if="tab === 'analytics'" :account-id="accountId" :worker-name="workerName" :maintenance="maintenance"/>
     <p v-if="deleted" class="notice" role="status">Worker 已删除，数据资源保留。删除前快照仍可在历史中查看和下载。</p>
     <WorkerDeletePane v-if="tab === 'deletion'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deleteBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load" @deleted="handleDeleted"/>
     <template v-if="tab === 'configuration'">

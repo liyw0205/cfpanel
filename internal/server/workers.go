@@ -130,6 +130,10 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, parts []strin
 		s.workerDeploymentsAPI(w, r, parts)
 		return
 	}
+	if len(parts) == 5 && parts[4] == "analytics" && r.Method == http.MethodGet {
+		s.workerAnalyticsAPI(w, r, id, name)
+		return
+	}
 	if len(parts) == 5 && (parts[4] == "edit" || parts[4] == "update") {
 		s.workerUpdateAPI(w, r, id, name, parts[4])
 		return
