@@ -5,15 +5,15 @@ import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { SourceBuildParams, SourceBuildSecret, SourceImport, SourceInspection, SourceBuildResult, SourceBuildStatus } from '../sourceBuildTypes'
+import type { GitHubSelection, SourceBuildParams, SourceBuildSecret, SourceImport, SourceInspection, SourceBuildResult, SourceBuildStatus } from '../sourceBuildTypes'
 import EditorDialog from './EditorDialog.vue'
 
-const props = defineProps<{ target: 'workers' | 'pages'; tasks: Task[]; disabled?: boolean }>()
+const props = defineProps<{ target: 'workers' | 'pages'; tasks: Task[]; disabled?: boolean; initialGitHub?: GitHubSelection }>()
 const emit = defineEmits<{ close: []; built: [result: SourceBuildResult]; changed: [task?: Task, message?: string]; busy: [value: boolean] }>()
 const source = ref<SourceImport>(), inspection = ref<SourceInspection>(), params = ref<SourceBuildParams>(), status = ref<SourceBuildStatus>()
 const loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref(''), recentId = ref(''), review = ref(false)
 const root = ref('.'), config = ref(''), environment = ref(''), flags = ref(''), result = ref<SourceBuildResult>()
-const sourceMode = ref<'zip' | 'github'>('zip'), repository = ref(''), githubRef = ref('')
+const sourceMode = ref<'zip' | 'github'>(props.initialGitHub ? 'github' : 'zip'), repository = ref(props.initialGitHub?.repository || ''), githubRef = ref(props.initialGitHub?.ref || '')
 const fileInput = ref<HTMLInputElement>()
 const buildSecrets = ref<SourceBuildSecret[]>([])
 const controller = new AbortController(), handled = new Set<string>()

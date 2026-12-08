@@ -8,12 +8,12 @@ import { maxPagesSize, maxPagesFiles, pagesFileKind, validatePagesFiles } from '
 import { validateWorkerAssetFiles } from '../workerAssets.mjs'
 import type { PagesArtifact } from '../appTypes'
 import type { Task } from '../types'
-import type { SourceBuildReceipt } from '../sourceBuildTypes'
+import type { GitHubSelection, SourceBuildReceipt } from '../sourceBuildTypes'
 const SourceBuildDialog = defineAsyncComponent(() => import('./SourceBuildDialog.vue'))
 
-const props = defineProps<{ modelValue: PagesArtifact; disabled?: boolean; kind?: 'pages' | 'workers'; tasks?: Task[] }>()
-const emit = defineEmits<{ 'update:modelValue': [artifact: PagesArtifact]; busy: [busy: boolean]; changed: [task?: Task, message?: string]; built: [receipt: SourceBuildReceipt] }>()
-const building = ref(false)
+const props = defineProps<{ modelValue: PagesArtifact; disabled?: boolean; kind?: 'pages' | 'workers'; tasks?: Task[]; initialGitHub?: GitHubSelection }>()
+const emit = defineEmits<{ 'update:modelValue': [artifact: PagesArtifact]; busy: [busy: boolean]; changed: [task?: Task, message?: string]; built: [receipt: SourceBuildReceipt]; sourceClosed: [] }>()
+const building = ref(!!props.initialGitHub)
 const folder = ref<HTMLInputElement>(), archive = ref<HTMLInputElement>(), files = ref<HTMLInputElement>()
 const root = ref(''), error = ref(''), loading = ref(false)
 const blocked = computed(() => props.disabled || loading.value)
@@ -68,7 +68,7 @@ async function readArchive(event: Event) {
     <div v-if="modelValue.files.length" class="table-scroll pages-file-list"><table><colgroup><col/><col class="pages-kind-column"/><col class="pages-size-column"/></colgroup><thead><tr><th>路径</th><th>类型</th><th>大小</th></tr></thead><tbody><tr v-for="file in modelValue.files.slice(0, 30)" :key="file.name"><td class="mono">{{ file.name }}</td><td>{{ pagesFileKind(file.name) }}</td><td>{{ moduleSize(file.content).toLocaleString() }} B</td></tr></tbody></table></div>
     <p v-if="modelValue.files.length > 30" class="meta">另有 {{ modelValue.files.length - 30 }} 个文件</p>
     <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
-    <SourceBuildDialog v-if="building" target="pages" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="result => { if (result.artifact) { publish(result.artifact); emit('built', result.receipt) } }"/>
+    <SourceBuildDialog v-if="building" target="pages" :initial-git-hub="initialGitHub" :tasks="tasks || []" :disabled="disabled" @close="building = false; emit('sourceClosed')" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="result => { if (result.artifact) { publish(result.artifact); emit('built', result.receipt) } }"/>
   </div>
 </template>
 

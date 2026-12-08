@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { ExternalLink } from '@lucide/vue'
-import type { AppBuildSource } from '../sourceBuildTypes'
-defineProps<{ source?: AppBuildSource }>()
+import type { AppBuildSource, GitHubSelection } from '../sourceBuildTypes'
+import SourceUpdatesButton from './SourceUpdatesButton.vue'
+defineProps<{ source?: AppBuildSource; canSelect?: boolean; disabled?: boolean }>()
+const emit = defineEmits<{ select: [value: GitHubSelection] }>()
 </script>
 
 <template>
@@ -9,6 +11,7 @@ defineProps<{ source?: AppBuildSource }>()
     <summary>最近源码部署尝试</summary>
     <div class="form-stack">
       <p class="meta">记录于 {{ new Date(source.recordedAt).toLocaleString() }}，不代表当前线上版本。</p>
+      <SourceUpdatesButton :origin="source.receipt.origin" :can-select="canSelect" :disabled="disabled" @select="emit('select', $event)"/>
       <dl class="worker-detail-grid">
         <div><dt>源码来源</dt><dd>{{ source.receipt.origin?.type === 'github' ? source.receipt.origin.repository : '源码 ZIP' }}</dd></div>
         <div v-if="source.receipt.origin?.type === 'github'"><dt>请求版本</dt><dd>{{ source.receipt.origin.ref }}</dd></div>

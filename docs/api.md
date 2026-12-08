@@ -284,7 +284,7 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 
 `record.deleteIntent.plan` 保存 detach、snapshotId、Worker/凭据摘要、stage（ready/submitted）与最多 100 个具体步骤，每步为 ready/submitted/verified；写前核对并持久化状态，域名→路由→Worker，明确拒绝可确认继续，未知结果不重放。部分完成返回 `partial`、`verifyRequired: true`、snapshotId、关联进度；其他修改和解除本机管理被锁定。只读核验不会按名称删除新建的同名 Worker。成功删除并完整列表核验返回 `deleted: true`、`verified: true`、snapshotId；刷新/接受返回 `remoteChanged: false`，其中 `deleted: true` 仅表示远端不存在且本机记录已清理。接受未确认关联返回 `associationsUnverified: true`，不声称关联清理成功。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建见下节；资源删除与内容管理尚未开放。
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建、独立删除及 KV/D1/R2 内容管理见对应章节，配置备份不包含资源数据。
 
 ### 源码 ZIP 与独立构建
 
@@ -295,11 +295,16 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 | `GET /api/apps/source-build/status` | 返回 `ready`、`message`、实际镜像 `image` 和 `wrangler` 版本；只检查本机 Docker 镜像，不自动下载 |
 | `POST /api/apps/source-build/import` | 单文件 multipart `file`，源码 ZIP 最多 16 MiB；返回 `sourceId`（ZIP SHA256）、`files`、`bytes`、候选 `roots` 和 `configs` |
 | `POST /api/apps/source-build/github` | `repository` 为公开 `owner/repo` 或规范 GitHub HTTPS URL，`ref` 可为分支、Tag、完整 SHA 或空；返回 `202 Task`，支持 `Idempotency-Key` |
+| `POST /api/apps/source-build/updates` | `{ origin: { type: "github", repository, ref, commit }, force?: boolean }`，只读检查固定来源的上游；无需构建执行器或 Cloudflare Token，不创建部署任务 |
 | `POST /api/apps/source-build/inspect` | `sourceId`、`target`（workers/pages）、`root`、`config`、`environment`；返回建议 `params`、`name`、`environments`、待核对 `review` 和阻止构建的 `blocked`，不运行源码 |
 | `POST /api/apps/source-build/build` | 完整构建参数及可选 `secrets: [{name, value}]`，返回 `202 Task`；支持 `Idempotency-Key`，不会自动重跑重启前任务 |
 | `GET /api/apps/source-build/results/{taskId}` | 仅成功且 `artifactReady: true` 的源码构建任务可读取；返回 `receipt` 及 Worker `bundle`、可选 `assets`，或 Pages `artifact`，重新校验完整产物摘要 |
 
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
+
+`updates` 返回原 `origin`、`attemptedAt`、成功结果时间 `checkedAt`、`nextCheckAt`、手动最早重试 `retryAfter`、`candidates` 和 `noRelease`。候选为原 ref（原 ref 是完整 SHA 时改查默认分支）及最新正式 Release，各含 `kind/ref/commit/comparison/aheadBy/behindBy`，发布候选另含 `name/body/bodyTruncated/publishedAt`。`comparison` 是 GitHub commit 比较的 `ahead/behind/identical/diverged`，不按版本字符串判断新旧；无法比较的候选含 `error`，不能当作已最新。全局请求失败返回 `error` 并保留上次成功结果及其 `checkedAt`；没有历史结果时省略 `checkedAt`。
+
+上游检查只访问 GitHub 公共 API，不附 Token/Cookie、不跟随重定向、不下载源码或补丁。正式 Release 的 404 表示暂无发布；仓库、ref、基准提交不可读和限流分别保留未知状态。成功缓存六小时，手动至少间隔一分钟，失败至少五分钟；403/429 遵循限流响应头并对所有来源冷却。本机进程最多缓存 128 个来源、两路检查、每小时最多 48 次上游 HTTP 请求，单次检查限 45 秒。浏览器保留最近 24 个来源结果，不包含 Secret、源码或部署权限；结果不是线上版本证明，后续仍通过原构建和部署接口明确提交。检查缓存不改变配置格式或配置备份。
 
 Worker 参数可增加 `assets: { directory, binding, config: { html_handling, not_found_handling, run_worker_first } }`；`directory` 相对配置文件目录且在项目根内，`binding` 可为空，路由设置与已构建 Assets 接口一致。识别器读取默认/所选环境的 Wrangler `assets` 并补齐默认值；不支持的字段或 `run_worker_first` 路径数组列入 `blocked`。省略 `assets` 明确构建纯代码，Pages 不接受此参数。资源按 `.assetsignore` gitignore 规则和不可覆盖的敏感文件过滤处理；空产物、链接、超限或特殊文件拒绝整个构建。完整结果含 `bundle` 和 `assets: { artifact: { files }, binding, config }`，不能缺少其中一套。
 

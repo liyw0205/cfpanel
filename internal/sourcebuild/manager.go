@@ -56,6 +56,7 @@ type Manager struct {
 	building bool
 	Executor Executor
 	HTTP     *http.Client
+	updates  updateCache
 }
 
 func New(s *store.Store) *Manager {

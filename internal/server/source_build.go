@@ -10,6 +10,22 @@ import (
 
 func (s *Server) sourceBuildAPI(w http.ResponseWriter, r *http.Request, parts []string) {
 	manager := s.App.SourceBuild
+	if len(parts) == 2 && parts[1] == "updates" && r.Method == http.MethodPost {
+		var request struct {
+			Origin sourcebuild.Origin `json:"origin"`
+			Force  bool               `json:"force"`
+		}
+		if !decode(w, r, &request) {
+			return
+		}
+		result, err := manager.CheckUpdates(r.Context(), request.Origin, request.Force)
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, http.StatusOK, result)
+		return
+	}
 	if len(parts) == 2 && parts[1] == "github" && r.Method == http.MethodPost {
 		var request sourcebuild.GitHubRequest
 		if !decode(w, r, &request) {

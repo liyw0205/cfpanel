@@ -11,10 +11,10 @@ import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
 import { createWorkerHistoryDraft, workerCompatibilityError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
-import type { SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
+import type { GitHubSelection, SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
 import SourceBuildAssociation from './SourceBuildAssociation.vue'
 
-const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string; restoreConfig?: boolean }>()
+const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string; restoreConfig?: boolean; initialGitHub?: GitHubSelection }>()
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; busy: [value: boolean]; finished: [] }>()
 const state = ref<WorkerEditor>(), source = ref(''), bindings = ref<WorkerBindingRow[]>([]), confirmName = ref('')
 const historyVersion = ref('')
@@ -69,7 +69,7 @@ async function load() {
     source.value = result.source
     bundle.value = result.bundle || { mainModule: result.moduleName, modules: [{ name: result.moduleName, type: 'esm', content: encodeBytes(new TextEncoder().encode(result.source)) }] }
     originalBundle = JSON.stringify(bundle.value)
-    sourceMode.value = bundle.value.modules.length > 1 ? 'bundle' : 'source'
+    sourceMode.value = props.initialGitHub || bundle.value.modules.length > 1 ? 'bundle' : 'source'
     bindings.value = result.worker.bindings.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text')
       .map(binding => ({ name: binding.name, type: binding.type as WorkerBindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
     compatibilityDate.value = result.worker.compatibilityDate
@@ -189,7 +189,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <button type="button" role="tab" :aria-selected="mode === 'compatibility'" :class="{ selected: mode === 'compatibility' }" @click="mode = 'compatibility'">兼容配置</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
-      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="acceptBuild"/>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :initial-git-hub="initialGitHub" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="acceptBuild"/>
       <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>{{ state.moduleName }}<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>

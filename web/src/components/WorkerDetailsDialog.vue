@@ -7,6 +7,7 @@ import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import type { WorkerSnapshot } from '../appTypes'
+import type { GitHubSelection } from '../sourceBuildTypes'
 import EditorDialog from './EditorDialog.vue'
 import WorkerDomainsPane from './WorkerDomainsPane.vue'
 import WorkerAccessPane from './WorkerAccessPane.vue'
@@ -33,6 +34,7 @@ const deploymentsBusy = ref(false)
 const editorOpen = ref(false)
 const historyBusy = ref(false), historySource = ref(''), editorGeneration = ref(0)
 const historyConfig = ref(false)
+const upstreamSource = ref<GitHubSelection>()
 const deleted = ref(false)
 const confirmName = ref('')
 const releaseName = ref('')
@@ -51,11 +53,18 @@ function handleDeleted() { deleted.value = true; editorOpen.value = false; snaps
 
 function loadHistoryCode(id: string, restoreConfig: boolean) {
   if (busy.value || !canEdit.value) return
+  upstreamSource.value = undefined
   historySource.value = id
   historyConfig.value = restoreConfig
   editorGeneration.value++
   editorOpen.value = true
   tab.value = 'update'
+}
+function selectUpstream(value: GitHubSelection) {
+  if (busy.value || !canEdit.value || editorOpen.value) return
+  upstreamSource.value = value
+  historySource.value = ''; historyConfig.value = false
+  editorGeneration.value++; editorOpen.value = true; tab.value = 'update'
 }
 const drifted = computed(() => snapshot.value?.worker && snapshot.value.record?.status === 'ready' && snapshot.value.record.fingerprint !== snapshot.value.worker.fingerprint)
 const recordLabel = computed(() => {
@@ -141,7 +150,7 @@ onMounted(async () => {
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAccessPane v-if="tab === 'routes' || tab === 'workers-dev'" :key="tab" :mode="tab" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="accessBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
-    <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :restore-config="historyConfig" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; historySource = ''; historyConfig = false; tab = 'configuration'; load()"/></div>
+    <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :restore-config="historyConfig" :initial-git-hub="upstreamSource" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; upstreamSource = undefined; historySource = ''; historyConfig = false; tab = 'configuration'; load()"/></div>
     <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode"/>
     <WorkerDeploymentsPane v-if="tab === 'deployments'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deploymentsBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <p v-if="deleted" class="notice" role="status">Worker 已删除，数据资源保留。删除前快照仍可在历史中查看和下载。</p>
@@ -168,7 +177,7 @@ onMounted(async () => {
         <tr v-for="binding in snapshot.worker.bindings" :key="binding.name"><td class="mono">{{ binding.name }}</td><td>{{ binding.type }}</td><td><code v-if="binding.text !== undefined">{{ binding.text }}</code><span v-else-if="binding.resource">{{ binding.resource }}{{ binding.jurisdiction ? ` · ${binding.jurisdiction}` : '' }}</span><span v-else>{{ binding.sensitive ? '已配置，值不回读' : '未提供值' }}</span></td></tr>
         <tr v-if="!snapshot.worker.bindings.length"><td colspan="3" class="meta">没有配置项或资源绑定</td></tr>
       </tbody></table></div>
-      <BuildSourceDetails :source="snapshot.record?.buildSource"/>
+      <BuildSourceDetails :source="snapshot.record?.buildSource" :can-select="!!canEdit && !editorOpen" :disabled="busy" @select="selectUpstream"/>
       <form v-if="!snapshot.record || snapshot.record.status !== 'ready'" class="worker-adopt-form" @submit.prevent="start('adopt')">
         <p>{{ snapshot.record ? '本次部署尚未核验成功。确认接管表示接受当前远端配置，Secret 原值无法回读。' : '接管只保存本机管理记录，不会修改 Cloudflare 上的 Worker。' }}</p>
         <label>输入完整名称确认接管<input v-model="confirmName" :disabled="busy" :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
