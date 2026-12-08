@@ -41,7 +41,7 @@ func TestWorkerDeleteLifecycleAndRecovery(t *testing.T) {
 			}
 			data, err := a.Store.Read(recordPath, 64<<10)
 			record, parseErr := apps.ParseRecord(recordPath, data)
-			if err != nil || parseErr != nil || record.DeleteIntent == nil || record.DeleteIntent.Tag != tag || record.Schema != 7 || a.Config().SchemaVersion != 10 {
+			if err != nil || parseErr != nil || record.DeleteIntent == nil || record.DeleteIntent.Tag != tag || record.DeleteIntent.Plan == nil || record.Schema != 9 || a.Config().SchemaVersion != 23 {
 				t.Error("missing durable identity/intent/schema before DELETE")
 			}
 			switch mode {
@@ -74,6 +74,10 @@ func TestWorkerDeleteLifecycleAndRecovery(t *testing.T) {
 			send(items)
 		case r.URL.Path == script+"/settings":
 			send(map[string]any{"compatibility_date": "2026-12-01", "bindings": []any{map[string]any{"name": "DATA", "type": "kv_namespace", "namespace_id": strings.Repeat("d", 32)}, map[string]any{"name": "SECRET", "type": "secret_text", "text": "must-not-leak-secret"}}})
+		case r.URL.Path == script+"/content/v2":
+			w.Header().Set("Content-Type", "application/javascript")
+			w.Header().Set("cf-entrypoint", "worker.js")
+			_, _ = w.Write([]byte("export default { fetch() { return new Response('fixture') } }"))
 		case r.URL.Path == service:
 			environments := []any{map[string]string{"environment": "production"}}
 			if mode == "environment" {

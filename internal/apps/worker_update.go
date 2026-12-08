@@ -199,7 +199,7 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		record.Schema = max(record.Schema, 5)
 	}
 	if request.Assets != nil {
-		record.Schema = 8
+		record.Schema = max(record.Schema, 8)
 	}
 	record.Update = &WorkerUpdateState{
 		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256, BundleSHA256: state.BundleSHA256},

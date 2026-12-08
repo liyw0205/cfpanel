@@ -8,7 +8,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [首次配置与登录](usage.md#首次配置与登录)：管理 Token 设置、登录和本地重置。
 - [Cloudflare 授权](usage.md#cloudflare-授权)：多账号浏览器授权、证书导入与全局 API Token。
 - [DNS 管理](usage.md#dns-管理)：可访问区域和 DNS 记录的分页查看与管理。
-- [应用管理](usage.md#应用管理)：全局/单独 API Token、Worker 部署/配置/删除、资源绑定、域名、路由及 workers.dev。
+- [应用管理](usage.md#应用管理)：全局/单独 API Token、Worker 部署/配置/分步删除与历史快照、资源绑定、域名、路由及 workers.dev。
 - [Workers 静态资源](usage.md#workers-静态资源)：已构建目录/ZIP、新建与更新、ASSETS 绑定、HTML 和 SPA 回退。
 - [Pages 部署](usage.md#pages-静态部署)：Direct Upload 新建与接管、目录/ZIP 静态产物、生产与预览、状态核验。
 - [Pages Functions](usage.md#pages-functions)：已编译单文件/模块目录、函数路由、静态覆盖保护与状态核验。
@@ -22,6 +22,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
+- [v0.34.0 更新日志](releases/v0.34.0.md)：Worker 删除前快照、自动解除关联、分步恢复与删除后历史入口。
 - [v0.33.0 更新日志](releases/v0.33.0.md)：Pages 可选 DNS 联动、明确记录选择、分阶段恢复与完整备份保护。
 - [v0.12.4 更新日志](releases/v0.12.4.md)：修复 DNS 页面刷新 404，自动加载区域、记录和面板更新说明。
 - [v0.20.0 更新日志](releases/v0.20.0.md)：Worker 删除预览、依赖和数据保护、待核验只读恢复。

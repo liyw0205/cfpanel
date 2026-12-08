@@ -176,8 +176,9 @@ URI 请求示例：
 | `GET /api/apps/accounts/{id}/resources?type=kv_namespace&provider=pages` | provider 为 workers/pages，省略默认 workers；使用对应平台的有效 Token。type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`，不读取资源内容、不返回部分分页结果 |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
-| `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
-| `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}` | 返回 `entry`、`schema`、`id`、`accountId`、`name`、完整 `bundle` 和可回读 `settings`；Secret 绑定仅保留名称和类型，需面板登录 |
+| `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
+| `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改/删除前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含用途、身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
+| `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}` | 返回 `entry`、`schema`、`id`、`accountId`、`name`、完整 `bundle` 和可回读 `settings`；删除快照还含 `scriptType`、`deletion` 关联预览。Secret 绑定仅保留名称和类型，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}/download` | 下载私有 ZIP，包含 `manifest.json`、`settings.json`、`modules/` 原始模块文件，禁止缓存 |
 | `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组及可选 `resources` 资源绑定变更数组；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
@@ -218,7 +219,7 @@ URI 请求示例：
 
 代码/变量/资源绑定更新还会先独立保存完整模块和可回读配置快照，保存失败不写远端。`history` 列表按新到旧返回，`id` 等于关联更新任务 ID；条目包含 `accountId`、`name`、`createdAt`、`versionId`、`deploymentId`、`fingerprint`、`bundleSha256`、`settingsSha256`、`moduleCount`、`hasAssets`、存储 JSON 的 `size` 和 `sha256`。该 SHA256 校验本机原始快照 JSON，不是导出 ZIP 的摘要。历史记录表示修改前状态，不等同任务成功。更新成功结果新增 `snapshotId`。
 
-历史详情含源码和普通/JSON 等可回读配置，仅 `secret_text`/`secret_key` 绑定移除原值；不得放入任务/SSE或浏览器持久缓存。ZIP 含模块类型/入口清单和配置，不包含 Secret 原值、静态资产文件、资源数据及域名路由。快照独立于配置 ZIP 备份，按固定账号身份和 Worker 名称保留最近 10 份。恢复历史代码使用现有 `/edit` + `/update`：重新取得当前 revision/fingerprint，将历史 bundle 作为草稿并明确确认；不自动恢复历史配置。文件损坏返回 `422 worker_history`，已轮换快照返回 `404 not_found`。
+历史详情含源码和普通/JSON 等可回读配置，仅 `secret_text`/`secret_key` 绑定移除原值；不得放入任务/SSE或浏览器持久缓存。ZIP 含模块类型/入口清单和配置，不包含 Secret 原值、静态资产文件或资源数据；删除快照另外包含关联预览。删除条目 `purpose: delete`、versionId/deploymentId 为空，document schema 2，`scriptType: modules/service_worker` 明确保留原脚本格式，不转换原始 Service Worker。快照独立于配置 ZIP 备份，按固定账号身份和 Worker 名称合并保留最近 10 份。恢复 ES Module 历史代码使用现有 `/edit` + `/update`：重新取得当前 revision/fingerprint，将历史 bundle 作为草稿并明确确认；不自动恢复历史配置。文件损坏返回 `422 worker_history`，已轮换快照返回 `404 not_found`。
 
 路由缓存返回所选区域全部路由，每条包含 `id`、`pattern`、`script`、`fingerprint`、`editable`；其他 Worker、空 script 排除规则及未知扩展设置不可修改。Route API 使用区域级 Workers Routes 权限，区域归属校验需 Zone Read；不会写 DNS。workers.dev 的 `dev` 返回 `enabled`、`previews_enabled`、`fingerprint` 和可选 `hostname`/`addressError`，只需 Workers Scripts 权限；账号地址不可读不会将访问状态误报为关闭。设置开关不代表 Worker 的总启停。
 
@@ -227,13 +228,16 @@ URI 请求示例：
 | 接口 | 行为 |
 | --- | --- |
 | `GET /api/apps/accounts/{id}/workers/{name}/deletion` | 删除缓存，含可选 `preview`、`record`、`outcome`（present/absent/replaced）、`checkedAt`、`cacheMiss`、`stale` |
-| `POST /api/apps/accounts/{id}/workers/{name}/deletion/refresh` | `{ "automatic": false }`；只读预览与核验，返回 `202 Task`；完整列表确认不存在后才清理待删除的本机记录 |
-| `POST /api/apps/accounts/{id}/workers/{name}/deletion/delete` | `confirmName`、当前记录 `revision`、删除预览 `fingerprint`；重新检查后持久化意图，提交一次 `force=false` 删除，返回 `202 Task` |
-| `POST /api/apps/accounts/{id}/workers/{name}/deletion/acknowledge` | 同上三个字段；重新读取并核对后只解除本机删除核验锁，不重发删除，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/deletion/refresh` | `{ "automatic": false, "detachAssociations": true }`；只读预览与核验，返回 `202 Task`；完整列表确认 Worker 不存在且计划步骤已核验才清理本机记录。已有计划使用其原范围 |
+| `POST /api/apps/accounts/{id}/workers/{name}/deletion/delete` | `confirmName`、当前记录 `revision`、删除预览 `fingerprint`、可选 `detachAssociations`；先保存快照与意图，再按明确范围解除域名/路由并执行 `force=false` 删除，返回 `202 Task`。省略解除范围保留旧 API 行为 |
+| `POST /api/apps/accounts/{id}/workers/{name}/deletion/continue` | 同上名称/revision/最新预览 fingerprint；只执行原计划内确定未提交的步骤，复用原 snapshotId。存在已提交未知步骤或漂移时拒绝，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/deletion/acknowledge` | 同上三个字段；接受当前状态并放弃剩余步骤，不重发删除、不恢复已解除关联，返回 `202 Task`。Worker 已不存在可用 intent fingerprint；未确认关联保留并返回 associationsUnverified |
 
-删除 `preview` 包含 `name`、`tag`、`etag`、`modifiedAt`、`hasAssets`、`fingerprint`、`domains`、`routes`、`namespaces`、`preserved`、可选 `dev` 和 `blockers`。只有已管理、核验完成且没有其他未决操作的 Worker 可提交。关联域名/路由、依赖、自有 Durable Object、多环境、未支持的绑定及未完整读取的保护范围都会阻止删除。KV/D1/R2 保留；删除不建立源码或 Secret 备份。结果不确定返回 `partial`、`verifyRequired: true` 并保存 `record.deleteIntent`（tag/etag/fingerprint/taskId/createdAt）；其他修改和解除本机管理被锁定。只读核验不会按名称删除新建的同名 Worker。成功删除并完整列表核验返回 `deleted: true`、`verified: true`；刷新/接受状态返回 `remoteChanged: false`，结果中 `deleted: true` 仅表示已确认远端不存在且本机记录已清理。
+删除 `preview` 包含 `name`、`tag`、`etag`、`modifiedAt`、`hasAssets`、`fingerprint`、`domains`、`routes`、`namespaces`、`preserved`、可选 `dev` 和 `blockers`，新增 `cleanup`、`identityFingerprint`、带明确 `zoneId` 的 `detachRoutes`。只有已管理、核验完成且没有其他未决操作的 Worker 可提交。关闭解除范围时关联域名/路由阻止删除；依赖、自有 Durable Object、多环境、未支持的绑定或未完整读取的保护范围始终阻止提交。KV/D1/R2 保留；保存源码及去敏设置快照失败不写云端。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览与接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定操作至少为 schema 8 / record 5，路由/访问开关操作至少为 schema 9 / record 6，远端删除操作至少为 schema 10 / record 7；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除尚未开放。
+`record.deleteIntent.plan` 保存 detach、snapshotId、Worker/凭据摘要、stage（ready/submitted）与最多 100 个具体步骤，每步为 ready/submitted/verified；写前核对并持久化状态，域名→路由→Worker，明确拒绝可确认继续，未知结果不重放。部分完成返回 `partial`、`verifyRequired: true`、snapshotId、关联进度；其他修改和解除本机管理被锁定。只读核验不会按名称删除新建的同名 Worker。成功删除并完整列表核验返回 `deleted: true`、`verified: true`、snapshotId；刷新/接受返回 `remoteChanged: false`，其中 `deleted: true` 仅表示远端不存在且本机记录已清理。接受未确认关联返回 `associationsUnverified: true`，不声称关联清理成功。
+
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建/删除尚未开放。
 
 ### Workers 静态资源
 

@@ -61,6 +61,7 @@ type Manager struct {
 	BeforeWorkerResources  func() error
 	BeforeWorkerAccess     func() error
 	BeforeWorkerDelete     func() error
+	BeforeWorkerDeletePlan func() error
 	BeforeWorkerHistory    func() error
 	BeforeWorkerAssets     func() error
 	BeforePagesWrite       func() error

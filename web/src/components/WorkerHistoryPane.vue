@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Download, Eye, FileCode, RefreshCw } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
+import { downloadWorkerHistory } from '../workerHistoryDownload'
 import type { WorkerHistoryDetail, WorkerHistoryEntry } from '../appTypes'
 
 const props = defineProps<{ accountId: string; workerName: string; canEdit: boolean; maintenance?: boolean }>()
@@ -33,16 +34,7 @@ async function download(id: string) {
   if (busy.value) return
   loading.value = true
   try {
-    const response = await fetch(`/api/${base}/${id}/download`, { credentials: 'same-origin', signal: controller.signal })
-    if (!response.ok) {
-      if (response.status === 401) window.dispatchEvent(new Event('cfpanel-unauthorized'))
-      throw new Error('快照下载失败，请刷新历史后重试')
-    }
-    const blob = await response.blob()
-    if (disposed) return
-    const url = URL.createObjectURL(blob), link = document.createElement('a')
-    link.href = url; link.download = `${props.workerName}-${id}.zip`
-    link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+    await downloadWorkerHistory(props.accountId, props.workerName, id, controller.signal)
   } catch (cause) { if (!disposed) reportError(cause) }
   finally { loading.value = false }
 }
@@ -54,24 +46,25 @@ onUnmounted(() => { disposed = true; controller.abort(); detail.value = undefine
 
 <template>
   <div class="form-stack worker-history">
-    <div class="worker-detail-toolbar"><h3 class="subsection-title">修改前快照</h3><button class="icon-button quiet" title="刷新历史" aria-label="刷新历史" :disabled="busy" @click="load()"><RefreshCw :size="18"/></button></div>
-    <p class="meta">最近 {{ limit }} 份 · 包含完整模块和可回读配置 · 不含 Secret 原值、静态资产文件、资源数据及域名路由</p>
+    <div class="worker-detail-toolbar"><h3 class="subsection-title">修改与删除前快照</h3><button class="icon-button quiet" title="刷新历史" aria-label="刷新历史" :disabled="busy" @click="load()"><RefreshCw :size="18"/></button></div>
+    <p class="meta">最近 {{ limit }} 份 · 包含完整模块和可回读配置 · 不含 Secret 原值、静态资产文件及资源数据</p>
     <p v-if="loading" class="meta" role="status">正在读取快照</p>
     <p v-else-if="failed" class="meta">本次读取未完成，请重试刷新。</p>
-    <p v-else-if="!items.length" class="meta">暂无快照。下一次代码、变量或资源绑定更新前会自动保存。</p>
+    <p v-else-if="!items.length" class="meta">暂无快照。下一次修改或删除前会自动保存。</p>
     <div v-if="items.length" class="table-scroll"><table class="history-list"><thead><tr><th>保存时间 / 版本</th><th>模块</th><th>操作</th></tr></thead><tbody>
-      <tr v-for="item in items" :key="item.id"><td><time class="meta">{{ new Date(item.createdAt).toLocaleString() }}</time><span class="mono">{{ item.versionId }}</span></td><td>{{ item.moduleCount }}</td><td><div class="row history-actions">
-        <button type="button" class="icon-button quiet" :title="`查看 ${item.versionId} 快照`" :aria-label="`查看 ${item.versionId} 快照`" :disabled="busy" @click="load(item.id)"><Eye :size="18"/></button>
-        <button type="button" class="icon-button quiet" :title="`下载 ${item.versionId} 快照`" :aria-label="`下载 ${item.versionId} 快照`" :disabled="busy" @click="download(item.id)"><Download :size="18"/></button>
+      <tr v-for="item in items" :key="item.id"><td><time class="meta">{{ new Date(item.createdAt).toLocaleString() }}</time><span class="mono">{{ item.purpose === 'delete' ? '删除前快照' : item.versionId }}</span></td><td>{{ item.moduleCount }}</td><td><div class="row history-actions">
+        <button type="button" class="icon-button quiet" :title="`查看 ${item.purpose === 'delete' ? '删除前' : item.versionId} 快照`" :aria-label="`查看 ${item.purpose === 'delete' ? '删除前' : item.versionId} 快照`" :disabled="busy" @click="load(item.id)"><Eye :size="18"/></button>
+        <button type="button" class="icon-button quiet" :title="`下载 ${item.purpose === 'delete' ? '删除前' : item.versionId} 快照`" :aria-label="`下载 ${item.purpose === 'delete' ? '删除前' : item.versionId} 快照`" :disabled="busy" @click="download(item.id)"><Download :size="18"/></button>
       </div></td></tr>
     </tbody></table></div>
     <section v-if="detail" class="form-stack">
-      <h3 class="subsection-title">{{ detail.entry.versionId }}</h3>
-      <dl class="worker-detail-grid"><div><dt>入口</dt><dd class="mono">{{ detail.bundle.mainModule }}</dd></div><div><dt>部署 ID</dt><dd class="mono">{{ detail.entry.deploymentId }}</dd></div><div><dt>关联更新任务</dt><dd class="mono">{{ detail.id }}</dd></div><div><dt>产物 SHA256</dt><dd class="mono">{{ detail.entry.bundleSha256 }}</dd></div></dl>
-      <div class="table-scroll"><table class="worker-binding-table"><thead><tr><th>模块</th><th>类型</th></tr></thead><tbody><tr v-for="module in detail.bundle.modules" :key="module.name"><td class="mono">{{ module.name }}</td><td>{{ module.type }}</td></tr></tbody></table></div>
+      <h3 class="subsection-title">{{ detail.entry.purpose === 'delete' ? '删除前快照' : detail.entry.versionId }}</h3>
+      <dl class="worker-detail-grid"><div><dt>入口</dt><dd class="mono">{{ detail.bundle.mainModule }}</dd></div><div v-if="detail.entry.deploymentId"><dt>部署 ID</dt><dd class="mono">{{ detail.entry.deploymentId }}</dd></div><div><dt>关联任务</dt><dd class="mono">{{ detail.id }}</dd></div><div><dt>产物 SHA256</dt><dd class="mono">{{ detail.entry.bundleSha256 }}</dd></div><div v-if="detail.scriptType"><dt>脚本格式</dt><dd>{{ detail.scriptType === 'service_worker' ? 'Service Worker' : 'ES Module' }}</dd></div></dl>
+      <div class="table-scroll"><table class="worker-binding-table"><thead><tr><th>模块</th><th>类型</th></tr></thead><tbody><tr v-for="module in detail.bundle.modules" :key="module.name"><td class="mono">{{ module.name }}</td><td>{{ detail.scriptType === 'service_worker' ? 'Service Worker' : module.type }}</td></tr></tbody></table></div>
       <details><summary>可回读配置（含普通变量）</summary><pre class="history-settings mono">{{ JSON.stringify(detail.settings, null, 2) }}</pre></details>
+      <details v-if="detail.deletion"><summary>删除前关联预览</summary><pre class="history-settings mono">{{ JSON.stringify(detail.deletion, null, 2) }}</pre></details>
       <p class="meta">载入会替换未提交草稿，重新读取并保留当前线上配置；核对并确认部署后才生效。快照记录更新前状态，不表示关联任务已成功。</p>
-      <button type="button" class="quiet" :disabled="busy || !canEdit" @click="emit('loadCode', detail.id)"><FileCode :size="18"/>载入历史代码草稿</button>
+      <button type="button" class="quiet" :disabled="busy || !canEdit || detail.scriptType === 'service_worker'" @click="emit('loadCode', detail.id)"><FileCode :size="18"/>载入历史代码草稿</button>
     </section>
   </div>
 </template>

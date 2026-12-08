@@ -84,6 +84,20 @@ test('Pages deletion reports verified success or unresolved status once in appli
   assert.equal(createTaskFeedbackTracker().accept(task('succeeded', 'apps.pages.deletion.refresh', 'auto', { automatic: true })), undefined);
 });
 
+test('Worker deletion feedback preserves snapshots and distinguishes unresolved associations', () => {
+  const partial = createTaskFeedbackTracker().accept(task('partial', 'apps.worker.delete', 'partial', { result: { verifyRequired: true, snapshotId: 'snapshot' } }));
+  assert.equal(partial.kind, 'alert');
+  assert.match(partial.message, /快照已保存.*只读刷新.*确认继续/);
+  assert.doesNotMatch(partial.message, /成功/);
+  assert.equal(taskCategory('apps.worker.deletion.continue'), 'applications');
+  const continued = createTaskFeedbackTracker().accept(task('succeeded', 'apps.worker.deletion.continue'));
+  assert.match(continued.message, /成功.*快照.*保留/);
+  const abandoned = createTaskFeedbackTracker().accept(task('succeeded', 'apps.worker.deletion.acknowledge', 'accepted', { result: { deleted: true, associationsUnverified: true } }));
+  assert.equal(abandoned.kind, 'alert');
+  assert.match(abandoned.message, /未核验.*另行处理/);
+  assert.doesNotMatch(abandoned.message, /成功/);
+});
+
 test('failed, partial, interrupted and cancelled are never reported as success', () => {
   for (const [state, text, kind] of [['failed', '失败', 'alert'], ['partial', '部分完成', 'alert'], ['interrupted', '已中断', 'alert'], ['cancelled', '已取消', 'status']]) {
     const result = createTaskFeedbackTracker().accept(task(state, 'tunnel.create', state, { error: 'context deadline exceeded' }));

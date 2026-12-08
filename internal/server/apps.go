@@ -13,6 +13,15 @@ import (
 func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/apps/"), "/"), "/")
 	manager := s.App.Apps
+	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "worker-history" && r.Method == http.MethodGet {
+		items, err := manager.WorkerHistoryArchive(parts[1])
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, http.StatusOK, map[string]any{"items": items})
+		return
+	}
 	if len(parts) == 2 && parts[0] == "worker-assets" && parts[1] == "preview" && r.Method == http.MethodPost {
 		s.workerAssetsPreview(w, r)
 		return

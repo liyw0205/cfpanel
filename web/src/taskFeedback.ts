@@ -27,7 +27,7 @@ export const taskNames: Record<string, string> = {
   'apps.pages.config.save': '保存 Pages 环境配置', 'apps.pages.config.acknowledge': '确认 Pages 环境配置',
   'apps.pages.build.save': '保存 Pages 构建设置', 'apps.pages.build.acknowledge': '确认 Pages 构建设置', 'apps.pages.deployments.refresh': '刷新 Pages 部署记录', 'apps.pages.logs.refresh': '读取 Pages 构建日志',
   'apps.pages.operation.trigger': '部署 Git 分支', 'apps.pages.operation.retry': '重试 Pages 部署', 'apps.pages.operation.rollback': '回滚 Pages 生产部署',
-  'apps.worker.delete': '删除远端 Worker', 'apps.worker.deletion.refresh': '核对 Worker 删除状态', 'apps.worker.deletion.acknowledge': '接受 Worker 删除状态',
+  'apps.worker.delete': '删除远端 Worker', 'apps.worker.deletion.continue': '继续 Worker 删除', 'apps.worker.deletion.refresh': '核对 Worker 删除状态', 'apps.worker.deletion.acknowledge': '接受 Worker 删除状态',
   'apps.pages.delete': '删除远端 Pages', 'apps.pages.deletion.refresh': '核对 Pages 删除状态', 'apps.pages.deletion.acknowledge': '接受 Pages 删除状态',
   'apps.worker.update': '更新 Worker 代码与变量',
   'apps.worker.domains.refresh': '刷新 Worker 域名', 'apps.worker.zones.refresh': '刷新 Worker 区域',
@@ -60,7 +60,7 @@ const successMessages: Record<string, string> = {
   'apps.pages.domains.dns.preview': 'Pages DNS 预览刷新成功', 'apps.pages.domains.dns.create': 'Pages CNAME 创建并核验成功，域名激活以 Cloudflare 状态为准', 'apps.pages.domains.dns.delete': '所选 CNAME 删除并核验成功，Pages 关联保留', 'apps.pages.domains.dns.verify': 'Pages DNS 写入核验成功', 'apps.pages.domains.dns.dismiss': '本地 DNS 核验锁解除成功，未重复写入',
   'apps.pages.config.save': 'Pages 配置保存并核验成功，新部署后生效', 'apps.pages.config.acknowledge': '当前 Pages 配置接受成功，未重复提交',
   'apps.pages.build.save': 'Pages 构建设置保存并核验成功，下次构建生效', 'apps.pages.build.acknowledge': '当前构建设置接受成功，未重复提交', 'apps.pages.deployments.refresh': 'Pages 部署记录刷新成功', 'apps.pages.logs.refresh': 'Pages 构建日志读取成功',
-  'apps.worker.delete': 'Worker 删除并核验成功，KV/D1/R2 数据保留', 'apps.worker.deletion.refresh': 'Worker 删除范围与状态读取成功', 'apps.worker.deletion.acknowledge': '当前状态接受成功，未重复删除',
+  'apps.worker.delete': 'Worker 删除并核验成功，快照与 KV/D1/R2 数据保留', 'apps.worker.deletion.continue': 'Worker 剩余删除步骤完成并核验成功，快照与数据资源保留', 'apps.worker.deletion.refresh': 'Worker 删除范围与状态读取成功', 'apps.worker.deletion.acknowledge': '当前状态接受成功，未重复删除',
   'apps.pages.delete': 'Pages 删除并核验成功，KV/D1/R2 数据保留', 'apps.pages.deletion.refresh': 'Pages 删除范围与状态读取成功', 'apps.pages.deletion.acknowledge': '当前 Pages 状态接受成功，未重复删除',
   'apps.worker.update': 'Worker 更新并核验成功',
   'apps.worker.domains.refresh': 'Worker 域名刷新成功', 'apps.worker.zones.refresh': '可用区域刷新成功',
@@ -81,6 +81,8 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.result?.associationsUnverified === true) return { kind: 'alert', message: '已接受 Worker 不存在的状态，未核验的关联需另行处理；未重复删除，详情见应用日志。' }
+  if (task.result?.verifyRequired === true && task.result?.snapshotId && task.kind.startsWith('apps.worker.delet')) return { kind: 'alert', message: 'Worker 删除流程尚未完成，删除前快照已保存；请在删除页只读刷新或确认继续，详情见应用日志。' }
   if (task.result?.verifyRequired === true && task.result?.pagesVerified === true) return { kind: 'alert', message: 'Pages 域名操作已完成，DNS 尚未完成；请在域名页核验或明确继续，详情见应用日志。' }
   if (task.result?.verifyRequired === true) return { kind: 'alert', message: `${name}已提交，但远端结果尚未核验，请刷新应用并查看日志；不要重复提交。` }
   if (task.state === 'succeeded') {

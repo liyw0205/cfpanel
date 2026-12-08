@@ -21,18 +21,31 @@ type WorkerNamespace struct {
 }
 
 type WorkerDeletePreview struct {
-	Name        string            `json:"name"`
-	Tag         string            `json:"tag"`
-	ETag        string            `json:"etag"`
-	ModifiedAt  string            `json:"modifiedAt"`
-	HasAssets   bool              `json:"hasAssets"`
-	Fingerprint string            `json:"fingerprint"`
-	Domains     []WorkerDomain    `json:"domains"`
-	Routes      []WorkerRoute     `json:"routes"`
-	Namespaces  []WorkerNamespace `json:"namespaces"`
-	Preserved   []WorkerResource  `json:"preserved"`
-	Dev         *WorkerDev        `json:"dev,omitempty"`
-	Blockers    []string          `json:"blockers"`
+	Name                string              `json:"name"`
+	Tag                 string              `json:"tag"`
+	ETag                string              `json:"etag"`
+	ModifiedAt          string              `json:"modifiedAt"`
+	HasAssets           bool                `json:"hasAssets"`
+	Fingerprint         string              `json:"fingerprint"`
+	Domains             []WorkerDomain      `json:"domains"`
+	Routes              []WorkerRoute       `json:"routes"`
+	Namespaces          []WorkerNamespace   `json:"namespaces"`
+	Preserved           []WorkerResource    `json:"preserved"`
+	Dev                 *WorkerDev          `json:"dev,omitempty"`
+	Blockers            []string            `json:"blockers"`
+	Cleanup             bool                `json:"cleanup"`
+	DetachRoutes        []WorkerDeleteRoute `json:"detachRoutes"`
+	IdentityFingerprint string              `json:"identityFingerprint"`
+}
+
+type WorkerDeleteRoute struct {
+	WorkerRoute
+	ZoneID string `json:"zoneId"`
+}
+
+func WorkerDeletionIdentity(worker Worker) string {
+	digest, _ := workerSettingsDigest(worker.Settings)
+	return workerDigest([]any{worker.Tag, worker.ETag, digest, worker.HasModules, worker.HasAssets})
 }
 
 func completeDeleteList(info PageInfo, size int) bool {
@@ -75,7 +88,7 @@ func (c *Client) WorkerNamespaces(ctx context.Context, token, accountID string) 
 
 // ReadWorkerDeletePreview fails closed: zone discovery alone cannot prove all
 // routes are visible, and deleting an implementation can destroy its DO data.
-func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, name string) (WorkerDeletePreview, error) {
+func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, name string, cleanup ...bool) (WorkerDeletePreview, error) {
 	worker, err := c.ReadWorker(ctx, token, accountID, name)
 	if err != nil {
 		return WorkerDeletePreview{}, err
@@ -85,6 +98,9 @@ func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, 
 		return WorkerDeletePreview{}, err
 	}
 	preview := WorkerDeletePreview{Name: name, Tag: worker.Tag, ETag: worker.ETag, ModifiedAt: worker.ModifiedAt, HasAssets: worker.HasAssets, Domains: []WorkerDomain{}, Routes: []WorkerRoute{}, Namespaces: []WorkerNamespace{}, Preserved: []WorkerResource{}, Blockers: []string{}}
+	preview.Cleanup = len(cleanup) != 0 && cleanup[0]
+	preview.DetachRoutes = []WorkerDeleteRoute{}
+	preview.IdentityFingerprint = WorkerDeletionIdentity(worker)
 	block := func(label string, err error) {
 		if err != nil {
 			label += "：" + err.Error()
@@ -134,6 +150,7 @@ func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, 
 		var routes []struct {
 			ID, Pattern, Script string
 			ZoneName            string `json:"zone_name"`
+			ZoneID              string `json:"zone_id"`
 		}
 		info, err := c.JSON(ctx, token, http.MethodGet, servicePath+"/environments/production/routes?show_zonename=true", nil, &routes)
 		if err != nil {
@@ -142,6 +159,14 @@ func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, 
 			block("Worker 路由未完整读取", nil)
 		} else {
 			seen := map[string]bool{}
+			var zones []WorkerZone
+			if preview.Cleanup && len(routes) > 0 {
+				zones, err = c.WorkerZones(ctx, token, accountID)
+				if err != nil {
+					block("无法核对路由所属区域", err)
+				}
+			}
+			zoneRoutes := map[string][]WorkerRoute{}
 			for _, route := range routes {
 				if !ValidAccountID(route.ID) || seen[route.ID] || route.Pattern == "" || route.Script != name {
 					block("Worker 路由信息无法核对", nil)
@@ -149,8 +174,47 @@ func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, 
 				}
 				seen[route.ID] = true
 				preview.Routes = append(preview.Routes, WorkerRoute{ID: route.ID, Pattern: route.Pattern, Script: route.Script})
+				if preview.Cleanup {
+					zoneID := route.ZoneID
+					if zoneID == "" {
+						matches := 0
+						for _, zone := range zones {
+							if zone.Name == route.ZoneName {
+								zoneID = zone.ID
+								matches++
+							}
+						}
+						if matches != 1 {
+							block("无法唯一确定路由区域", nil)
+							continue
+						}
+					}
+					if _, err := c.WorkerRouteZone(ctx, token, accountID, zoneID); err != nil {
+						block("无法核对路由区域身份", err)
+						continue
+					}
+					items, ok := zoneRoutes[zoneID]
+					if !ok {
+						items, err = c.WorkerRoutes(ctx, token, zoneID)
+						if err != nil {
+							block("无法完整核对区域路由", err)
+							continue
+						}
+						zoneRoutes[zoneID] = items
+					}
+					matched := false
+					for _, item := range items {
+						if item.ID == route.ID && item.Script == name && item.Pattern == route.Pattern && item.Editable {
+							preview.DetachRoutes = append(preview.DetachRoutes, WorkerDeleteRoute{WorkerRoute: item, ZoneID: zoneID})
+							matched = true
+						}
+					}
+					if !matched {
+						block("路由身份已变化或包含未支持字段", nil)
+					}
+				}
 			}
-			if len(routes) > 0 {
+			if len(routes) > 0 && !preview.Cleanup {
 				block("请先在路由页解除当前 Worker 的路由", nil)
 			}
 		}
@@ -162,9 +226,12 @@ func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, 
 		for _, domain := range domains {
 			if domain.Service == name {
 				preview.Domains = append(preview.Domains, domain)
+				if preview.Cleanup && domain.Environment != "" && domain.Environment != "production" {
+					block("域名不属于 production 环境", nil)
+				}
 			}
 		}
-		if len(preview.Domains) > 0 {
+		if len(preview.Domains) > 0 && !preview.Cleanup {
 			block("请先在域名页解除当前 Worker 的域名", nil)
 		}
 	}
@@ -233,6 +300,11 @@ func (c *Client) ReadWorkerDeletePreview(ctx context.Context, token, accountID, 
 	if err != nil || latestDigest != digest || latest.Tag != worker.Tag || latest.ETag != worker.ETag || latest.ModifiedAt != worker.ModifiedAt {
 		return preview, ErrWorkerUpdateChanged
 	}
+	if len(preview.Domains)+len(preview.Routes) > 100 {
+		block("关联入口超过单次删除上限，请先分批解除", nil)
+	}
+	sort.Slice(preview.Routes, func(i, j int) bool { return preview.Routes[i].ID < preview.Routes[j].ID })
+	sort.Slice(preview.DetachRoutes, func(i, j int) bool { return preview.DetachRoutes[i].ID < preview.DetachRoutes[j].ID })
 	sort.Strings(preview.Blockers)
 	preview.Fingerprint = workerDigest(struct {
 		AccountID string

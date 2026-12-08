@@ -22,6 +22,7 @@ const maxWorkerSnapshotSize = 32 << 20
 var ErrWorkerHistory = errors.New("Worker 历史快照无法保存或读取，请检查本机存储；未提交新的远端修改")
 
 type WorkerHistoryEntry struct {
+	Purpose        string    `json:"purpose,omitempty"`
 	ID             string    `json:"id"`
 	AccountID      string    `json:"accountId"`
 	Name           string    `json:"name"`
@@ -38,17 +39,50 @@ type WorkerHistoryEntry struct {
 }
 
 type WorkerHistoryDocument struct {
-	Schema    int                        `json:"schema"`
-	ID        string                     `json:"id"`
-	AccountID string                     `json:"accountId"`
-	Name      string                     `json:"name"`
-	Bundle    cloudflareapi.WorkerBundle `json:"bundle"`
-	Settings  json.RawMessage            `json:"settings"`
+	Schema     int                                `json:"schema"`
+	ID         string                             `json:"id"`
+	AccountID  string                             `json:"accountId"`
+	Name       string                             `json:"name"`
+	Bundle     cloudflareapi.WorkerBundle         `json:"bundle"`
+	Settings   json.RawMessage                    `json:"settings"`
+	ScriptType string                             `json:"scriptType,omitempty"`
+	Deletion   *cloudflareapi.WorkerDeletePreview `json:"deletion,omitempty"`
 }
 
 type WorkerHistoryDetail struct {
 	Entry WorkerHistoryEntry `json:"entry"`
 	WorkerHistoryDocument
+}
+
+type WorkerHistorySummary struct {
+	Name   string             `json:"name"`
+	Count  int                `json:"count"`
+	Latest WorkerHistoryEntry `json:"latest"`
+}
+
+func (m *Manager) WorkerHistoryArchive(id string) ([]WorkerHistorySummary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	profile, ok := m.Accounts.Profile(id)
+	if !ok || !cloudflareapi.ValidAccountID(profile.AccountID) {
+		return nil, ErrInput
+	}
+	files, err := WorkerHistoryIndexFiles(m.Store, 512)
+	if err != nil {
+		return nil, err
+	}
+	items := []WorkerHistorySummary{}
+	for _, file := range files {
+		index, err := readWorkerHistoryIndex(m.Store, path.Dir(file))
+		if err != nil {
+			return nil, err
+		}
+		if len(index.Items) != 0 && index.Items[0].AccountID == profile.AccountID {
+			items = append(items, WorkerHistorySummary{Name: index.Items[0].Name, Count: len(index.Items), Latest: index.Items[0]})
+		}
+	}
+	slices.SortFunc(items, func(a, b WorkerHistorySummary) int { return b.Latest.CreatedAt.Compare(a.Latest.CreatedAt) })
+	return items, nil
 }
 
 type workerHistoryIndex struct {
@@ -66,12 +100,12 @@ func readWorkerHistoryIndex(s *store.Store, root string) (workerHistoryIndex, er
 	if errors.Is(err, os.ErrNotExist) {
 		return index, nil
 	}
-	if err != nil || json.Unmarshal(data, &index) != nil || index.Schema != 1 || len(index.Items) > WorkerHistoryLimit {
+	if err != nil || json.Unmarshal(data, &index) != nil || index.Schema != 1 && index.Schema != 2 || len(index.Items) > WorkerHistoryLimit {
 		return index, ErrWorkerHistory
 	}
 	seen := map[string]bool{}
 	for _, item := range index.Items {
-		if !taskIDPattern.MatchString(item.ID) || seen[item.ID] || !cloudflareapi.ValidAccountID(item.AccountID) || !cloudflareapi.ValidWorkerName(item.Name) || root != workerHistoryRoot(item.AccountID, item.Name) || item.CreatedAt.IsZero() || !cloudflareapi.ValidWorkerVersionID(item.VersionID) || !cloudflareapi.ValidWorkerVersionID(item.DeploymentID) || !ValidFingerprint(item.Fingerprint) || !ValidFingerprint(item.BundleSHA256) || !ValidFingerprint(item.SettingsSHA256) || !ValidFingerprint(item.SHA256) || item.ModuleCount < 1 || item.ModuleCount > 128 || item.Size < 1 || item.Size > maxWorkerSnapshotSize {
+		if !taskIDPattern.MatchString(item.ID) || seen[item.ID] || !cloudflareapi.ValidAccountID(item.AccountID) || !cloudflareapi.ValidWorkerName(item.Name) || root != workerHistoryRoot(item.AccountID, item.Name) || item.CreatedAt.IsZero() || item.Purpose != "" && item.Purpose != "delete" || item.Purpose == "delete" && (index.Schema < 2 || item.VersionID != "" || item.DeploymentID != "") || item.Purpose == "" && (!cloudflareapi.ValidWorkerVersionID(item.VersionID) || !cloudflareapi.ValidWorkerVersionID(item.DeploymentID)) || !ValidFingerprint(item.Fingerprint) || !ValidFingerprint(item.BundleSHA256) || !ValidFingerprint(item.SettingsSHA256) || !ValidFingerprint(item.SHA256) || item.ModuleCount < 1 || item.ModuleCount > 128 || item.Size < 1 || item.Size > maxWorkerSnapshotSize {
 			return index, ErrWorkerHistory
 		}
 		seen[item.ID] = true
@@ -147,7 +181,7 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
 		var document WorkerHistoryDocument
-		if json.Unmarshal(data, &document) != nil || document.Schema != 1 || document.ID != entry.ID || document.AccountID != entry.AccountID || document.Name != name || cloudflareapi.ValidateWorkerBundle(document.Bundle) != nil || cloudflareapi.WorkerBundleHash(document.Bundle) != entry.BundleSHA256 || len(document.Bundle.Modules) != entry.ModuleCount {
+		if json.Unmarshal(data, &document) != nil || document.Schema != 1 && document.Schema != 2 || document.ID != entry.ID || document.AccountID != entry.AccountID || document.Name != name || cloudflareapi.ValidateWorkerBundle(document.Bundle) != nil || cloudflareapi.WorkerBundleHash(document.Bundle) != entry.BundleSHA256 || len(document.Bundle.Modules) != entry.ModuleCount || entry.Purpose == "delete" && (document.Schema != 2 || document.Deletion == nil || document.ScriptType != "modules" && document.ScriptType != "service_worker" || document.Deletion.Name != name || document.Deletion.IdentityFingerprint != entry.Fingerprint) || entry.Purpose == "" && (document.Deletion != nil || document.ScriptType != "") {
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
 		// Reapply redaction when reading, including manually restored files.
@@ -160,7 +194,7 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 	return WorkerHistoryDetail{}, os.ErrNotExist
 }
 
-func (m *Manager) saveWorkerSnapshot(record *Record, credential Credential, state cloudflareapi.WorkerEditState, taskID string) error {
+func (m *Manager) saveWorkerSnapshot(record *Record, credential Credential, state cloudflareapi.WorkerEditState, taskID string, deletion ...*cloudflareapi.WorkerDeletePreview) error {
 	settings, err := cloudflareapi.WorkerSnapshotSettings(state.Worker.Settings)
 	if err != nil || !taskIDPattern.MatchString(taskID) || cloudflareapi.ValidateWorkerBundle(state.Bundle) != nil {
 		return ErrWorkerHistory
@@ -171,6 +205,18 @@ func (m *Manager) saveWorkerSnapshot(record *Record, credential Credential, stat
 		return ErrWorkerHistory
 	}
 	entry := WorkerHistoryEntry{ID: taskID, AccountID: record.AccountID, Name: record.Name, CreatedAt: time.Now().UTC(), VersionID: state.VersionID, DeploymentID: state.DeploymentID, Fingerprint: state.Fingerprint, BundleSHA256: state.BundleSHA256, SettingsSHA256: state.SettingsSHA256, ModuleCount: len(state.Bundle.Modules), HasAssets: state.Worker.HasAssets, Size: len(data), SHA256: fmt.Sprintf("%x", sha256.Sum256(data))}
+	if len(deletion) != 0 && deletion[0] != nil {
+		document.Schema, document.Deletion, document.ScriptType = 2, deletion[0], "service_worker"
+		if state.Worker.HasModules {
+			document.ScriptType = "modules"
+		}
+		entry.Purpose, entry.VersionID, entry.DeploymentID = "delete", "", ""
+		data, err = json.Marshal(document)
+		if err != nil || len(data) > maxWorkerSnapshotSize {
+			return ErrWorkerHistory
+		}
+		entry.Size, entry.SHA256 = len(data), fmt.Sprintf("%x", sha256.Sum256(data))
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.Accounts.WithProfile(record.ProfileID, func() error {
@@ -199,6 +245,14 @@ func (m *Manager) saveWorkerSnapshot(record *Record, credential Credential, stat
 			if err := m.BeforeWorkerHistory(); err != nil {
 				return err
 			}
+		}
+		if entry.Purpose == "delete" {
+			if m.BeforeWorkerDeletePlan != nil {
+				if err := m.BeforeWorkerDeletePlan(); err != nil {
+					return err
+				}
+			}
+			index.Schema = 2
 		}
 		if err := m.Store.Write(root+"/"+taskID+".json", data); err != nil {
 			return ErrWorkerHistory

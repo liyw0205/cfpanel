@@ -83,6 +83,10 @@ func TestWorkerHistoryRetentionIntegrityAndAccountIsolation(t *testing.T) {
 	if _, err := m.ReadWorkerHistory("legacy", "fixture", items[0].ID); err != nil {
 		t.Fatal(err)
 	}
+	archive, err := m.WorkerHistoryArchive("legacy")
+	if err != nil || len(archive) != 1 || archive[0].Name != "fixture" || archive[0].Count != WorkerHistoryLimit {
+		t.Fatal("history archive requires remote resource or token", archive, err)
+	}
 	if _, err := m.ReadWorkerHistory("legacy", "other", items[0].ID); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("cross-worker snapshot exposed", err)
 	}
@@ -98,6 +102,9 @@ func TestWorkerHistoryRetentionIntegrityAndAccountIsolation(t *testing.T) {
 	}
 	if _, err := New(s, otherRegistry).ReadWorkerHistory("legacy", "fixture", items[0].ID); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("restored profile exposed another account's history", err)
+	}
+	if archive, err := New(s, otherRegistry).WorkerHistoryArchive("legacy"); err != nil || len(archive) != 0 {
+		t.Fatal("archive exposed another account's history", archive, err)
 	}
 	if err := s.Write(root+"/"+items[0].ID+".json", []byte("corrupt")); err != nil {
 		t.Fatal(err)

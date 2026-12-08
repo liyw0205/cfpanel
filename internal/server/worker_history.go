@@ -53,7 +53,11 @@ func (s *Server) workerHistoryAPI(w http.ResponseWriter, r *http.Request, parts 
 			return
 		}
 	}
-	manifest, err := json.MarshalIndent(map[string]any{"schema": 1, "entry": detail.Entry, "mainModule": detail.Bundle.MainModule, "modules": modules, "excluded": []string{"secret values", "static asset files", "KV/D1/R2 data", "domains and routes"}}, "", "  ")
+	excluded := []string{"secret values", "static asset files", "KV/D1/R2 data"}
+	if detail.Deletion == nil {
+		excluded = append(excluded, "domains and routes")
+	}
+	manifest, err := json.MarshalIndent(map[string]any{"schema": detail.Schema, "entry": detail.Entry, "scriptType": detail.ScriptType, "mainModule": detail.Bundle.MainModule, "modules": modules, "deletion": detail.Deletion, "excluded": excluded}, "", "  ")
 	if err == nil {
 		err = add("manifest.json", manifest)
 	}

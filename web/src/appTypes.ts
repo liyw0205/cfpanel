@@ -21,7 +21,7 @@ export type WorkerBinding = { name: string; type: string; text?: string; value?:
 export type WorkerResource = { id: string; name: string; type: string; jurisdiction?: string }
 export type WorkerResourceRow = { name: string; type: string; resource: string; jurisdiction: string; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }
 export type WorkerDetails = { name: string; etag: string; tag: string; modifiedAt: string; hasModules: boolean; hasAssets: boolean; compatibilityDate: string; compatibilityFlags: string[]; bindings: WorkerBinding[]; fingerprint: string }
-export type WorkerRecord = { profileId: string; accountId: string; provider: string; name: string; ownership: string; status?: 'ready' | 'deploying' | 'unknown' | 'failed'; taskId?: string; revision: number; fingerprint: string; domainIntent?: { action: 'attach' | 'detach'; hostname: string; taskId: string }; pagesDomainIntent?: { action: 'attach' | 'detach' | 'retry'; hostname: string; taskId: string; accepted?: boolean; dns?: PagesDomainDNSIntent }; pagesConfigIntent?: { environment: string; secretWrite: boolean; accepted: boolean; taskId: string; buildWrite?: boolean }; pagesDeleteIntent?: { projectId: string; fingerprint: string; taskId: string; startedAt: string }; accessIntent?: { scope: string; action: string; pattern?: string; routeId?: string; enabled?: boolean; previews?: boolean; taskId: string }; deleteIntent?: { tag: string; etag: string; fingerprint: string; taskId: string; createdAt: string }; pages?: { kind: string; action?: string; targetDeploymentId?: string; commitHash?: string; projectId?: string; deploymentId?: string; environment?: string; branch?: string; productionBranch: string; artifactSha256?: string }; createdAt: string; updatedAt: string }
+export type WorkerRecord = { profileId: string; accountId: string; provider: string; name: string; ownership: string; status?: 'ready' | 'deploying' | 'unknown' | 'failed'; taskId?: string; revision: number; fingerprint: string; domainIntent?: { action: 'attach' | 'detach'; hostname: string; taskId: string }; pagesDomainIntent?: { action: 'attach' | 'detach' | 'retry'; hostname: string; taskId: string; accepted?: boolean; dns?: PagesDomainDNSIntent }; pagesConfigIntent?: { environment: string; secretWrite: boolean; accepted: boolean; taskId: string; buildWrite?: boolean }; pagesDeleteIntent?: { projectId: string; fingerprint: string; taskId: string; startedAt: string }; accessIntent?: { scope: string; action: string; pattern?: string; routeId?: string; enabled?: boolean; previews?: boolean; taskId: string }; deleteIntent?: { tag: string; etag: string; fingerprint: string; taskId: string; createdAt: string; plan?: WorkerDeletionPlan }; pages?: { kind: string; action?: string; targetDeploymentId?: string; commitHash?: string; projectId?: string; deploymentId?: string; environment?: string; branch?: string; productionBranch: string; artifactSha256?: string }; createdAt: string; updatedAt: string }
 export type WorkerSnapshot = { worker?: WorkerDetails; record?: WorkerRecord; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type WorkerModule = { name: string; type: string; content: string }
 export type WorkerBundle = { mainModule: string; modules: WorkerModule[] }
@@ -32,9 +32,11 @@ export type WorkerZonesSnapshot = { items: { id: string; name: string; status: s
 export type WorkerRoute = { id: string; pattern: string; script: string; fingerprint: string; editable: boolean }
 export type WorkerDev = { enabled: boolean; previews_enabled: boolean; hostname?: string; addressError?: string; fingerprint: string }
 export type WorkerAccessSnapshot = { scope: string; items: WorkerRoute[]; zone?: WorkerZonesSnapshot['items'][number]; dev?: WorkerDev; record?: WorkerRecord; fingerprint: string; checkedAt: string; cacheMiss: boolean; stale: boolean }
-export type WorkerDeletePreview = { name: string; tag: string; etag: string; modifiedAt: string; hasAssets: boolean; fingerprint: string; domains: WorkerDomain[]; routes: WorkerRoute[]; namespaces: { id: string; name: string; class: string; script: string }[]; preserved: WorkerResource[]; dev?: WorkerDev; blockers: string[] }
+export type WorkerDeletionPlan = { detach: boolean; snapshotId: string; identityFingerprint: string; credentialFingerprint: string; stage: 'ready' | 'submitted'; steps: { kind: 'domain' | 'route'; id: string; zoneId: string; name: string; fingerprint: string; state: 'ready' | 'submitted' | 'verified' }[] }
+export type WorkerDeletePreview = { name: string; tag: string; etag: string; modifiedAt: string; hasAssets: boolean; fingerprint: string; domains: WorkerDomain[]; routes: WorkerRoute[]; namespaces: { id: string; name: string; class: string; script: string }[]; preserved: WorkerResource[]; dev?: WorkerDev; blockers: string[]; cleanup: boolean; detachRoutes: (WorkerRoute & { zoneId: string })[]; identityFingerprint: string }
 export type WorkerDeleteSnapshot = { preview?: WorkerDeletePreview; record?: WorkerRecord; outcome?: 'absent' | 'present' | 'replaced'; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type WorkerHistoryEntry = {
+  purpose?: 'delete'
   id: string; accountId: string; name: string; createdAt: string
   versionId: string; deploymentId: string; fingerprint: string
   bundleSha256: string; settingsSha256: string; moduleCount: number
@@ -43,6 +45,7 @@ export type WorkerHistoryEntry = {
 export type WorkerHistoryDetail = {
   schema: number; id: string; accountId: string; name: string
   entry: WorkerHistoryEntry; bundle: WorkerBundle; settings: Record<string, unknown>
+  scriptType?: 'modules' | 'service_worker'; deletion?: WorkerDeletePreview
 }
 
 export type PagesArtifact = { files: { name: string; content: string }[] }

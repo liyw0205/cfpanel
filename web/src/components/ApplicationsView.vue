@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ExternalLink, Plus, RefreshCw, Search, Settings2 } from '@lucide/vue'
+import { ExternalLink, History, Plus, RefreshCw, Search, Settings2 } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
@@ -10,6 +10,7 @@ import APITokenSettings from './APITokenSettings.vue'
 import EditorDialog from './EditorDialog.vue'
 import WorkerCreateDialog from './WorkerCreateDialog.vue'
 import WorkerDetailsDialog from './WorkerDetailsDialog.vue'
+import WorkerHistoryArchive from './WorkerHistoryArchive.vue'
 import PagesCreateDialog from './PagesCreateDialog.vue'
 import PagesDetailsDialog from './PagesDetailsDialog.vue'
 
@@ -19,6 +20,7 @@ const accounts = ref<AppAccount[]>([]), selectedId = ref('legacy'), provider = r
 const snapshot = ref<AppSnapshot>(), loading = ref(false), submitting = ref(false), create = ref(false), name = ref('')
 const selectedWorker = ref('')
 const createWorker = ref(false)
+const historyOpen = ref(false)
 const selectedPages = ref(''), createPages = ref(false)
 const failed = ref(false)
 const profile = computed(() => accounts.value.find(item => item.id === selectedId.value))
@@ -84,7 +86,7 @@ async function addAccount() {
     await loadAccounts(); selectedId.value = item.id; create.value = false; name.value = ''; emit('changed', undefined, '账号已添加')
   } catch (e) { reportError(e) } finally { submitting.value = false }
 }
-watch([selectedId, provider], () => { selectedWorker.value = ''; createWorker.value = false; selectedPages.value = ''; createPages.value = false; snapshot.value = undefined; failed.value = false; nextAutomatic = 0; void load() })
+watch([selectedId, provider], () => { historyOpen.value = false; selectedWorker.value = ''; createWorker.value = false; selectedPages.value = ''; createPages.value = false; snapshot.value = undefined; failed.value = false; nextAutomatic = 0; void load() })
 watch(() => account.value && [account.value.accountId, account.value.configured, account.value.source, account.value.revision].join(':'), load)
 watch(() => props.refreshKey, () => { failed.value = false; void loadAccounts().then(load) })
 const terminal = new Map<string, string>()
@@ -111,7 +113,7 @@ onUnmounted(() => { disposed = true; generation++; controller?.abort(); clearInt
   <section class="section"><div class="tool-frame">
     <div class="section-title"><h2>应用管理</h2><div class="row"><select v-model="selectedId" aria-label="应用账号"><option v-for="item in accounts" :key="item.id" :value="item.id">{{ item.name }}</option></select><button class="icon-button quiet" title="添加账号" aria-label="添加账号" :disabled="blocked" @click="create = true"><Plus :size="18"/></button></div></div>
     <div class="tunnel-modes" role="group" aria-label="应用平台"><button :class="{ selected: provider === 'workers' }" :aria-pressed="provider === 'workers'" @click="provider = 'workers'">Workers</button><button :class="{ selected: provider === 'pages' }" :aria-pressed="provider === 'pages'" @click="provider = 'pages'">Pages</button></div>
-    <div class="section-title"><label class="search-input"><Search :size="18"/><input v-model="query" placeholder="搜索应用或域名" aria-label="搜索应用"/></label><div class="row"><APITokenSettings :account-id="selectedId" :service="provider" :tasks="tasks" :maintenance="maintenance" :refresh-key="refreshKey" @changed="(task, message) => emit('changed', task, message)"/><button class="quiet" :disabled="blocked || !account?.configured || !account.accountId" @click="provider === 'workers' ? createWorker = true : createPages = true"><Plus :size="17"/>{{ provider === 'workers' ? '新建 Worker' : '新建 Pages' }}</button><button class="icon-button quiet" title="刷新应用列表" aria-label="刷新应用列表" :disabled="blocked || !account?.configured || !account.accountId" @click="refresh(false)"><RefreshCw :size="18"/></button></div></div>
+    <div class="section-title"><label class="search-input"><Search :size="18"/><input v-model="query" placeholder="搜索应用或域名" aria-label="搜索应用"/></label><div class="row"><APITokenSettings :account-id="selectedId" :service="provider" :tasks="tasks" :maintenance="maintenance" :refresh-key="refreshKey" @changed="(task, message) => emit('changed', task, message)"/><button v-if="provider === 'workers'" class="icon-button quiet" title="Worker 历史快照" aria-label="Worker 历史快照" :disabled="blocked || !profile?.accountId" @click="historyOpen = true"><History :size="18"/></button><button class="quiet" :disabled="blocked || !account?.configured || !account.accountId" @click="provider === 'workers' ? createWorker = true : createPages = true"><Plus :size="17"/>{{ provider === 'workers' ? '新建 Worker' : '新建 Pages' }}</button><button class="icon-button quiet" title="刷新应用列表" aria-label="刷新应用列表" :disabled="blocked || !account?.configured || !account.accountId" @click="refresh(false)"><RefreshCw :size="18"/></button></div></div>
     <p v-if="!account?.configured" class="notice">当前平台没有可用 Token。</p>
     <p v-else-if="!account.accountId" class="notice">请先绑定此账号的 Account ID。</p>
     <p v-else-if="refreshTask || loading" class="meta" role="status">正在读取应用列表</p>
@@ -122,6 +124,7 @@ onUnmounted(() => { disposed = true; generation++; controller?.abort(); clearInt
     </tbody></table></div>
   </div></section>
   <WorkerCreateDialog v-if="createWorker" :account-id="selectedId" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="createWorker = false"/>
+  <WorkerHistoryArchive v-if="historyOpen" :account-id="selectedId" :maintenance="maintenance" @close="historyOpen = false"/>
   <WorkerDetailsDialog v-if="selectedWorker" :key="`${selectedId}:${selectedWorker}`" :account-id="selectedId" :worker-name="selectedWorker" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="selectedWorker = ''"/>
   <PagesCreateDialog v-if="createPages" :account-id="selectedId" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="createPages = false"/>
   <PagesDetailsDialog v-if="selectedPages" :key="`${selectedId}:${selectedPages}`" :account-id="selectedId" :project-name="selectedPages" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="selectedPages = ''"/>

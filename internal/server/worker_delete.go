@@ -27,7 +27,8 @@ func (s *Server) workerDeleteAPI(w http.ResponseWriter, r *http.Request, parts [
 	action := parts[5]
 	if action == "refresh" {
 		var body struct {
-			Automatic bool `json:"automatic"`
+			Automatic          bool `json:"automatic"`
+			DetachAssociations bool `json:"detachAssociations"`
 		}
 		if !decode(w, r, &body) {
 			return
@@ -38,12 +39,12 @@ func (s *Server) workerDeleteAPI(w http.ResponseWriter, r *http.Request, parts [
 			if err := run.Phase("reading_worker_deletion", true); err != nil {
 				return nil, err
 			}
-			snapshot, err := s.App.Apps.RefreshWorkerDelete(ctx, id, name)
+			snapshot, err := s.App.Apps.RefreshWorkerDelete(ctx, id, name, body.DetachAssociations)
 			return map[string]any{"profileId": id, "name": name, "outcome": snapshot.Outcome, "deleted": err == nil && snapshot.Outcome == "absent" && snapshot.Record == nil, "remoteChanged": false}, err
 		})
 		return
 	}
-	if action != "delete" && action != "acknowledge" {
+	if action != "delete" && action != "acknowledge" && action != "continue" {
 		fail(w, 404, "not_found", "Worker 删除操作不存在")
 		return
 	}
@@ -59,14 +60,20 @@ func (s *Server) workerDeleteAPI(w http.ResponseWriter, r *http.Request, parts [
 	if action == "acknowledge" {
 		kind = "apps.worker.deletion.acknowledge"
 	}
+	if action == "continue" {
+		kind = "apps.worker.deletion.continue"
+	}
 	s.startTask(w, r, kind, "account:"+id, map[string]any{"name": name, "request": body}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		if action == "acknowledge" {
 			if err := run.Phase("acknowledging_worker_deletion", false); err != nil {
 				return nil, err
 			}
 			return s.App.Apps.AcknowledgeWorkerDelete(ctx, id, name, body)
+		}
+		if action == "continue" {
+			return s.App.Apps.ContinueWorkerDeletion(ctx, id, name, body, run)
 		}
 		return s.App.Apps.DeleteWorker(ctx, id, name, body, run)
 	})
