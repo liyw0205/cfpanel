@@ -100,6 +100,9 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 			}
 			continue
 		}
+		if provider == "pages" && info.TotalPages == 0 && info.TotalCount == 0 && len(batch) >= 100 {
+			continue
+		}
 		return items, nil
 	}
 	return nil, errors.New("应用列表超出读取上限，未将部分结果标记为完整列表")

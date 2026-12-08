@@ -60,6 +60,16 @@ test('all named operations get distinct success feedback', () => {
   }
 });
 
+test('Pages deletion reports verified success or unresolved status once in application logs', () => {
+  for (const kind of ['apps.pages.delete', 'apps.pages.deletion.refresh', 'apps.pages.deletion.acknowledge']) assert.equal(taskCategory(kind), 'applications');
+  const tracker = createTaskFeedbackTracker();
+  const unknown = task('partial', 'apps.pages.delete', 'delete', { result: { verifyRequired: true } });
+  assert.match(tracker.accept(unknown).message, /不要重复提交/);
+  assert.equal(tracker.accept(unknown), undefined);
+  assert.match(createTaskFeedbackTracker().accept(task('succeeded', 'apps.pages.delete')).message, /KV\/D1\/R2 数据保留/);
+  assert.equal(createTaskFeedbackTracker().accept(task('succeeded', 'apps.pages.deletion.refresh', 'auto', { automatic: true })), undefined);
+});
+
 test('failed, partial, interrupted and cancelled are never reported as success', () => {
   for (const [state, text, kind] of [['failed', '失败', 'alert'], ['partial', '部分完成', 'alert'], ['interrupted', '已中断', 'alert'], ['cancelled', '已取消', 'status']]) {
     const result = createTaskFeedbackTracker().accept(task(state, 'tunnel.create', state, { error: 'context deadline exceeded' }));

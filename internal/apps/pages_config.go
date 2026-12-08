@@ -58,6 +58,9 @@ func (m *Manager) ChangePagesConfig(ctx context.Context, id, name string, reques
 	if record == nil || record.Revision != request.Revision {
 		return result, ErrRevision
 	}
+	if record.PagesDeleteIntent != nil {
+		return result, ErrPagesDeletePending
+	}
 	if record.PagesConfigIntent != nil {
 		return result, ErrPagesConfigPending
 	}

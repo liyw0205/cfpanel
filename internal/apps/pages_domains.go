@@ -152,6 +152,9 @@ func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string
 	if record == nil || record.Revision != request.Revision {
 		return result, ErrRevision
 	}
+	if record.PagesDeleteIntent != nil {
+		return result, ErrPagesDeletePending
+	}
 	if record.PagesDomainIntent != nil {
 		return result, ErrPagesDomainPending
 	}

@@ -51,6 +51,7 @@ type Record struct {
 	Pages             *PagesIntent        `json:"pages,omitempty"`
 	PagesDomainIntent *PagesDomainIntent  `json:"pagesDomainIntent,omitempty"`
 	PagesConfigIntent *PagesConfigIntent  `json:"pagesConfigIntent,omitempty"`
+	PagesDeleteIntent *PagesDeleteIntent  `json:"pagesDeleteIntent,omitempty"`
 	CreatedAt         time.Time           `json:"createdAt"`
 	UpdatedAt         time.Time           `json:"updatedAt"`
 }
@@ -90,7 +91,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if record.Provider == "pages" {
 		return parsePagesRecord(path, record)
 	}
-	if record.Pages != nil || record.PagesDomainIntent != nil || record.PagesConfigIntent != nil {
+	if record.Pages != nil || record.PagesDomainIntent != nil || record.PagesConfigIntent != nil || record.PagesDeleteIntent != nil {
 		return Record{}, ErrRecord
 	}
 	status := record.Status

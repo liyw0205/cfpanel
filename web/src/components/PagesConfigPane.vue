@@ -19,7 +19,7 @@ const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encod
 const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value)
 const record = computed(() => snapshot.value?.record), unresolved = computed(() => record.value?.pagesConfigIntent)
 const env = computed(() => snapshot.value?.project?.environments[environment.value]), draft = computed(() => drafts.value[environment.value])
-const editable = computed(() => record.value && ['ready', 'failed'].includes(record.value.status || '') && !record.value.pagesDomainIntent && !unresolved.value)
+const editable = computed(() => record.value && ['ready', 'failed'].includes(record.value.status || '') && !record.value.pagesDomainIntent && !record.value.pagesDeleteIntent && !unresolved.value)
 const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.value) || (!resourcesValid.value ? '请读取并选择当前账号的有效资源' : '') : '正在读取配置')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 let disposed = false

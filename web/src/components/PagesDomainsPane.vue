@@ -13,7 +13,7 @@ type Action = 'refresh' | 'attach' | 'detach' | 'retry' | 'acknowledge'
 const snapshot = ref<PagesDomainsSnapshot>(), reading = ref(false), submitting = ref(false), pending = ref(false), failed = ref(false)
 const form = ref<'' | Exclude<Action, 'refresh'>>(''), hostname = ref(''), confirmation = ref(''), selected = ref<PagesDomain>(), taskId = ref('')
 const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value)
-const editable = computed(() => snapshot.value?.record && ['ready', 'failed'].includes(snapshot.value.record.status || '') && !snapshot.value.record.pagesDomainIntent && !snapshot.value.record.pagesConfigIntent)
+const editable = computed(() => snapshot.value?.record && ['ready', 'failed'].includes(snapshot.value.record.status || '') && !snapshot.value.record.pagesDomainIntent && !snapshot.value.record.pagesConfigIntent && !snapshot.value.record.pagesDeleteIntent)
 const unresolved = computed(() => snapshot.value?.record?.pagesDomainIntent)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}/domains`

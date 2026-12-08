@@ -35,7 +35,7 @@ const items = computed(() => {
 })
 function statusLabel(record?: WorkerRecord) {
   if (!record) return ''
-  if (record.deleteIntent) return '删除待核验'
+  if (record.deleteIntent || record.pagesDeleteIntent) return '删除待核验'
   if (record.domainIntent) return '域名待核验'
   if (record.accessIntent) return '访问设置待核验'
   if (record.status === 'unknown' || record.status === 'deploying') return '待核验'

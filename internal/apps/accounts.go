@@ -64,6 +64,7 @@ type Manager struct {
 	BeforePagesConfigWrite func() error
 	BeforePagesResources   func() error
 	BeforePagesFunctions   func() error
+	BeforePagesDelete      func() error
 	mu                     sync.Mutex
 	cache                  map[string]Snapshot
 	workers                map[string]WorkerSnapshot
@@ -73,6 +74,7 @@ type Manager struct {
 	deletions              map[string]WorkerDeleteSnapshot
 	pages                  map[string]PagesSnapshot
 	pagesDomains           map[string]PagesDomainsSnapshot
+	pagesDeletions         map[string]PagesDeleteSnapshot
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {
@@ -207,6 +209,7 @@ func (m *Manager) Configure(ctx context.Context, id, accountID, token, provider 
 			m.workers = map[string]WorkerSnapshot{}
 			m.pages = nil
 			m.pagesDomains = nil
+			m.pagesDeletions = nil
 		} else {
 			m.clearCacheLocked(id)
 		}
@@ -340,6 +343,11 @@ func (m *Manager) clearCacheLocked(id string) {
 			delete(m.pagesDomains, key)
 		}
 	}
+	for key := range m.pagesDeletions {
+		if strings.HasPrefix(key, id+":") {
+			delete(m.pagesDeletions, key)
+		}
+	}
 }
 
 func (m *Manager) Invalidate() {
@@ -352,6 +360,7 @@ func (m *Manager) Invalidate() {
 	m.access = nil
 	m.pages = nil
 	m.pagesDomains = nil
+	m.pagesDeletions = nil
 }
 
 func (m *Manager) Cached(id, provider string) (Snapshot, error) {
