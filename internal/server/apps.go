@@ -147,7 +147,8 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				var err error
 				if scoped {
-					err = manager.ConfigureToken(ctx, id, body.AccountID, body.Token, "workers", body.Revision, body.Services, false, true)
+					result, err := manager.ConfigureGlobalToken(ctx, id, body.AccountID, body.Token, body.Revision, body.Services)
+					return map[string]any{"profileId": id, "global": true, "services": result.Services, "checks": result.Checks, "saved": result.Saved, "invalidToken": result.InvalidToken, "readAccessVerified": result.ReadAccessVerified, "writeAccessVerified": false}, err
 				} else {
 					err = manager.Configure(ctx, id, body.AccountID, body.Token, body.Provider, body.Revision, global)
 				}

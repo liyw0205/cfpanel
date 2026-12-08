@@ -476,6 +476,14 @@ func (a *Account) doDNSJSON(request *http.Request, target any) error {
 	if err != nil || len(body) > 1<<20 {
 		return ErrDNSInvalidResponse
 	}
+	if (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) && len(bytes.TrimSpace(body)) > 0 {
+		var rejection struct {
+			Success *bool `json:"success"`
+		}
+		if json.Unmarshal(body, &rejection) != nil || rejection.Success == nil || *rejection.Success {
+			return ErrDNSInvalidResponse
+		}
+	}
 	if response.StatusCode == http.StatusUnauthorized {
 		return ErrDNSUnauthorized
 	}

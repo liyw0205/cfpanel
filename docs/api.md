@@ -201,6 +201,8 @@ URI 请求示例：
 
 账号项的 `revision` 对应应用单独配置，未配置为 0；`global.revision` 独立用于全局配置。DNS Token 接口中的 revision 对应当前有效凭据。配置失败不替换原 Token，revision 冲突需重读后再提交。全局 Token 的 `accountId` 表示最近验证账号，不限制其他已绑定账号使用；各账号是否可访问仍由 Cloudflare 权限决定。
 
+带 `services` 的全局保存任务结果包含 `saved`、实际可用的 `services`、`invalidToken`、`checks`、`readAccessVerified` 与 `writeAccessVerified: false`。`checks` 逐项记录 `service`、`state`（`verified` / `denied` / `invalid` / `unavailable`）及去敏 `message`。新 Token 验证全部所选范围；留空保存只核验新启用范围或变更后的验证账号。明确拒绝某些服务而其他服务可用时任务成功，只保存可用范围。所有服务拒绝、Token 无效或任何服务暂时无法验证时任务失败，`saved: false`，原配置不变；失败结果里的 `services` 只是本次确认可用的候选，不是已保存范围。网络、限流、资源不存在及不完整响应不自动认定为权限不足。
+
 核验只读取所选账号、平台的资源，不推定其他服务或写入权限；继承的 DNS Token 首次读取区域前为 `unverified`。全局 Token 改变后旧应用/DNS 缓存及权限证据失效；已有单独配置继续有效。存在待核验 DNS 写入时拒绝全局 Token 变更。
 
 应用列表项包含 `name`、`provider` 及可选 `createdAt`、`modifiedAt`、`domains`、`url`、`deployment`、`source` 和 Workers 的 `etag`、`tag`、模块/资源标记。读取失败保留已有列表，不能把部分分页当完整成功。Worker 详情包含兼容配置、普通 `plain_text` 变量和已识别资源 ID；Secret、JSON 与未知绑定只返回名称/类型及敏感标记。配置指纹排除 Secret/JSON 原值，供接管时检测远端变化。单文件新建限 16 MiB UTF-8 JavaScript，实际部署还受 Cloudflare 套餐限制。普通变量与 Secret 随代码一次上传；创建前核对同名应用，创建后回读列表、设置和代码摘要，成功结果包含 `sourceVerified: true`。写入结果不确定时保留本机待核验记录并阻止重复部署。含 Secret 且未收到上传成功响应的任务不能仅靠回读自动确认，须明确接受当前远端配置并接管。此接口不支持覆盖已有 Worker。

@@ -20,6 +20,41 @@ type TokenStatus struct {
 	EffectiveRevision int64  `json:"effectiveRevision"`
 }
 
+type TokenScopeCheck struct {
+	Service string `json:"service"`
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+}
+
+type TokenConfiguration struct {
+	Services           []string          `json:"services"`
+	Checks             []TokenScopeCheck `json:"checks"`
+	Saved              bool              `json:"saved"`
+	InvalidToken       bool              `json:"invalidToken"`
+	ReadAccessVerified bool              `json:"readAccessVerified"`
+}
+
+func tokenScopeCheck(service string, err error) TokenScopeCheck {
+	check := TokenScopeCheck{Service: service, State: "verified"}
+	if err == nil {
+		return check
+	}
+	check.State, check.Message = "unavailable", err.Error()
+	var apiErr *cloudflareapi.Error
+	if errors.Is(err, cloudflared.ErrDNSForbidden) || errors.As(err, &apiErr) && apiErr.Status == 403 && !apiErr.InvalidResponse {
+		check.State, check.Message = "denied", "缺少此服务或所选账号的读取权限"
+	} else if errors.Is(err, cloudflared.ErrDNSUnauthorized) || apiErr != nil && apiErr.Status == 401 && !apiErr.InvalidResponse {
+		check.State, check.Message = "invalid", "Token 无效或已失效，请检查后重试"
+	}
+	return check
+}
+
+func (m *Manager) ConfigureGlobalToken(ctx context.Context, id, accountID, token string, revision int64, services []string) (TokenConfiguration, error) {
+	result := TokenConfiguration{Services: []string{}, Checks: []TokenScopeCheck{}}
+	err := m.configureToken(ctx, id, accountID, token, "workers", revision, services, false, true, &result)
+	return result, err
+}
+
 func (m *Manager) serviceCredential(id, service string) (cloudflared.AccountProfile, Credential, string, error) {
 	if !cloudflareapi.ValidProvider(service) {
 		return cloudflared.AccountProfile{}, Credential{}, "", ErrInput
@@ -55,6 +90,10 @@ func (m *Manager) serviceStatus(id, service string) (TokenStatus, error) {
 }
 
 func (m *Manager) ConfigureToken(ctx context.Context, id, accountID, token, service string, revision int64, services []string, enabled bool, global bool) error {
+	return m.configureToken(ctx, id, accountID, token, service, revision, services, enabled, global, &TokenConfiguration{Services: []string{}, Checks: []TokenScopeCheck{}})
+}
+
+func (m *Manager) configureToken(ctx context.Context, id, accountID, token, service string, revision int64, services []string, enabled bool, global bool, result *TokenConfiguration) error {
 	accountID, token = strings.ToLower(strings.TrimSpace(accountID)), strings.TrimSpace(token)
 	if !cloudflareapi.ValidAccountID(accountID) || revision < 0 || revision >= 1<<52-1 || !global && !cloudflareapi.ValidProvider(service) || global && (!cloudflareapi.ValidTokenServices(services) || token != "" && len(services) == 0) || token != "" && !cloudflareapi.ValidToken(token) {
 		return ErrInput
@@ -88,21 +127,48 @@ func (m *Manager) ConfigureToken(ctx context.Context, id, accountID, token, serv
 	if global {
 		verify = services
 	}
-	// Scope selection controls use, not Cloudflare permissions. Verify only on
-	// replacement; switching a saved credential never clears it or contacts CF.
+	// Disabling saved scopes is local; newly enabled scopes and replacements
+	// require read access. A temporary failure must not shrink the saved scope.
 	checked, verified := previous.CheckedAt, previous.VerifiedService
-	if replaced {
-		for _, provider := range verify {
+	var unavailable error
+	for _, provider := range verify {
+		if replaced || global && (previous.AccountID != accountID || !previous.Allows(provider)) {
 			if provider == "dns" {
 				err = m.Accounts.VerifyDNSAccess(ctx, id, accountID, token)
 			} else {
 				_, err = m.Client.ListApplications(ctx, token, accountID, provider)
 			}
-			if err != nil {
+			if err != nil && !global {
 				return err
 			}
+			check := tokenScopeCheck(provider, err)
+			result.Checks = append(result.Checks, check)
+			switch check.State {
+			case "denied":
+				continue
+			case "invalid":
+				result.InvalidToken = true
+				continue
+			case "unavailable":
+				unavailable = err
+				continue
+			}
+			checked, verified = time.Now().UTC(), provider
+			result.ReadAccessVerified = true
 		}
-		checked, verified = time.Now().UTC(), verify[0]
+		result.Services = append(result.Services, provider)
+	}
+	if global {
+		if result.InvalidToken {
+			return errors.New("Token 无效或已失效，未保存；原有配置保留，请检查 Token 后重试")
+		}
+		if unavailable != nil {
+			return errors.New("部分服务暂时无法验证，未保存；原有配置保留，请稍后重试")
+		}
+		if len(verify) > 0 && len(result.Services) == 0 {
+			return errors.New("所选服务均未通过权限验证，未保存；请检查 Token 的账号及权限后重新勾选")
+		}
+		services = result.Services
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -114,7 +180,7 @@ func (m *Manager) ConfigureToken(ctx context.Context, id, accountID, token, serv
 			return err
 		}
 	}
-	return m.Accounts.WithProfile(id, func() error {
+	err = m.Accounts.WithProfile(id, func() error {
 		var current Credential
 		var err error
 		if global {
@@ -162,6 +228,8 @@ func (m *Manager) ConfigureToken(ctx context.Context, id, accountID, token, serv
 		m.pagesLogs = nil
 		return nil
 	})
+	result.Saved = err == nil
+	return err
 }
 
 func (m *Manager) ClearService(id, service string, revision int64) error {

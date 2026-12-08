@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ExternalLink, KeyRound, Link, Save, Trash2 } from '@lucide/vue'
+import { ExternalLink, KeyRound, Link, LoaderCircle, Save, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
+import { presentError } from '../errors'
+import { activeTaskStates } from '../taskFeedback'
+import { deniedTokenServices, partialTokenMessage, tokenScopeChecks, tokenServiceLabels, type TokenScopeCheck } from '../tokenFeedback'
 import type { DNSTokenStatus, Task } from '../types'
 import type { AppAccounts } from '../appTypes'
 import EditorDialog from './EditorDialog.vue'
@@ -11,7 +14,8 @@ const props = defineProps<{ accountId: string; tasks: Task[]; maintenance?: bool
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string] }>()
 const data = ref<AppAccounts>(), dns = ref<DNSTokenStatus>(), open = ref(false), binding = ref(false), busy = ref(false), clearing = ref(false)
 const token = ref(''), identity = ref(''), selectedProfile = ref(''), enabled = ref(false), services = ref<string[]>([])
-const serviceLabels: Record<string, string> = { workers: 'Workers', pages: 'Pages', dns: 'DNS' }
+const serviceLabels = tokenServiceLabels
+const pendingTaskId = ref(''), saveNotice = ref(''), scopeChecks = ref<TokenScopeCheck[]>([])
 const profile = computed(() => data.value?.items.find(item => item.id === props.accountId))
 const formProfile = computed(() => data.value?.items.find(item => item.id === selectedProfile.value))
 const local = computed(() => props.service === 'dns' ? { saved: dns.value?.saved, enabled: dns.value?.enabled, revision: dns.value?.localRevision || 0, source: dns.value?.source, configured: dns.value?.configured } : props.service ? profile.value?.tokens?.[props.service] : undefined)
@@ -32,16 +36,39 @@ function show(bind = false) {
   token.value = ''; enabled.value = !!local.value?.enabled
   services.value = [...(data.value?.global.services || ['dns', 'pages', 'workers'])]
   clearing.value = false; binding.value = bind; open.value = true
+  saveNotice.value = ''; scopeChecks.value = []
 }
 function close() { if (!busy.value) { open.value = false; token.value = '' } }
 watch(selectedProfile, () => { identity.value = formProfile.value?.accountId || (!props.service ? data.value?.global.accountId : '') || '' })
 watch(() => [props.refreshKey, props.accountId, props.service], () => { close(); void load() })
-watch(() => props.tasks.filter(task => task.kind.startsWith('apps.token.') || task.kind.startsWith('cloudflare.api-token.') || task.kind.startsWith('cloudflare.dns-token.') || task.kind === 'apps.account.bind' || task.kind === 'backup.restore').map(task => `${task.taskId}:${task.state}`).join('|'), load)
+watch(() => [pendingTaskId.value, props.tasks.filter(task => task.kind.startsWith('apps.token.') || task.kind.startsWith('cloudflare.api-token.') || task.kind.startsWith('cloudflare.dns-token.') || task.kind === 'apps.account.bind' || task.kind === 'backup.restore').map(task => `${task.taskId}:${task.state}`).join('|')], () => {
+  const task = props.tasks.find(item => item.taskId === pendingTaskId.value)
+  if (task && !activeTaskStates.includes(task.state)) void finishSave(task)
+  else void load()
+})
 onMounted(load)
 onUnmounted(() => { disposed = true; loadGeneration++; token.value = '' })
+async function finishSave(task: Task) {
+  if (disposed || task.taskId !== pendingTaskId.value || activeTaskStates.includes(task.state)) return
+  pendingTaskId.value = ''
+  const partialMessage = partialTokenMessage(task)
+  scopeChecks.value = tokenScopeChecks(task)
+  const denied = deniedTokenServices(task)
+  services.value = services.value.filter(service => !denied.includes(service))
+  if (task.state === 'succeeded') {
+    token.value = ''
+    if (partialMessage) {
+      saveNotice.value = partialMessage
+      if (Array.isArray(task.result?.services)) services.value = task.result.services.filter((value): value is string => typeof value === 'string' && Object.hasOwn(serviceLabels, value))
+    } else open.value = false
+  } else saveNotice.value = task.error ? presentError(task.error) : '设置未完成，输入已保留，请查看日志后重试。'
+  await load()
+  if (!disposed) busy.value = false
+}
 async function save() {
   if (active.value || !canSave.value) return
   busy.value = true
+  saveNotice.value = ''; scopeChecks.value = []
   try {
     let path = 'apps/token', method = 'PUT', body: unknown
     if (binding.value) {
@@ -57,8 +84,11 @@ async function save() {
       body = { profileId: selectedProfile.value, accountId: identity.value.trim().toLowerCase(), token: token.value.trim(), services: services.value, revision: data.value?.global.revision || 0 }
     }
     const task = await api<Task>(path, method, body)
-    open.value = false; emit('changed', task, 'Token 设置任务已创建')
-  } catch (e) { reportError(e) } finally { token.value = ''; busy.value = false }
+    if (disposed) return
+    pendingTaskId.value = task.taskId
+    emit('changed', task, '正在验证并保存 Token 设置')
+    await finishSave(task)
+  } catch (e) { if (!disposed) { saveNotice.value = presentError(e); reportError(e); busy.value = false } }
 }
 async function clear() {
   if (active.value) return
@@ -86,12 +116,15 @@ async function clear() {
     <form v-else class="form-stack" @submit.prevent="save">
       <dl v-if="service && !binding" class="details"><div><dt>当前来源</dt><dd>{{ local?.source === 'override' ? '独立 Token' : local?.source === 'global' ? '全局 Token' : '未配置可用 Token' }}</dd></div><div><dt>独立 Token</dt><dd>{{ local?.saved ? '已保存' : '未保存' }}</dd></div></dl>
       <label v-if="!service">账号<select v-model="selectedProfile" aria-label="Token 账号" :disabled="busy"><option v-for="item in data?.items" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
-      <label>Account ID<input v-model="identity" required pattern="[a-fA-F0-9]{32}" maxlength="32" :readonly="!!formProfile?.accountId" autocomplete="off" spellcheck="false"/></label>
+      <label>Account ID<input v-model="identity" required pattern="[a-fA-F0-9]{32}" maxlength="32" :readonly="!!formProfile?.accountId" :disabled="busy" autocomplete="off" spellcheck="false"/></label>
       <label v-if="!binding">{{ service ? '独立 API Token' : '全局 API Token' }}<input v-model="token" type="password" :required="service ? !local?.saved : !data?.global.configured" :placeholder="(service ? local?.saved : data?.global.configured) ? '已保存；留空保留原值' : '输入 API Token'" autocomplete="off" spellcheck="false" :disabled="busy"/></label>
       <fieldset v-if="!service && !binding" class="token-scopes"><legend>适用范围</legend><label v-for="value in ['dns', 'pages', 'workers']" :key="value" class="check-label"><input v-model="services" type="checkbox" :value="value" :disabled="busy"/>{{ serviceLabels[value] }}</label></fieldset>
+      <p v-if="pendingTaskId" class="meta" role="status">正在验证权限并保存设置</p>
+      <p v-if="saveNotice" class="notice" role="status">{{ saveNotice }}</p>
+      <dl v-if="scopeChecks.some(check => check.state !== 'verified')" class="details" aria-label="Token 权限验证结果"><div v-for="check in scopeChecks.filter(item => item.state !== 'verified')" :key="check.service"><dt>{{ serviceLabels[check.service] }}</dt><dd>{{ presentError(check.message) }}</dd></div></dl>
       <label v-if="service && !binding" class="check-label"><input v-model="enabled" type="checkbox" role="switch" :disabled="busy || !local?.saved && !token.trim()"/>启用独立 Token</label>
       <a v-if="!binding" class="action-link" href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer"><ExternalLink :size="18"/>获取 Token</a>
-      <div class="form-actions"><button class="primary" :disabled="active || !canSave"><Save :size="18"/>保存</button><button v-if="!binding && (service ? local?.saved : data?.global.configured)" type="button" class="danger" :disabled="active" @click="clearing = true"><Trash2 :size="18"/>清除 Token</button></div>
+      <div class="form-actions"><button class="primary" :disabled="active || !canSave"><LoaderCircle v-if="pendingTaskId" :size="18" class="spinner"/><Save v-else :size="18"/>{{ pendingTaskId ? '验证中' : '保存' }}</button><button v-if="!binding && (service ? local?.saved : data?.global.configured)" type="button" class="danger" :disabled="active" @click="clearing = true"><Trash2 :size="18"/>清除 Token</button></div>
     </form>
   </EditorDialog>
 </template>

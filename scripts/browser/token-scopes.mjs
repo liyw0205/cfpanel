@@ -12,9 +12,9 @@ export default async function tokenScopes(page, { baseURL = 'http://127.0.0.1:19
   const profile = () => ({ ...account, state: 'missing', certificatePresent: false, dnsToken: dns });
   const otherAccount = { ...account, id: otherID, name: '另一个账号', accountId: otherIdentity };
   const otherProfile = () => ({ ...otherAccount, state: 'missing', certificatePresent: false, dnsToken: dns });
-  let tasks = [], sequence = 0;
+  let tasks = [], sequence = 0, nextGlobalOutcome = '', pendingGlobal;
   const check = (ok, message) => { if (!ok) throw new Error(message); };
-  await view.addInitScript(() => { window.EventSource = class extends EventTarget { close() {} }; });
+  await view.addInitScript(() => { window.EventSource = class extends EventTarget { constructor() { super(); window.fixtureEvents = this; } close() {} }; });
   const complete = (kind, result = {}) => {
     const stamp = new Date().toISOString();
     const task = { taskId: String(++sequence), kind, state: 'succeeded', targetId: kind.startsWith('cloudflare.api-token.') ? 'cloudflare-api-token' : 'account:legacy', startedAt: stamp, finishedAt: stamp, result };
@@ -47,6 +47,21 @@ export default async function tokenScopes(page, { baseURL = 'http://127.0.0.1:19
     calls.push({ path, method, enabled: body.enabled, services: body.services, tokenEmpty: !body.token, revision: body.revision });
     if (path === 'apps/token') {
       check(body.revision === global.revision && body.accountId === identity && body.profileId === 'legacy', 'Global account or revision wrong');
+      if (nextGlobalOutcome === 'sse-before-response') {
+        global.revision++; global.services = body.services;
+        const task = complete('cloudflare.api-token.set', { saved: true, services: body.services, checks: body.services.map(service => ({ service, state: 'verified' })) });
+        await view.evaluate(snapshot => window.fixtureEvents.dispatchEvent(new MessageEvent('snapshot', { data: JSON.stringify(snapshot) })), { tasks, cloudflare: profile(), tunnels: { items: [], stale: false, checkedAt: now }, accounts: [profile(), otherProfile()] });
+        await view.waitForTimeout(50);
+        return send({ ...task, state: 'queued', result: undefined, finishedAt: undefined }, 202);
+      }
+      if (nextGlobalOutcome === 'http-error') return send({ error: { message: 'Token 请求暂时失败', code: 'request_failed' } }, 503);
+      if (nextGlobalOutcome) {
+        const stamp = new Date().toISOString();
+        const task = { taskId: String(++sequence), kind: 'cloudflare.api-token.set', state: 'running', phase: 'verifying_api_token', targetId: 'cloudflare-api-token', startedAt: stamp };
+        tasks = [task, ...tasks];
+        pendingGlobal = { task, outcome: nextGlobalOutcome, services: body.services };
+        return send(task, 202);
+      }
       global.revision++; global.services = body.services; global.accountId = body.accountId;
       for (const service of ['workers', 'pages']) {
         tokens[service].configured = tokens[service].enabled || global.services.includes(service);
@@ -128,6 +143,55 @@ export default async function tokenScopes(page, { baseURL = 'http://127.0.0.1:19
     await dialog.getByRole('switch').check();
     await dialog.getByRole('button', { name: '保存', exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
+    for (const outcome of ['partial', 'all-denied', 'invalid', 'temporary', 'http-error']) {
+      await view.goto(`${baseURL}/cloudflare/`);
+      await view.getByRole('button', { name: '设置全局 Token', exact: true }).click();
+      dialog = view.getByRole('dialog');
+      for (const name of ['DNS', 'Pages', 'Workers']) await dialog.getByRole('checkbox', { name, exact: true }).check();
+      await dialog.getByLabel('全局 API Token', { exact: true }).fill('private-input-fixture');
+      const revision = global.revision;
+      nextGlobalOutcome = outcome;
+      await dialog.getByRole('button', { name: '保存', exact: true }).click();
+      if (outcome !== 'http-error') {
+        await dialog.getByRole('button', { name: '验证中', exact: true }).waitFor();
+        check(await dialog.getByLabel('全局 API Token', { exact: true }).inputValue() === 'private-input-fixture', 'Input discarded before terminal result');
+        check(await dialog.getByRole('button', { name: '关闭', exact: true }).isDisabled(), 'Pending save can be closed before result');
+        const checks = ['dns', 'pages', 'workers'].map(service => ({ service, state: outcome === 'all-denied' || outcome === 'partial' && service !== 'pages' ? 'denied' : outcome === 'invalid' ? 'invalid' : outcome === 'temporary' && service === 'pages' ? 'unavailable' : 'verified', message: outcome === 'temporary' ? 'Cloudflare API 暂时不可用，请稍后重试' : '缺少此服务或所选账号的读取权限' }));
+        const services = outcome === 'partial' ? ['pages'] : outcome === 'temporary' ? ['dns', 'workers'] : [];
+        Object.assign(pendingGlobal.task, { state: outcome === 'partial' ? 'succeeded' : 'failed', finishedAt: new Date().toISOString(), result: { saved: outcome === 'partial', invalidToken: outcome === 'invalid', services, checks }, error: outcome === 'all-denied' ? '所选服务均未通过权限验证，未保存' : outcome === 'invalid' ? 'Token 无效或已失效，未保存' : outcome === 'temporary' ? '部分服务暂时无法验证，未保存' : undefined });
+        if (outcome === 'partial') { global.revision++; global.services = ['pages']; }
+      }
+      await dialog.getByRole('button', { name: '保存', exact: true }).waitFor();
+      if (outcome === 'partial') {
+        check(await dialog.getByLabel('全局 API Token', { exact: true }).inputValue() === '', 'Confirmed saved Token input not cleared');
+        check(await dialog.getByRole('checkbox', { name: 'Pages', exact: true }).isChecked(), 'Verified scope was unchecked');
+        check(await dialog.getByRole('checkbox', { checked: true }).count() === 1, 'Denied scopes remained selected');
+        await dialog.locator('p[role="status"]').filter({ hasText: '全局 Token 已保存，可用于 Pages' }).waitFor();
+      } else {
+        check(global.revision === revision, 'Failed save replaced previous Token');
+        check(await dialog.getByLabel('全局 API Token', { exact: true }).inputValue() === 'private-input-fixture', 'Failed Token input not retained');
+        check(await dialog.getByRole('checkbox', { checked: true }).count() === (outcome === 'all-denied' ? 0 : 3), 'Invalid or temporary failure unchecked scopes');
+        await dialog.getByRole('button', { name: '关闭', exact: true }).waitFor();
+      }
+      for (const width of [390, 1280]) {
+        await view.setViewportSize({ width, height: 900 });
+        const size = await view.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth, dialog: document.querySelector('dialog')?.getBoundingClientRect().width }));
+        check(size.scroll <= width && size.dialog <= width, `Token ${outcome} dialog overflow`);
+        if (screenshotDir && ['partial', 'all-denied'].includes(outcome)) await view.screenshot({ path: `${screenshotDir}/token-${outcome}-${width}.png`, fullPage: true });
+      }
+      await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+      nextGlobalOutcome = ''; pendingGlobal = undefined;
+    }
+    await view.goto(`${baseURL}/cloudflare/`);
+    await view.getByRole('button', { name: '设置全局 Token', exact: true }).click();
+    dialog = view.getByRole('dialog');
+    await dialog.getByLabel('全局 API Token', { exact: true }).fill('fast-result-fixture');
+    await dialog.getByRole('checkbox', { name: 'Pages', exact: true }).check();
+    nextGlobalOutcome = 'sse-before-response';
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    nextGlobalOutcome = '';
+    await view.goto(`${baseURL}/dns/`);
     for (const width of [390, 1280]) {
       await view.setViewportSize({ width, height: 900 });
       await view.getByRole('button', { name: 'Token', exact: true }).click();

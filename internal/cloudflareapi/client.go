@@ -23,11 +23,15 @@ func ValidAccountID(id string) bool { return idPattern.MatchString(id) }
 
 // Error deliberately excludes upstream messages, which may echo submitted secrets.
 type Error struct {
-	Status int
-	Codes  []int
+	Status          int
+	Codes           []int
+	InvalidResponse bool
 }
 
 func (e *Error) Error() string {
+	if e.InvalidResponse {
+		return "Cloudflare API 返回了不完整或无效响应，请稍后重试"
+	}
 	message := "Cloudflare API 返回了无效响应"
 	switch e.Status {
 	case 401:
@@ -114,7 +118,7 @@ func (c *Client) do(ctx context.Context, token, method, endpoint, contentType st
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))
 	if err != nil || len(data) > responseLimit {
-		return page, &Error{Status: res.StatusCode}
+		return page, &Error{Status: res.StatusCode, InvalidResponse: true}
 	}
 	var envelope struct {
 		Success *bool           `json:"success"`
@@ -126,7 +130,7 @@ func (c *Client) do(ctx context.Context, token, method, endpoint, contentType st
 	}
 	parseErr := json.Unmarshal(data, &envelope)
 	if parseErr != nil || envelope.Success == nil || !*envelope.Success || res.StatusCode < 200 || res.StatusCode >= 300 {
-		apiErr := &Error{Status: res.StatusCode}
+		apiErr := &Error{Status: res.StatusCode, InvalidResponse: parseErr != nil || envelope.Success == nil || *envelope.Success}
 		for _, item := range envelope.Errors {
 			if len(apiErr.Codes) < 8 {
 				apiErr.Codes = append(apiErr.Codes, item.Code)
