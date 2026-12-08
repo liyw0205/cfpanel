@@ -92,9 +92,9 @@ func TestReadWorkerCanonicalFingerprintAndRedactsSensitiveBindings(t *testing.T)
 				secret, mode = "third-fixture-secret", "changed"
 			}
 			if read%2 == 0 {
-				_, _ = w.Write([]byte(`{"success":true,"result":{"bindings":[{"name":"MODE","type":"plain_text","text":"` + mode + `"},{"name":"API_KEY","type":"secret_text","text":"` + secret + `"},{"name":"CONFIG","type":"json","json":{"token":"` + secret + `"}},{"name":"DATABASE","type":"d1","id":"db-1"}],"compatibility_flags":["nodejs_compat"],"compatibility_date":"2026-01-01"}}`))
+				_, _ = w.Write([]byte(`{"success":true,"result":{"bindings":[{"name":"MODE","type":"plain_text","text":"` + mode + `"},{"name":"API_KEY","type":"secret_text","text":"` + secret + `"},{"name":"CONFIG","type":"json","json":{"token":"` + secret + `"}},{"name":"DATABASE","type":"d1","id":"db-1"}],"compatibility_flags":["nodejs_compat"],"compatibility_date":"2026-01-01","logpush":false,"tags":["api"],"tail_consumers":[{"service":"logger","environment":"production"}],"observability":{"enabled":true,"head_sampling_rate":0.5,"logs":{"enabled":true,"invocation_logs":false,"persist":false}}}}`))
 			} else {
-				_, _ = w.Write([]byte(`{"success":true,"result":{"compatibility_date":"2026-01-01","bindings":[{"type":"plain_text","text":"` + mode + `","name":"MODE"},{"type":"secret_text","text":"` + secret + `","name":"API_KEY"},{"json":{"token":"` + secret + `"},"type":"json","name":"CONFIG"},{"id":"db-1","type":"d1","name":"DATABASE"}],"compatibility_flags":["nodejs_compat"]}}`))
+				_, _ = w.Write([]byte(`{"success":true,"result":{"compatibility_date":"2026-01-01","bindings":[{"type":"plain_text","text":"` + mode + `","name":"MODE"},{"type":"secret_text","text":"` + secret + `","name":"API_KEY"},{"json":{"token":"` + secret + `"},"type":"json","name":"CONFIG"},{"id":"db-1","type":"d1","name":"DATABASE"}],"compatibility_flags":["nodejs_compat"],"logpush":false,"tags":["api"],"tail_consumers":[{"service":"logger","environment":"production"}],"observability":{"enabled":true,"head_sampling_rate":0.5,"logs":{"enabled":true,"invocation_logs":false,"persist":false}}}}`))
 			}
 		default:
 			t.Errorf("unexpected API path: %s", r.URL.Path)
@@ -128,6 +128,9 @@ func TestReadWorkerCanonicalFingerprintAndRedactsSensitiveBindings(t *testing.T)
 	}
 	if first.Bindings[0].Text == nil || *first.Bindings[0].Text != "safe" || !first.Bindings[1].Sensitive || first.Bindings[1].Text != nil || !first.Bindings[2].Sensitive || len(first.Bindings[2].Value) != 0 || first.Bindings[3].Resource != "db-1" {
 		t.Fatalf("binding view is unsafe or incomplete: %+v", first.Bindings)
+	}
+	if first.ScriptSettings.Logpush == nil || *first.ScriptSettings.Logpush || first.ScriptSettings.Tags == nil || len(*first.ScriptSettings.Tags) != 1 || (*first.ScriptSettings.Tags)[0] != "api" || first.ScriptSettings.TailConsumers == nil || len(*first.ScriptSettings.TailConsumers) != 1 || (*first.ScriptSettings.TailConsumers)[0].Service != "logger" || first.ScriptSettings.Observability == nil || first.ScriptSettings.Observability.Enabled == nil || !*first.ScriptSettings.Observability.Enabled || first.ScriptSettings.Observability.HeadSamplingRate == nil || *first.ScriptSettings.Observability.HeadSamplingRate != 0.5 || first.ScriptSettings.Observability.Logs == nil || first.ScriptSettings.Observability.Logs.InvocationLogs == nil || *first.ScriptSettings.Observability.Logs.InvocationLogs {
+		t.Fatalf("safe Worker script settings were not read: %+v", first.ScriptSettings)
 	}
 	encoded, err := json.Marshal(first)
 	if err != nil {

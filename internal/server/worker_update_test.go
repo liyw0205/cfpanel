@@ -29,6 +29,10 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 	bindings := []map[string]string{{"name": "KEEP", "type": "secret_text", "text": "old-secret-fixture"}, {"name": "MODE", "type": "plain_text", "text": "original"}, {"name": "DATA", "type": "kv_namespace", "namespace_id": "fixture-kv"}}
 	version, mutations, readFailures := 1, 0, 0
 	compatibilityDate, compatibilityFlags := "2026-01-01", []string{"nodejs_compat"}
+	scriptSettings := map[string]json.RawMessage{
+		"logpush": json.RawMessage(`false`), "tags": json.RawMessage(`[]`), "tail_consumers": json.RawMessage(`[]`),
+		"observability": json.RawMessage(`{"enabled":false,"logs":{"enabled":false,"invocation_logs":false,"persist":false}}`),
+	}
 	mode := "success"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-update-token" {
@@ -75,6 +79,10 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				KeepAssets         bool                `json:"keep_assets"`
 				CompatibilityDate  string              `json:"compatibility_date"`
 				CompatibilityFlags []string            `json:"compatibility_flags"`
+				Logpush            json.RawMessage     `json:"logpush"`
+				Tags               json.RawMessage     `json:"tags"`
+				TailConsumers      json.RawMessage     `json:"tail_consumers"`
+				Observability      json.RawMessage     `json:"observability"`
 			}
 			if err := json.NewDecoder(part).Decode(&metadata); err != nil {
 				t.Error(err)
@@ -84,6 +92,8 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				t.Error("static assets were not preserved")
 			}
 			compatibilityDate, compatibilityFlags = metadata.CompatibilityDate, metadata.CompatibilityFlags
+			scriptSettings["logpush"], scriptSettings["tags"] = metadata.Logpush, metadata.Tags
+			scriptSettings["tail_consumers"], scriptSettings["observability"] = metadata.TailConsumers, metadata.Observability
 			old := map[string]map[string]string{}
 			for _, binding := range bindings {
 				old[binding["name"]] = binding
@@ -131,7 +141,11 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"bindings": bindings, "compatibility_date": compatibilityDate, "compatibility_flags": compatibilityFlags, "logpush": false}})
+			result := map[string]any{"bindings": bindings, "compatibility_date": compatibilityDate, "compatibility_flags": compatibilityFlags}
+			for key, value := range scriptSettings {
+				result[key] = value
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": result})
 		default:
 			var body bytes.Buffer
 			writer := multipart.NewWriter(&body)
@@ -200,6 +214,12 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 		body := fmt.Sprintf(`{"confirmName":"fixture","revision":%d,"fingerprint":%q,"compatibility":%s}`, state.Revision, state.Fingerprint, candidate)
 		if response := call(s, http.MethodPost, base+"/update", body, cookie, csrf, "http://panel.test"); response.Code != http.StatusBadRequest || mutations != 0 {
 			t.Fatalf("invalid compatibility reached remote upload: %d", response.Code)
+		}
+	}
+	for _, candidate := range []string{`{}`, `{"tags":["same","same"]}`, `{"observability":{"headSamplingRate":2}}`} {
+		body := fmt.Sprintf(`{"confirmName":"fixture","revision":%d,"fingerprint":%q,"scriptSettings":%s}`, state.Revision, state.Fingerprint, candidate)
+		if response := call(s, http.MethodPost, base+"/update", body, cookie, csrf, "http://panel.test"); response.Code != http.StatusBadRequest || mutations != 0 {
+			t.Fatalf("invalid script settings reached remote upload: %d", response.Code)
 		}
 	}
 	blockedHook := a.Apps.BeforeWorkerHistory
@@ -350,5 +370,32 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 		WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{Compatibility: &cloudflareapi.WorkerCompatibility{Date: original.Date, Flags: original.Flags}}}
 	if task := submit(request); task.State != "succeeded" || mutations != before+1 || source != newSource || compatibilityDate != original.Date || len(compatibilityFlags) != 1 {
 		t.Fatalf("compatibility-only restoration did not preserve code: %+v", task)
+	}
+	state = editor()
+	before = mutations
+	logpush, enabled, sampling := true, true, 0.25
+	tags := []string{"production", "api"}
+	consumers := []cloudflareapi.WorkerTailConsumer{{Service: "logger"}}
+	request = apps.WorkerUpdateRequest{ConfirmName: "fixture", Revision: state.Revision, Fingerprint: state.Fingerprint,
+		WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{ScriptSettings: &cloudflareapi.WorkerScriptSettingsChange{
+			Logpush: &logpush, Tags: &tags, TailConsumers: &consumers,
+			Observability: &cloudflareapi.WorkerObservabilityChange{Enabled: &enabled, HeadSamplingRate: &sampling,
+				Logs: &cloudflareapi.WorkerObservabilityLogsChange{Enabled: &enabled, InvocationLogs: &enabled}},
+		}}}
+	if task := submit(request); task.State != "succeeded" || mutations != before+1 || source != newSource || compatibilityDate != original.Date {
+		t.Fatalf("settings-only update did not preserve code and compatibility: %+v", task)
+	}
+	state = editor()
+	if got := state.Worker.ScriptSettings; got.Logpush == nil || !*got.Logpush || got.Tags == nil || len(*got.Tags) != 2 || got.TailConsumers == nil || len(*got.TailConsumers) != 1 || got.Observability == nil || got.Observability.HeadSamplingRate == nil || *got.Observability.HeadSamplingRate != sampling {
+		t.Fatalf("updated settings missing from editor: %+v", got)
+	}
+	if !strings.Contains(string(scriptSettings["observability"]), `"persist":false`) {
+		t.Fatal("settings-only update lost unedited observability fields")
+	}
+	before = mutations
+	scriptSettings["tags"] = json.RawMessage(`["changed-remotely"]`)
+	request.Revision, request.Fingerprint = state.Revision, state.Fingerprint
+	if task := submit(request); task.State != "failed" || mutations != before {
+		t.Fatalf("script-setting drift allowed stale overwrite: %+v", task)
 	}
 }

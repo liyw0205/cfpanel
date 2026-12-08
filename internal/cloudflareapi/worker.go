@@ -39,17 +39,43 @@ type WorkerBinding struct {
 }
 
 type Worker struct {
-	Name               string          `json:"name"`
-	ETag               string          `json:"etag"`
-	Tag                string          `json:"tag"`
-	ModifiedAt         string          `json:"modifiedAt"`
-	HasModules         bool            `json:"hasModules"`
-	HasAssets          bool            `json:"hasAssets"`
-	CompatibilityDate  string          `json:"compatibilityDate"`
-	CompatibilityFlags []string        `json:"compatibilityFlags"`
-	Bindings           []WorkerBinding `json:"bindings"`
-	Fingerprint        string          `json:"fingerprint"`
-	Settings           json.RawMessage `json:"-"`
+	Name               string               `json:"name"`
+	ETag               string               `json:"etag"`
+	Tag                string               `json:"tag"`
+	ModifiedAt         string               `json:"modifiedAt"`
+	HasModules         bool                 `json:"hasModules"`
+	HasAssets          bool                 `json:"hasAssets"`
+	CompatibilityDate  string               `json:"compatibilityDate"`
+	CompatibilityFlags []string             `json:"compatibilityFlags"`
+	Bindings           []WorkerBinding      `json:"bindings"`
+	ScriptSettings     WorkerScriptSettings `json:"scriptSettings"`
+	Fingerprint        string               `json:"fingerprint"`
+	Settings           json.RawMessage      `json:"-"`
+}
+
+type WorkerScriptSettings struct {
+	Logpush               *bool                 `json:"logpush,omitempty"`
+	Tags                  *[]string             `json:"tags,omitempty"`
+	TailConsumers         *[]WorkerTailConsumer `json:"tail_consumers,omitempty"`
+	TailConsumersEditable bool                  `json:"tailConsumersEditable"`
+	Observability         *WorkerObservability  `json:"observability,omitempty"`
+}
+
+type WorkerTailConsumer struct {
+	Service     string `json:"service"`
+	Environment string `json:"environment,omitempty"`
+	Namespace   string `json:"namespace,omitempty"`
+}
+
+type WorkerObservability struct {
+	Enabled          *bool                    `json:"enabled,omitempty"`
+	HeadSamplingRate *float64                 `json:"head_sampling_rate,omitempty"`
+	Logs             *WorkerObservabilityLogs `json:"logs,omitempty"`
+}
+
+type WorkerObservabilityLogs struct {
+	Enabled        *bool `json:"enabled,omitempty"`
+	InvocationLogs *bool `json:"invocation_logs,omitempty"`
 }
 
 type UploadBinding struct {
@@ -235,6 +261,12 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 	if json.Unmarshal(worker.Settings, &settings) != nil || len(settings.Bindings) > 1000 {
 		return Worker{}, &Error{Status: 200}
 	}
+	if json.Unmarshal(worker.Settings, &worker.ScriptSettings) != nil {
+		return Worker{}, &Error{Status: http.StatusOK}
+	}
+	var rawSettings map[string]json.RawMessage
+	_ = json.Unmarshal(worker.Settings, &rawSettings)
+	worker.ScriptSettings.TailConsumersEditable = workerTailConsumersEditable(rawSettings["tail_consumers"])
 	worker.CompatibilityDate, worker.CompatibilityFlags = settings.Date, settings.Flags
 	worker.Bindings = []WorkerBinding{}
 	fingerprintBindings := make([]any, 0, len(settings.Bindings))
@@ -305,7 +337,7 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 		return Worker{}, &Error{Status: http.StatusOK}
 	}
 	fingerprintSettings := map[string]any{"bindings": fingerprintBindings}
-	for _, key := range []string{"compatibility_date", "compatibility_flags", "usage_model", "logpush", "tail_consumers", "limits", "placement", "observability", "preview_urls", "workers_dev"} {
+	for _, key := range []string{"compatibility_date", "compatibility_flags", "usage_model", "logpush", "tags", "tail_consumers", "limits", "placement", "observability", "preview_urls", "workers_dev"} {
 		if value, exists := canonicalMap[key]; exists {
 			fingerprintSettings[key] = redactWorkerSettings(value)
 		}

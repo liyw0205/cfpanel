@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { workerCompatibilityError, createWorkerHistoryDraft } from '../src/workerHistoryDraft.mjs'
+import { workerCompatibilityError, workerScriptSettingsError, createWorkerHistoryDraft } from '../src/workerHistoryDraft.mjs'
 
 const current = [
   { name: 'MODE', type: 'plain_text', text: 'current' },
@@ -47,6 +47,43 @@ test('missing compatibility flags clear flags while unchanged variables remain k
   assert.deepEqual(draft.compatibility.flags, [])
   assert.equal(draft.bindings[0].action, 'keep')
   assert.deepEqual(draft.skipped, [])
+})
+
+test('history draft restores safe script-level settings without exposing binding secrets', () => {
+  const historical = settings()
+  historical.logpush = true
+  historical.tags = ['api', 'team-a']
+  historical.tail_consumers = [{ service: 'logger', environment: 'production' }]
+  historical.observability = { enabled: true, head_sampling_rate: 0.25, logs: { enabled: true, invocation_logs: false, persist: false } }
+  const draft = createWorkerHistoryDraft(current, historical)
+  assert.deepEqual(draft.scriptSettings, {
+    logpush: true,
+    tags: ['api', 'team-a'],
+    tailConsumers: [{ service: 'logger', environment: 'production' }],
+    observability: { enabled: true, headSamplingRate: 0.25, logs: { enabled: true, invocationLogs: false } },
+  })
+  assert.ok(!JSON.stringify(draft).includes('must-not-copy'))
+})
+
+test('script setting edits enforce supported field limits', () => {
+  assert.equal(workerScriptSettingsError({ tags: ['api'], tailConsumers: [{ service: 'logger' }], observability: { headSamplingRate: 1 } }), '')
+  for (const value of [
+    { tags: Array(11).fill('tag') }, { tags: ['api', 'api'] },
+    { tailConsumers: [{ service: 'bad name' }] }, { observability: { headSamplingRate: 1.1 } },
+    { tailConsumers: [{ service: 'logger' }, { service: 'logger' }] }, { tags: ['a\nb'] },
+  ]) assert.ok(workerScriptSettingsError(value))
+})
+
+test('nullable histories and future consumer fields preserve unsupported settings', () => {
+  const historical = settings()
+  historical.tags = null
+  historical.tail_consumers = [{ service: 'logger', future_option: true }]
+  historical.observability = null
+  const draft = createWorkerHistoryDraft(current, historical)
+  assert.deepEqual(draft.scriptSettings, { tags: [] })
+  assert.deepEqual(draft.skipped, ['Tail Consumer'])
+  historical.tail_consumers = null
+  assert.deepEqual(createWorkerHistoryDraft(current, historical).scriptSettings, { tags: [], tailConsumers: [] })
 })
 
 test('malformed or incomplete historical settings never become a destructive draft', () => {

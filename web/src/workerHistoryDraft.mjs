@@ -6,6 +6,54 @@ export function workerCompatibilityError(value) {
   return ''
 }
 
+export function workerScriptSettingsError(value) {
+  if (!value || typeof value !== 'object') return 'Worker 脚本设置无效'
+  const invalidText = text => typeof text !== 'string' || new TextEncoder().encode(text).length > 100 || /[\r\n\0]/.test(text)
+  if (value.tags !== undefined && (!Array.isArray(value.tags) || value.tags.length > 10 || value.tags.some(tag => invalidText(tag) || !tag || tag.trim() !== tag) || new Set(value.tags).size !== value.tags.length)) return 'Worker 标签最多 10 项，不能为空或重复'
+  if (value.tailConsumers !== undefined) {
+    if (!Array.isArray(value.tailConsumers) || value.tailConsumers.length > 100 || value.tailConsumers.some(item => !item || typeof item.service !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/.test(item.service) || item.environment !== undefined && invalidText(item.environment) || item.namespace !== undefined && invalidText(item.namespace))) return 'Tail Consumer 名称或环境无效'
+    const names = value.tailConsumers.map(item => JSON.stringify([item.service, item.environment || '', item.namespace || '']))
+    if (new Set(names).size !== names.length) return 'Tail Consumer 不能重复'
+  }
+  if (value.observability?.headSamplingRate !== undefined && (!Number.isFinite(value.observability.headSamplingRate) || value.observability.headSamplingRate < 0 || value.observability.headSamplingRate > 1)) return '采样比例必须在 0 到 1 之间'
+  return ''
+}
+
+function historyScriptSettings(settings, skipped) {
+  const result = {}
+  if (Object.hasOwn(settings, 'logpush')) {
+    if (typeof settings.logpush !== 'boolean') throw new Error('历史 Logpush 设置无效，未载入草稿')
+    result.logpush = settings.logpush
+  }
+  if (Object.hasOwn(settings, 'tags')) {
+    if (settings.tags !== null && (!Array.isArray(settings.tags) || settings.tags.some(tag => typeof tag !== 'string'))) throw new Error('历史 Worker 标签无效，未载入草稿')
+    result.tags = [...(settings.tags || [])]
+  }
+  if (Object.hasOwn(settings, 'tail_consumers')) {
+    const consumers = settings.tail_consumers || []
+    if (!Array.isArray(consumers) || consumers.some(item => !item || typeof item.service !== 'string')) throw new Error('历史 Tail Consumer 设置无效，未载入草稿')
+    if (consumers.some(item => Object.keys(item).some(key => !['service', 'environment', 'namespace'].includes(key)))) skipped.add('Tail Consumer')
+    else result.tailConsumers = consumers.map(item => ({ service: item.service, ...(item.environment !== undefined ? { environment: item.environment } : {}), ...(item.namespace !== undefined ? { namespace: item.namespace } : {}) }))
+  }
+  if (Object.hasOwn(settings, 'observability') && settings.observability !== null) {
+    const source = settings.observability
+    if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('历史 Observability 设置无效，未载入草稿')
+    const observability = {}
+    if (typeof source.enabled === 'boolean') observability.enabled = source.enabled
+    if (typeof source.head_sampling_rate === 'number') observability.headSamplingRate = source.head_sampling_rate
+    if (source.logs !== undefined && source.logs !== null) {
+      if (!source.logs || typeof source.logs !== 'object' || Array.isArray(source.logs)) throw new Error('历史日志设置无效，未载入草稿')
+      const logs = {}
+      if (typeof source.logs.enabled === 'boolean') logs.enabled = source.logs.enabled
+      if (typeof source.logs.invocation_logs === 'boolean') logs.invocationLogs = source.logs.invocation_logs
+      if (Object.keys(logs).length) observability.logs = logs
+    }
+    if (Object.keys(observability).length) result.observability = observability
+  }
+  if (workerScriptSettingsError(result)) throw new Error('历史 Worker 脚本设置无效，未载入草稿')
+  return result
+}
+
 export function createWorkerHistoryDraft(current, settings) {
   const invalid = () => { throw new Error('历史普通配置不完整或无效，未载入草稿') }
   if (!settings || !Array.isArray(settings.bindings) || settings.bindings.length > 1000 || !Array.isArray(current)) invalid()
@@ -33,5 +81,6 @@ export function createWorkerHistoryDraft(current, settings) {
     else if (!existing || existing.type !== binding.type) skipped.add(binding.name)
   }
   if (bindings.filter(row => row.action !== 'keep').length > 100) invalid()
-  return { bindings, compatibility: { date: compatibility.date, flags: [...compatibility.flags] }, skipped: [...skipped] }
+  const scriptSettings = historyScriptSettings(settings, skipped)
+  return { bindings, compatibility: { date: compatibility.date, flags: [...compatibility.flags] }, scriptSettings, skipped: [...skipped] }
 }

@@ -5,6 +5,7 @@ export default async function workerHistoryDraft(browserPage, { baseURL = 'http:
     const errors = []
     page.setDefaultTimeout(8000)
     page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
     const now = new Date().toISOString(), id = '1'.repeat(24), accountId = 'a'.repeat(32)
     const historicalSource = await page.evaluate(() => btoa('export default { fetch() { return new Response("historical") } }'))
     const currentSource = await page.evaluate(() => btoa('export default {}'))
@@ -14,7 +15,7 @@ export default async function workerHistoryDraft(browserPage, { baseURL = 'http:
         { name: 'MODE', type: 'plain_text', text: 'current' }, { name: 'REMOVE', type: 'plain_text', text: 'new' },
         { name: 'TOKEN', type: 'secret_text', sensitive: true }, { name: 'SAME', type: 'plain_text', text: 'same' },
         { name: 'CHANGED', type: 'plain_text', text: 'current' }, { name: 'DATA', type: 'kv_namespace', resource: 'kv-fixture' },
-      ] },
+      ], scriptSettings: { logpush: false, tags: ['current'], tail_consumers: [{ service: 'current-logger' }], observability: { enabled: false, head_sampling_rate: 1, logs: { enabled: false, invocation_logs: false } } } },
       entry: { id, accountId, name: 'fixture-worker', createdAt: now, versionId: 'version-before', deploymentId: 'deploy-before', fingerprint: 'e'.repeat(64), bundleSha256: 'd'.repeat(64), settingsSha256: 'c'.repeat(64), moduleCount: 2, hasAssets: false, size: 400, sha256: 'b'.repeat(64) },
       bundle: { mainModule: 'src/main.mjs', modules: [ { name: 'src/main.mjs', type: 'esm', content: historicalSource }, { name: 'data.bin', type: 'data', content: 'AP+A' } ] },
     }
@@ -26,6 +27,8 @@ export default async function workerHistoryDraft(browserPage, { baseURL = 'http:
       else if (path.endsWith('/history/' + id)) data = { schema: 1, id, accountId, name: 'fixture-worker', entry: fixture.entry, bundle: fixture.bundle, settings: {
         compatibility_date: '2024-02-29', bindings: [ { name: 'MODE', type: 'plain_text', text: '' }, { name: 'ADDED', type: 'plain_text', text: 'historical' },
           { name: 'TOKEN', type: 'secret_text' }, { name: 'DATA', type: 'kv_namespace' }, { name: 'SAME', type: 'plain_text', text: 'same' }, { name: 'CHANGED', type: 'secret_text' } ],
+        logpush: true, tags: ['historical', 'team-a'], tail_consumers: [{ service: 'old-logger', environment: 'production' }],
+        observability: { enabled: true, head_sampling_rate: 0.25, logs: { enabled: true, invocation_logs: true, persist: false } },
       } }
       else if (path.endsWith('/edit')) data = { worker: fixture.worker, source: 'export default {}', moduleName: 'main.js', versionId: 'current-version', deploymentId: 'current-deploy', fingerprint: 'f'.repeat(64), revision: 10, bundle: { mainModule: 'main.js', modules: [{ name: 'main.js', type: 'esm', content: currentSource }] } }
       else if (req.method() === 'GET' && path.endsWith('/fixture-worker')) data = { worker: fixture.worker, record: fixture.record, checkedAt: now, cacheMiss: false, stale: false }
@@ -48,7 +51,7 @@ export default async function workerHistoryDraft(browserPage, { baseURL = 'http:
       await page.setViewportSize({ width, height: 900 })
       await page.getByRole('tab', { name: '历史', exact: true }).click()
       await page.getByRole('button', { name: '查看 version-before 快照', exact: true }).click()
-      const checkbox = page.getByLabel('同时载入普通变量与兼容配置', { exact: true })
+      const checkbox = page.getByLabel('同时载入支持的历史配置', { exact: true })
       if (await checkbox.isChecked()) throw Error('configuration restoration was not opt-in')
       if (restoreConfig) await checkbox.check()
       await page.getByRole('button', { name: restoreConfig ? '载入历史配置草稿' : '载入历史代码草稿', exact: true }).click()
@@ -62,13 +65,21 @@ export default async function workerHistoryDraft(browserPage, { baseURL = 'http:
       if (restoreConfig) {
         if (await rows.nth(1).locator('select').first().inputValue() !== 'delete') throw Error('removed variable was not explicit')
         if (await rows.nth(4).locator('select').first().inputValue() !== 'keep') throw Error('type conflict was replaced')
-        await page.getByText(/CHANGED 的类型不同或不能恢复/).waitFor()
+        await page.getByText(/CHANGED 未自动恢复/).waitFor()
         if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/v037-history-${width}.png`, fullPage: true })
       }
       await page.getByRole('tab', { name: '兼容配置', exact: true }).click()
       if (await page.getByLabel('修改兼容配置', { exact: true }).isChecked() !== restoreConfig) throw Error('compatibility checkbox was not opt-in')
       if (await page.getByLabel('兼容日期', { exact: true }).inputValue() !== (restoreConfig ? '2024-02-29' : '2026-12-01')) throw Error('wrong compatibility date')
       if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/v037-compatibility-${width}-${restoreConfig}.png`, fullPage: true })
+      await page.getByRole('tab', { name: '运行与日志', exact: true }).click()
+      if (await page.getByLabel('修改 Logpush', { exact: true }).isChecked() !== restoreConfig) throw Error('Logpush restoration was not opt-in')
+      if (await page.getByLabel('启用 Worker Logpush', { exact: true }).isChecked() !== restoreConfig) throw Error('wrong Logpush setting')
+      if (await page.getByLabel('修改标签', { exact: true }).isChecked() !== restoreConfig) throw Error('tag restoration was not opt-in')
+      if (await page.getByLabel('每行一个标签', { exact: true }).inputValue() !== (restoreConfig ? 'historical\nteam-a' : 'current')) throw Error('wrong historical tags')
+      if (await page.getByLabel('Worker 名称', { exact: true }).first().inputValue() !== (restoreConfig ? 'old-logger' : 'current-logger')) throw Error('wrong Tail Consumer')
+      if (await page.getByLabel('请求采样比例', { exact: true }).inputValue() !== (restoreConfig ? '0.25' : '1')) throw Error('wrong observability sampling rate')
+      if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/v052-runtime-${width}-${restoreConfig}.png`, fullPage: true })
       const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
       if (!fits) throw Error('viewport overflow')
       await page.getByLabel('输入完整名称确认立即部署').fill('wrong')
@@ -81,6 +92,8 @@ export default async function workerHistoryDraft(browserPage, { baseURL = 'http:
       if (submitted.fingerprint !== 'f'.repeat(64) || submitted.bundle.mainModule !== 'src/main.mjs' || submitted.resources.length || submitted.assets) throw Error('unsafe draft submission')
       if (!restoreConfig && (submitted.bindings.length || submitted.compatibility)) throw Error('code-only restoration changed configuration')
       if (restoreConfig && (submitted.bindings.length !== 3 || submitted.bindings.some(b => ['TOKEN', 'CHANGED', 'DATA', 'SAME'].includes(b.name)) || submitted.compatibility.date !== '2024-02-29' || submitted.compatibility.flags.length)) throw Error('explicit configuration draft submitted unsafe changes')
+      if (!restoreConfig && submitted.scriptSettings) throw Error('code-only restoration changed script settings')
+      if (restoreConfig && (submitted.scriptSettings.logpush !== true || submitted.scriptSettings.tags.join(',') !== 'historical,team-a' || submitted.scriptSettings.tailConsumers[0].service !== 'old-logger' || submitted.scriptSettings.observability.headSamplingRate !== 0.25 || submitted.scriptSettings.observability.logs.invocationLogs !== true)) throw Error('historical script settings were not submitted')
       results.push({ width, restoreConfig, fits, changes: submitted.bindings.length, compatibility: submitted.compatibility || 'preserved' })
     }
     await page.getByRole('tab', { name: '代码与配置', exact: true }).click()
@@ -94,8 +107,17 @@ export default async function workerHistoryDraft(browserPage, { baseURL = 'http:
     await page.getByRole('button', { name: '更新并部署', exact: true }).click()
     await page.waitForFunction(() => !document.querySelector('.worker-update-binding'))
     const only = fixture.submitted.at(-1)
-    if (fixture.writes !== 5 || only.bundle || only.source || only.bindings.length || !only.compatibility) throw Error('compatibility-only edit changed code')
+    if (fixture.writes !== 5 || only.bundle || only.source || only.bindings.length || !only.compatibility || only.scriptSettings) throw Error('compatibility-only edit changed code or script settings')
+    await page.getByRole('tab', { name: '代码与配置', exact: true }).click()
+    await page.getByRole('tab', { name: '运行与日志', exact: true }).click()
+    await page.getByLabel('修改 Logpush', { exact: true }).check()
+    await page.getByLabel('启用 Worker Logpush', { exact: true }).check()
+    await page.getByLabel('输入完整名称确认立即部署').fill('fixture-worker')
+    await page.getByRole('button', { name: '更新并部署', exact: true }).click()
+    await page.waitForFunction(() => !document.querySelector('.worker-update-binding'))
+    const settingsOnly = fixture.submitted.at(-1)
+    if (fixture.writes !== 6 || settingsOnly.source || settingsOnly.bundle || settingsOnly.bindings.length || settingsOnly.scriptSettings.logpush !== true || Object.keys(settingsOnly.scriptSettings).length !== 1) throw Error('script-settings-only update changed other fields')
     if (errors.length) throw Error(errors.join('; '))
-    return { results, writes: fixture.writes, compatibilityOnly: true, pageErrors: errors }
+    return { results, writes: fixture.writes, compatibilityOnly: true, scriptSettingsOnly: true, pageErrors: errors }
   } finally { await context.close() }
 }

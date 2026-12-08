@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"path"
 	"regexp"
@@ -31,12 +32,31 @@ type WorkerBindingChange struct {
 }
 
 type WorkerUpdateInput struct {
-	Source        *string                `json:"source,omitempty"`
-	Bundle        *WorkerBundle          `json:"bundle,omitempty"`
-	Bindings      []WorkerBindingChange  `json:"bindings"`
-	Resources     []WorkerResourceChange `json:"resources,omitempty"`
-	Assets        *WorkerAssets          `json:"assets,omitempty"`
-	Compatibility *WorkerCompatibility   `json:"compatibility,omitempty"`
+	Source         *string                     `json:"source,omitempty"`
+	Bundle         *WorkerBundle               `json:"bundle,omitempty"`
+	Bindings       []WorkerBindingChange       `json:"bindings"`
+	Resources      []WorkerResourceChange      `json:"resources,omitempty"`
+	Assets         *WorkerAssets               `json:"assets,omitempty"`
+	Compatibility  *WorkerCompatibility        `json:"compatibility,omitempty"`
+	ScriptSettings *WorkerScriptSettingsChange `json:"scriptSettings,omitempty"`
+}
+
+type WorkerScriptSettingsChange struct {
+	Logpush       *bool                      `json:"logpush,omitempty"`
+	Tags          *[]string                  `json:"tags,omitempty"`
+	TailConsumers *[]WorkerTailConsumer      `json:"tailConsumers,omitempty"`
+	Observability *WorkerObservabilityChange `json:"observability,omitempty"`
+}
+
+type WorkerObservabilityChange struct {
+	Enabled          *bool                          `json:"enabled,omitempty"`
+	HeadSamplingRate *float64                       `json:"headSamplingRate,omitempty"`
+	Logs             *WorkerObservabilityLogsChange `json:"logs,omitempty"`
+}
+
+type WorkerObservabilityLogsChange struct {
+	Enabled        *bool `json:"enabled,omitempty"`
+	InvocationLogs *bool `json:"invocationLogs,omitempty"`
 }
 
 type WorkerCompatibility struct {
@@ -70,7 +90,7 @@ type WorkerUpdatePlan struct {
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && input.Assets == nil && input.Compatibility == nil || len(input.Bindings)+len(input.Resources) > 100 {
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && input.Assets == nil && input.Compatibility == nil && input.ScriptSettings == nil || len(input.Bindings)+len(input.Resources) > 100 {
 		return errors.New("请填写要更新的代码或配置")
 	}
 	if input.Compatibility != nil && validateWorkerCompatibility(input.Compatibility.Date, input.Compatibility.Flags) != nil {
@@ -81,6 +101,47 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 	}
 	if input.Source != nil && (strings.TrimSpace(*input.Source) == "" || !utf8.ValidString(*input.Source) || len(*input.Source) > MaxWorkerSourceSize) {
 		return errors.New("JavaScript 必须是非空 UTF-8 文本，且不超过 16 MiB")
+	}
+	if input.ScriptSettings != nil {
+		if input.ScriptSettings.Logpush == nil && input.ScriptSettings.Tags == nil && input.ScriptSettings.TailConsumers == nil && input.ScriptSettings.Observability == nil {
+			return errors.New("Worker 脚本设置没有可保存的字段")
+		}
+		if tags := input.ScriptSettings.Tags; tags != nil {
+			if len(*tags) > 10 {
+				return errors.New("Worker 标签最多 10 项")
+			}
+			seenTags := map[string]bool{}
+			for _, tag := range *tags {
+				if tag == "" || len(tag) > 100 || !utf8.ValidString(tag) || strings.TrimSpace(tag) != tag || strings.ContainsAny(tag, "\r\n\x00") || seenTags[tag] {
+					return errors.New("Worker 标签为空、重复或无效")
+				}
+				seenTags[tag] = true
+			}
+		}
+		if consumers := input.ScriptSettings.TailConsumers; consumers != nil {
+			if len(*consumers) > 100 {
+				return errors.New("Tail Consumer 最多 100 项")
+			}
+			seenConsumers := map[string]bool{}
+			for _, consumer := range *consumers {
+				key := consumer.Service + "\x00" + consumer.Environment + "\x00" + consumer.Namespace
+				if !ValidWorkerName(consumer.Service) || len(consumer.Environment) > 100 || len(consumer.Namespace) > 100 || !utf8.ValidString(consumer.Environment+consumer.Namespace) || strings.ContainsAny(consumer.Environment+consumer.Namespace, "\r\n\x00") || seenConsumers[key] {
+					return errors.New("Tail Consumer 名称无效或重复")
+				}
+				seenConsumers[key] = true
+			}
+		}
+		if observation := input.ScriptSettings.Observability; observation != nil {
+			if observation.HeadSamplingRate != nil && (math.IsNaN(*observation.HeadSamplingRate) || math.IsInf(*observation.HeadSamplingRate, 0) || *observation.HeadSamplingRate < 0 || *observation.HeadSamplingRate > 1) {
+				return errors.New("采样比例必须在 0 到 1 之间")
+			}
+			if observation.Enabled == nil && observation.HeadSamplingRate == nil && observation.Logs == nil {
+				return errors.New("Observability 设置没有可保存的字段")
+			}
+			if observation.Logs != nil && observation.Logs.Enabled == nil && observation.Logs.InvocationLogs == nil {
+				return errors.New("Worker 日志设置没有可保存的字段")
+			}
+		}
 	}
 	seen := map[string]bool{}
 	if input.Assets != nil {
@@ -144,10 +205,14 @@ func workerDigest(value any) string {
 // Use the complete settings for drift checks. Secret text is not readable and is
 // excluded even if an upstream unexpectedly returns it; bindings are order-independent.
 func workerSettingsDigest(settings json.RawMessage) (string, error) {
-	return workerSettingsDigestWithAliases(settings, true)
+	return workerSettingsDigestWithOptions(settings, true, true)
 }
 
 func workerSettingsDigestWithAliases(settings json.RawMessage, normalize bool) (string, error) {
+	return workerSettingsDigestWithOptions(settings, normalize, false)
+}
+
+func workerSettingsDigestWithOptions(settings json.RawMessage, normalize, sortSets bool) (string, error) {
 	var value map[string]json.RawMessage
 	if json.Unmarshal(settings, &value) != nil || value == nil {
 		return "", ErrWorkerUpdateUnsupported
@@ -174,6 +239,19 @@ func workerSettingsDigestWithAliases(settings json.RawMessage, normalize bool) (
 		bindings[name], _ = json.Marshal(binding)
 	}
 	value["bindings"], _ = json.Marshal(bindings)
+	if sortSets {
+		for _, field := range []string{"tags", "tail_consumers"} {
+			if raw, exists := value[field]; exists {
+				var items []json.RawMessage
+				if json.Unmarshal(raw, &items) != nil {
+					return "", ErrWorkerUpdateUnsupported
+				}
+				items = append([]json.RawMessage{}, items...)
+				slices.SortFunc(items, func(a, b json.RawMessage) int { return strings.Compare(workerDigest(a), workerDigest(b)) })
+				value[field], _ = json.Marshal(items)
+			}
+		}
+	}
 	return workerDigest(value), nil
 }
 
@@ -285,6 +363,118 @@ func ValidWorkerModuleName(name string) bool {
 	return true
 }
 
+func workerTailConsumersEditable(raw json.RawMessage) bool {
+	if len(raw) == 0 || string(raw) == "null" {
+		return true
+	}
+	var consumers []map[string]json.RawMessage
+	if json.Unmarshal(raw, &consumers) != nil || consumers == nil {
+		return false
+	}
+	for _, consumer := range consumers {
+		if consumer == nil {
+			return false
+		}
+		for field := range consumer {
+			if field != "service" && field != "environment" && field != "namespace" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func applyWorkerScriptSettings(settings, metadata map[string]json.RawMessage, change WorkerScriptSettingsChange) error {
+	set := func(key string, value any) error {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ErrWorkerUpdateUnsupported
+		}
+		metadata[key], settings[key] = raw, raw
+		return nil
+	}
+	if change.Logpush != nil {
+		if err := set("logpush", *change.Logpush); err != nil {
+			return err
+		}
+	}
+	if change.Tags != nil {
+		if err := set("tags", append([]string{}, (*change.Tags)...)); err != nil {
+			return err
+		}
+	}
+	if change.TailConsumers != nil {
+		if !workerTailConsumersEditable(settings["tail_consumers"]) {
+			return ErrWorkerUpdateUnsupported
+		}
+		if err := set("tail_consumers", append([]WorkerTailConsumer{}, (*change.TailConsumers)...)); err != nil {
+			return err
+		}
+	}
+	if change.Observability == nil {
+		return nil
+	}
+	observability := map[string]json.RawMessage{}
+	if current := settings["observability"]; len(current) > 0 && string(current) != "null" {
+		if json.Unmarshal(current, &observability) != nil || observability == nil {
+			return ErrWorkerUpdateUnsupported
+		}
+	}
+	put := func(target map[string]json.RawMessage, key string, value any) error {
+		raw, err := json.Marshal(value)
+		if err != nil {
+			return ErrWorkerUpdateUnsupported
+		}
+		target[key] = raw
+		return nil
+	}
+	if value := change.Observability.Enabled; value != nil {
+		if err := put(observability, "enabled", *value); err != nil {
+			return err
+		}
+	}
+	if value := change.Observability.HeadSamplingRate; value != nil {
+		if err := put(observability, "head_sampling_rate", *value); err != nil {
+			return err
+		}
+	}
+	if change.Observability.Logs != nil {
+		logs := map[string]json.RawMessage{}
+		if current := observability["logs"]; len(current) > 0 && string(current) != "null" {
+			if json.Unmarshal(current, &logs) != nil || logs == nil {
+				return ErrWorkerUpdateUnsupported
+			}
+		}
+		if value := change.Observability.Logs.Enabled; value != nil {
+			if err := put(logs, "enabled", *value); err != nil {
+				return err
+			}
+		}
+		if value := change.Observability.Logs.InvocationLogs; value != nil {
+			if err := put(logs, "invocation_logs", *value); err != nil {
+				return err
+			}
+		}
+		for _, field := range []string{"enabled", "invocation_logs"} {
+			var value bool
+			if len(logs[field]) == 0 || string(logs[field]) == "null" || json.Unmarshal(logs[field], &value) != nil {
+				return ErrWorkerUpdateUnsupported
+			}
+		}
+		observability["logs"], _ = json.Marshal(logs)
+	}
+	var enabled bool
+	if len(observability["enabled"]) == 0 || string(observability["enabled"]) == "null" || json.Unmarshal(observability["enabled"], &enabled) != nil {
+		return ErrWorkerUpdateUnsupported
+	}
+	raw, err := json.Marshal(observability)
+	if err != nil {
+		return ErrWorkerUpdateUnsupported
+	}
+	metadata["observability"], settings["observability"] = raw, raw
+	return nil
+}
+
 func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (WorkerUpdatePlan, error) {
 	if err := ValidateWorkerUpdate(input); err != nil {
 		return WorkerUpdatePlan{}, err
@@ -320,6 +510,11 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		metadata["compatibility_flags"], _ = json.Marshal(append([]string{}, input.Compatibility.Flags...))
 		settings["compatibility_date"] = metadata["compatibility_date"]
 		settings["compatibility_flags"] = metadata["compatibility_flags"]
+	}
+	if input.ScriptSettings != nil {
+		if err := applyWorkerScriptSettings(settings, metadata, *input.ScriptSettings); err != nil {
+			return WorkerUpdatePlan{}, err
+		}
 	}
 	changes := map[string]WorkerBindingChange{}
 	for _, change := range input.Bindings {
@@ -480,7 +675,11 @@ func WorkerUpdateMatches(state WorkerEditState, sourceSHA256, settingsSHA256 str
 	if digest == settingsSHA256 {
 		return true
 	}
-	// Pending records from releases before resource editing used raw D1/R2 field names.
+	// Keep verification compatible with earlier ordered settings and resource aliases.
+	ordered, err := workerSettingsDigestWithAliases(state.Worker.Settings, true)
+	if err == nil && ordered == settingsSHA256 {
+		return true
+	}
 	legacy, err := workerSettingsDigestWithAliases(state.Worker.Settings, false)
 	return err == nil && legacy == settingsSHA256
 }

@@ -5,12 +5,12 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets } from '../appTypes'
+import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
-import { createWorkerHistoryDraft, workerCompatibilityError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
+import { createWorkerHistoryDraft, workerCompatibilityError, workerScriptSettingsError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
 import type { GitHubSelection, SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
 import SourceBuildAssociation from './SourceBuildAssociation.vue'
 
@@ -22,11 +22,37 @@ const skipped = ref<string[]>([]), editCompatibility = ref(false), compatibility
 const compatibility = computed(() => ({ date: compatibilityDate.value, flags: compatibilityFlags.value.split(',').map(value => value.trim()).filter(Boolean) }))
 const compatibilityError = computed(() => editCompatibility.value ? workerCompatibilityError(compatibility.value) : '')
 const compatibilityChanged = computed(() => editCompatibility.value && !!state.value && (compatibility.value.date !== state.value.worker.compatibilityDate || JSON.stringify([...compatibility.value.flags].sort()) !== JSON.stringify([...(state.value.worker.compatibilityFlags || [])].sort())))
+const editLogpush = ref(false), editTags = ref(false), editTailConsumers = ref(false), editObservability = ref(false)
+const logpush = ref(false), tagsText = ref(''), tailConsumers = ref<WorkerTailConsumer[]>([])
+const observabilityEnabled = ref(false), headSamplingRate = ref(1), logsEnabled = ref(false), invocationLogs = ref(false)
+const scriptSettingsPatch = computed(() => {
+  const current: WorkerScriptSettings = state.value?.worker.scriptSettings || {}
+  const patch: { logpush?: boolean; tags?: string[]; tailConsumers?: WorkerTailConsumer[]; observability?: { enabled?: boolean; headSamplingRate?: number; logs?: { enabled?: boolean; invocationLogs?: boolean } } } = {}
+  if (editLogpush.value && logpush.value !== (current.logpush ?? false)) patch.logpush = logpush.value
+  const tags = tagsText.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
+  if (editTags.value && JSON.stringify(tags) !== JSON.stringify(current.tags || [])) patch.tags = tags
+  const consumers = tailConsumers.value.map(item => ({ service: item.service.trim(), ...(item.environment?.trim() ? { environment: item.environment.trim() } : {}), ...(item.namespace?.trim() ? { namespace: item.namespace.trim() } : {}) }))
+  if (editTailConsumers.value && JSON.stringify(consumers) !== JSON.stringify(current.tail_consumers || [])) patch.tailConsumers = consumers
+  if (editObservability.value) {
+    const currentObservability = current.observability || {}
+    const currentLogs = currentObservability.logs || {}
+    const change: NonNullable<typeof patch.observability> = {}
+    if (observabilityEnabled.value !== (currentObservability.enabled ?? false)) change.enabled = observabilityEnabled.value
+    if (headSamplingRate.value !== (currentObservability.head_sampling_rate ?? 1)) change.headSamplingRate = headSamplingRate.value
+    const logs: NonNullable<typeof change.logs> = {}
+    if (logsEnabled.value !== (currentLogs.enabled ?? false)) logs.enabled = logsEnabled.value
+    if (invocationLogs.value !== (currentLogs.invocation_logs ?? false)) logs.invocationLogs = invocationLogs.value
+    if (Object.keys(logs).length) change.logs = { enabled: logsEnabled.value, invocationLogs: invocationLogs.value }
+    if (Object.keys(change).length) patch.observability = { ...change, enabled: observabilityEnabled.value }
+  }
+  return Object.keys(patch).length ? patch : undefined
+})
+const scriptSettingsError = computed(() => workerScriptSettingsError(scriptSettingsPatch.value || {}))
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
 const buildReceipt = ref<SourceBuildReceipt>()
 watch(sourceMode, () => { buildReceipt.value = undefined }, { flush: 'sync' })
-const mode = ref<'source' | 'bindings' | 'resources' | 'assets' | 'compatibility'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
+const mode = ref<'source' | 'bindings' | 'resources' | 'assets' | 'compatibility' | 'runtime'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
 const resourcesBusy = ref(false)
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
@@ -36,7 +62,7 @@ const task = computed(() => props.tasks.find(item => item.taskId === taskId.valu
 const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
-const changed = computed(() => codeChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value || compatibilityChanged.value)
+const changed = computed(() => codeChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value || compatibilityChanged.value || !!scriptSettingsPatch.value)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
 const resourceCount = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'assets'].includes(binding.type)).length || 0)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
@@ -75,6 +101,15 @@ async function load() {
     compatibilityDate.value = result.worker.compatibilityDate
     compatibilityFlags.value = (result.worker.compatibilityFlags || []).join(', ')
     editCompatibility.value = false; historyVersion.value = ''; skipped.value = []
+    const currentSettings = result.worker.scriptSettings || {}
+    editLogpush.value = editTags.value = editTailConsumers.value = editObservability.value = false
+    logpush.value = currentSettings.logpush ?? false
+    tagsText.value = (currentSettings.tags || []).join('\n')
+    tailConsumers.value = (currentSettings.tail_consumers || []).map(item => ({ ...item }))
+    observabilityEnabled.value = currentSettings.observability?.enabled ?? false
+    headSamplingRate.value = currentSettings.observability?.head_sampling_rate ?? 1
+    logsEnabled.value = currentSettings.observability?.logs?.enabled ?? false
+    invocationLogs.value = currentSettings.observability?.logs?.invocation_logs ?? false
     if (props.snapshotId) {
       const historical = await api<WorkerHistoryDetail>(`${base}/history/${encodeURIComponent(props.snapshotId)}`)
       if (props.restoreConfig) {
@@ -83,6 +118,22 @@ async function load() {
         compatibilityDate.value = draft.compatibility.date
         compatibilityFlags.value = draft.compatibility.flags.join(', ')
         editCompatibility.value = true
+        const oldSettings = draft.scriptSettings
+        if (Object.hasOwn(oldSettings, 'logpush')) { logpush.value = oldSettings.logpush!; editLogpush.value = true }
+        if (Object.hasOwn(oldSettings, 'tags')) { tagsText.value = oldSettings.tags!.join('\n'); editTags.value = true }
+        if (Object.hasOwn(oldSettings, 'tailConsumers')) {
+          if (currentSettings.tailConsumersEditable === false) draft.skipped.push('Tail Consumer')
+          else { tailConsumers.value = oldSettings.tailConsumers!.map(item => ({ ...item })); editTailConsumers.value = true }
+        }
+        if (oldSettings.observability) {
+          if (Object.hasOwn(oldSettings.observability, 'enabled')) observabilityEnabled.value = oldSettings.observability.enabled!
+          if (Object.hasOwn(oldSettings.observability, 'headSamplingRate')) headSamplingRate.value = oldSettings.observability.headSamplingRate!
+          if (oldSettings.observability.logs) {
+            if (Object.hasOwn(oldSettings.observability.logs, 'enabled')) logsEnabled.value = oldSettings.observability.logs.enabled!
+            if (Object.hasOwn(oldSettings.observability.logs, 'invocationLogs')) invocationLogs.value = oldSettings.observability.logs.invocationLogs!
+          }
+          editObservability.value = true
+        }
         skipped.value = draft.skipped
       }
       bundle.value = historical.bundle
@@ -112,11 +163,12 @@ function showInvalid(event: Event) {
   else if (element.closest('.worker-resource-bindings')) mode.value = 'resources'
   else if (element.closest('.worker-assets-input')) mode.value = 'assets'
   else if (element.closest('.worker-compatibility')) mode.value = 'compatibility'
+  else if (element.closest('.worker-runtime-settings')) mode.value = 'runtime'
   else if (element.classList.contains('worker-source')) mode.value = 'source'
 }
 
 async function submit() {
-  if (busy.value || !resourcesValid.value || !assetsValid.value || !!compatibilityError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
+  if (busy.value || !resourcesValid.value || !assetsValid.value || !!compatibilityError.value || !!scriptSettingsError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -128,6 +180,7 @@ async function submit() {
     resources: resourceChanges.value.map(row=>row.action==='delete' ? {name:row.name,type:row.type,action:'delete'} : {name:row.name.trim(),type:row.type,action:'set',resource:row.resource,jurisdiction:row.jurisdiction}),
     ...(assets.value ? { assets: assets.value } : {}),
     ...(compatibilityChanged.value ? { compatibility: compatibility.value } : {}),
+    ...(scriptSettingsPatch.value ? { scriptSettings: scriptSettingsPatch.value } : {}),
   }
   try {
     if ('source' in body && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
@@ -178,8 +231,8 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
     <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || changed" @click="load"><RefreshCw :size="18"/></button>
   </div>
   <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
-  <p v-if="state && historyVersion" class="notice">代码草稿来自历史版本 {{ historyVersion }}；{{ restoreConfig ? '普通变量与兼容配置已载入历史值，请核对新增、替换和删除项。Secret、资源绑定和其他配置保留当前线上值。' : '变量、Secret、资源绑定和其他配置默认使用当前线上值。' }}</p>
-  <p v-if="state && skipped.length" class="notice" role="status">{{ skipped.join('、') }} 的类型不同或不能恢复，已保留当前配置，请单独核对。</p>
+  <p v-if="state && historyVersion" class="notice">代码草稿来自历史版本 {{ historyVersion }}；{{ restoreConfig ? '普通变量、兼容配置和支持的脚本设置已载入历史值，请核对更改。Secret、资源绑定及未支持字段保留当前线上值。' : '变量、Secret、资源绑定和其他配置默认使用当前线上值。' }}</p>
+  <p v-if="state && skipped.length" class="notice" role="status">{{ skipped.join('、') }} 未自动恢复，已保留当前配置，请单独核对。</p>
   <form v-if="state" @submit.prevent="submit" @invalid.capture="showInvalid"><fieldset class="settings-fields form-stack" :disabled="busy">
     <div class="tunnel-modes" role="tablist" aria-label="编辑内容">
       <button type="button" role="tab" :aria-selected="mode === 'source'" :class="{ selected: mode === 'source' }" @click="mode = 'source'">代码</button>
@@ -187,6 +240,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <button type="button" role="tab" :aria-selected="mode === 'resources'" :class="{ selected: mode === 'resources' }" @click="mode = 'resources'">资源绑定</button>
       <button type="button" role="tab" :aria-selected="mode === 'assets'" :class="{ selected: mode === 'assets' }" @click="mode = 'assets'">静态资源</button>
       <button type="button" role="tab" :aria-selected="mode === 'compatibility'" :class="{ selected: mode === 'compatibility' }" @click="mode = 'compatibility'">兼容配置</button>
+      <button type="button" role="tab" :aria-selected="mode === 'runtime'" :class="{ selected: mode === 'runtime' }" @click="mode = 'runtime'">运行与日志</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
       <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :initial-git-hub="initialGitHub" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="acceptBuild"/>
@@ -217,10 +271,40 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <label>兼容标记<input v-model="compatibilityFlags" :disabled="!editCompatibility" maxlength="2100" placeholder="nodejs_compat, no_nodejs_compat_v2" autocomplete="off" spellcheck="false"/></label>
       <p v-if="compatibilityError" class="notice error-notice" role="alert">{{ compatibilityError }}</p>
     </div>
+    <div v-show="mode === 'runtime'" class="form-stack worker-runtime-settings">
+      <section class="worker-runtime-group">
+        <label class="check-label"><input v-model="editLogpush" type="checkbox"/>修改 Logpush</label>
+        <label class="check-label"><input v-model="logpush" type="checkbox" :disabled="!editLogpush"/>启用 Worker Logpush</label>
+      </section>
+      <section class="worker-runtime-group">
+        <label class="check-label"><input v-model="editTags" type="checkbox"/>修改标签</label>
+        <label>每行一个标签<textarea v-model="tagsText" :disabled="!editTags" rows="3" maxlength="1100" spellcheck="false"/></label>
+      </section>
+      <section class="worker-runtime-group">
+        <div class="section-title"><label class="check-label"><input v-model="editTailConsumers" type="checkbox" :disabled="state.worker.scriptSettings?.tailConsumersEditable === false"/>修改 Tail Consumer</label><button class="quiet" type="button" :disabled="!editTailConsumers || tailConsumers.length >= 100" @click="tailConsumers.push({ service: '' })"><Plus :size="17"/>添加</button></div>
+        <p v-if="state.worker.scriptSettings?.tailConsumersEditable === false" class="meta">当前 Tail Consumer 包含未支持的字段，保留原配置。</p>
+        <div v-for="(consumer, index) in tailConsumers" :key="index" class="worker-tail-consumer">
+          <label>Worker 名称<input v-model="consumer.service" :disabled="!editTailConsumers" maxlength="63" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]{0,62}" autocomplete="off" spellcheck="false"/></label>
+          <label>环境<input v-model="consumer.environment" :disabled="!editTailConsumers" maxlength="100" autocomplete="off" spellcheck="false"/></label>
+          <label>命名空间<input v-model="consumer.namespace" :disabled="!editTailConsumers" maxlength="100" autocomplete="off" spellcheck="false"/></label>
+          <button class="icon-button quiet danger" type="button" title="移除 Tail Consumer" :aria-label="`移除第 ${index + 1} 个 Tail Consumer`" :disabled="!editTailConsumers" @click="tailConsumers.splice(index, 1)"><Trash2 :size="18"/></button>
+        </div>
+        <p v-if="!tailConsumers.length" class="meta">没有配置 Tail Consumer</p>
+      </section>
+      <section class="worker-runtime-group">
+        <label class="check-label"><input v-model="editObservability" type="checkbox"/>修改 Observability</label>
+        <label class="check-label"><input v-model="observabilityEnabled" type="checkbox" :disabled="!editObservability"/>启用 Observability</label>
+        <label>请求采样比例<input v-model.number="headSamplingRate" type="number" min="0" max="1" step="0.01" :disabled="!editObservability"/></label>
+        <label class="check-label"><input v-model="logsEnabled" type="checkbox" :disabled="!editObservability"/>启用 Worker 日志</label>
+        <label class="check-label"><input v-model="invocationLogs" type="checkbox" :disabled="!editObservability"/>启用调用日志</label>
+      </section>
+      <p class="meta">脚本设置随本次更新立即部署；域名、路由、资源数据和 Secret 不会从历史恢复。</p>
+      <p v-if="scriptSettingsError" class="notice error-notice" role="alert">{{ scriptSettingsError }}</p>
+    </div>
     <p v-if="removed.length" class="notice">将删除：{{ removed.join('、') }}</p>
-    <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · {{ compatibilityChanged ? `兼容配置改为 ${compatibility.date}` : `兼容日期 ${state.worker.compatibilityDate}` }}</p>
+    <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · {{ compatibilityChanged ? `兼容配置改为 ${compatibility.date}` : `兼容日期 ${state.worker.compatibilityDate}` }} · {{ scriptSettingsPatch ? '包含脚本设置更改' : '脚本设置保持不变' }}</p>
     <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !assetsValid || !!compatibilityError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !assetsValid || !!compatibilityError || !!scriptSettingsError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
   </fieldset></form>
 </template>
 
@@ -228,5 +312,8 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
 .worker-update-binding { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .7fr) minmax(0, .8fr) minmax(0, 1.4fr) 40px; gap: 12px; align-items: end; }
 .worker-update-binding > label { min-width: 0; }
 .worker-detail-toolbar > p { overflow-wrap: anywhere; min-width: 0; }
-@media (max-width: 600px) { .worker-update-binding { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+.worker-runtime-group { display: grid; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.worker-tail-consumer { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) 40px; gap: 12px; align-items: end; }
+.worker-tail-consumer > label { min-width: 0; }
+@media (max-width: 600px) { .worker-update-binding { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .worker-tail-consumer { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 </style>
