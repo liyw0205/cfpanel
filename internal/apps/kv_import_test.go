@@ -86,14 +86,14 @@ func TestKVIntentSchemaAndInput(t *testing.T) {
 	intent := &KVMutationIntent{TaskID: strings.Repeat("e", 24), Mode: "write", RequestHash: input.SHA256, Targets: input.targets(), CreatedAt: now}
 	entry := ManagedResource{ID: strings.Repeat("f", 24), Provider: "pages", Ownership: "referenced", Revision: 2, CreatedAt: now, Resource: cloudflareapi.WorkerResource{Type: "kv_namespace", ID: strings.Repeat("a", 32), Name: "data"}, KV: intent}
 	file := ResourceCreateFile{Schema: 3, ProfileID: "legacy", AccountID: strings.Repeat("b", 32), Items: []ResourceCreateIntent{}, Resources: []ManagedResource{entry}}
-	for _, schema := range []int{3, 4} {
+	for _, schema := range []int{3, 4, 5} {
 		file.Schema = schema
 		raw, _ := json.Marshal(file)
 		if _, err := ParseResourceCreateFile(ResourceCreatePath("legacy"), raw); err != nil {
 			t.Fatal("compatible schema rejected KV intent", schema, err)
 		}
 	}
-	for _, schema := range []int{1, 2, 5} {
+	for _, schema := range []int{1, 2, 6} {
 		file.Schema = schema
 		raw, _ := json.Marshal(file)
 		if _, err := ParseResourceCreateFile(ResourceCreatePath("legacy"), raw); err == nil {

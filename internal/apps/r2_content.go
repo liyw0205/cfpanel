@@ -160,6 +160,17 @@ func (m *Manager) ExportR2(ctx context.Context, id, entryID string, revision int
 	if err != nil {
 		return nil, err
 	}
+	checkExport := func() error {
+		if err := m.checkR2Access(access); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.checkR2Peers(access.accountID, access.entry.Resource, "")
+	}
+	if err := checkExport(); err != nil {
+		return nil, err
+	}
 	manifest := R2ExportManifest{Format: "cfpanel-r2-export", Schema: 1, AccountID: access.accountID, Bucket: access.entry.Resource, Prefix: prefix, StartedAt: time.Now().UTC(), Items: []R2ExportItem{}}
 	var buffer bytes.Buffer
 	writer := zip.NewWriter(&buffer)
@@ -178,7 +189,7 @@ func (m *Manager) ExportR2(ctx context.Context, id, entryID string, revision int
 		if pageNumber >= 100 {
 			return nil, cloudflareapi.ErrResourceListIncomplete
 		}
-		if err := m.checkR2Access(access); err != nil {
+		if err := checkExport(); err != nil {
 			return nil, err
 		}
 		page, err := m.Client.ListR2Objects(ctx, access.credential.Token, access.accountID, access.entry.Resource.ID, access.entry.Resource.Jurisdiction, prefix, cursor)
@@ -219,7 +230,7 @@ func (m *Manager) ExportR2(ctx context.Context, id, entryID string, revision int
 	if _, err := m.openR2Content(ctx, id, entryID, revision); err != nil {
 		return nil, err
 	}
-	if err := m.checkR2Access(access); err != nil {
+	if err := checkExport(); err != nil {
 		return nil, err
 	}
 	manifest.CompletedAt = time.Now().UTC()

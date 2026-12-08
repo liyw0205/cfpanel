@@ -22,7 +22,7 @@ const loading = ref(false), candidateLoading = ref(false), submitting = ref(fals
 const entry = computed(() => items.value.find(item => item.id === selected.value))
 const resource = computed(() => candidates.value.find(item => item.id === candidate.value))
 const busy = computed(() => loading.value || candidateLoading.value || submitting.value || pending.value || contentBusy.value)
-const deletable = computed(() => !!entry.value && !entry.value.deleteIntent && !entry.value.kvIntent && !entry.value.d1Intent && preview.value?.record.id === entry.value.id && preview.value.record.revision === entry.value.revision && preview.value.scanComplete && !preview.value.blockers.length)
+const deletable = computed(() => !!entry.value && !entry.value.deleteIntent && !entry.value.kvIntent && !entry.value.d1Intent && !entry.value.r2Intent && preview.value?.record.id === entry.value.id && preview.value.record.revision === entry.value.revision && preview.value.scanComplete && !preview.value.blockers.length)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/resources`
 const controller = new AbortController(), handled = new Set<string>()
@@ -102,7 +102,7 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
       <div v-if="contentOpen && entry" class="form-stack">
         <div class="row"><button type="button" class="quiet" :disabled="busy" @click="contentOpen = false"><ArrowLeft :size="17"/>返回资源管理</button></div>
         <ResourceD1Pane v-if="entry.resource.type === 'd1'" :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
-        <ResourceR2Pane v-else-if="entry.resource.type === 'r2_bucket'" :key="entry.id" :account-id="accountId" :entry="entry" @busy="contentBusy = $event"/>
+        <ResourceR2Pane v-else-if="entry.resource.type === 'r2_bucket'" :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
         <ResourceKVPane v-else :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
       </div>
       <div v-else class="form-stack resource-manager">
@@ -124,7 +124,8 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
             </template>
             <p v-if="entry.kvIntent" class="notice">KV 数据变更待核验，请打开 KV 内容处理。</p>
             <p v-if="entry.d1Intent" class="notice">D1 SQL 操作待核验，请打开 D1 内容处理。</p>
-            <fieldset class="settings-fields form-stack" :disabled="busy || disabled || !!entry.kvIntent || !!entry.d1Intent">
+            <p v-if="entry.r2Intent" class="notice">R2 对象变更尚未完成，请打开 R2 内容处理。</p>
+            <fieldset class="settings-fields form-stack" :disabled="busy || disabled || !!entry.kvIntent || !!entry.d1Intent || !!entry.r2Intent">
               <label>输入完整资源名称确认<input v-model="confirmation" autocomplete="off" spellcheck="false"/></label>
               <template v-if="entry.deleteIntent">
                 <p class="notice">删除结果待核验，不会自动重试 DELETE。</p>

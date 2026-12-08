@@ -56,14 +56,17 @@ func ResourceCreatePath(id string) string {
 
 func IsResourceCreatePath(name string) bool { return resourceCreatePathPattern.MatchString(name) }
 
-const ResourceFileLimit = 1 << 20
+const ResourceFileLimit = 4 << 20
 
 func ParseResourceCreateFile(name string, data []byte) (ResourceCreateFile, error) {
 	var file ResourceCreateFile
-	if !IsResourceCreatePath(name) || len(data) > ResourceFileLimit || json.Unmarshal(data, &file) != nil || file.Schema < 1 || file.Schema > 4 || file.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(file.ProfileID) || ResourceCreatePath(file.ProfileID) != name || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || len(file.Items) > maxResourceCreates || file.Schema == 1 && file.Resources != nil || !validManagedResources(file.Resources) {
+	if !IsResourceCreatePath(name) || len(data) > ResourceFileLimit || json.Unmarshal(data, &file) != nil || file.Schema < 1 || file.Schema > 5 || file.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(file.ProfileID) || ResourceCreatePath(file.ProfileID) != name || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || len(file.Items) > maxResourceCreates || file.Schema == 1 && file.Resources != nil || !validManagedResources(file.Resources) {
 		return file, ErrResourceCreateFile
 	}
 	for _, resource := range file.Resources {
+		if resource.R2 != nil && file.Schema < 5 {
+			return file, ErrResourceCreateFile
+		}
 		if (resource.D1 != nil || len(resource.D1History) > 0) && file.Schema < 4 {
 			return file, ErrResourceCreateFile
 		}
@@ -353,6 +356,9 @@ func (m *Manager) HasPendingResourceCreates() error {
 			return ErrResourceCreatePending
 		}
 		for _, resource := range file.Resources {
+			if resource.R2 != nil {
+				return ErrR2MutationPending
+			}
 			if resource.D1 != nil {
 				return ErrD1MutationPending
 			}

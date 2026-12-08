@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { createTaskFeedbackTracker, taskCategory } from '../src/taskFeedback.ts';
 
 const feedback = (kind, result, state = 'succeeded') => createTaskFeedbackTracker().accept({ taskId: 'fixture', kind, state, result });
+test('R2 distinguishes verified, interrupted, continuable and accepted object operations', () => {
+  for (const action of ['write', 'delete', 'import', 'resolve']) {
+    const kind = `apps.resources.r2.${action}`;
+    assert.equal(taskCategory(kind), 'applications');
+    assert.match(feedback(kind, { r2Verified: true }).message, /对象状态已核验/);
+    assert.match(feedback(kind, { canContinue: true, verifyRequired: true }).message, /明确继续未提交/);
+    const pending = feedback(kind, { verifyRequired: true }, 'failed');
+    assert.equal(pending.kind, 'alert');
+    assert.match(pending.message, /只读核验.*不会重放/);
+    assert.doesNotMatch(pending.message, /资源新建/);
+    assert.match(feedback(kind, { acceptedUnchecked: true }).message, /不代表变更成功/);
+  }
+});
 test('D1 distinguishes execution, unknown, unsubmitted and explicitly accepted results', () => {
   for (const kind of ['apps.resources.d1.execute', 'apps.resources.d1.resolve']) {
     assert.equal(taskCategory(kind), 'applications');

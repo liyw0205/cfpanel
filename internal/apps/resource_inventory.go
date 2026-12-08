@@ -32,6 +32,7 @@ type ManagedResource struct {
 	Delete    *ResourceDeleteIntent        `json:"deleteIntent,omitempty"`
 	KV        *KVMutationIntent            `json:"kvIntent,omitempty"`
 	D1        *D1MutationIntent            `json:"d1Intent,omitempty"`
+	R2        *R2MutationIntent            `json:"r2Intent,omitempty"`
 	D1History []D1Execution                `json:"d1History,omitempty"`
 }
 
@@ -57,7 +58,7 @@ func validManagedResources(items []ManagedResource) bool {
 		if item.Delete != nil && (item.Ownership != "created" || !taskIDPattern.MatchString(item.Delete.TaskID) || !ValidFingerprint(item.Delete.Fingerprint) || item.Delete.CreatedAt.IsZero()) {
 			return false
 		}
-		if !validD1State(item) || !validKVIntent(item.KV) || item.KV != nil && (r.Type != "kv_namespace" || item.Delete != nil) {
+		if !validR2Intent(item.R2) || item.R2 != nil && (r.Type != "r2_bucket" || item.Delete != nil || item.KV != nil || item.D1 != nil) || !validD1State(item) || !validKVIntent(item.KV) || item.KV != nil && (r.Type != "kv_namespace" || item.Delete != nil) {
 			return false
 		}
 		ids[item.ID], resources[resourceKey(r)] = true, true
@@ -85,6 +86,11 @@ func (m *Manager) saveResourceFile(file ResourceCreateFile) error {
 	}
 	if file.Schema >= 4 && m.BeforeD1Write != nil {
 		if err := m.BeforeD1Write(); err != nil {
+			return err
+		}
+	}
+	if file.Schema >= 5 && m.BeforeR2Write != nil {
+		if err := m.BeforeR2Write(); err != nil {
 			return err
 		}
 	}

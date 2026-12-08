@@ -129,6 +129,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeResourceInventory = func() error { return a.upgradeSchema(28) }
 	a.Apps.BeforeKVWrite = func() error { return a.upgradeSchema(29) }
 	a.Apps.BeforeD1Write = func() error { return a.upgradeSchema(30) }
+	a.Apps.BeforeR2Write = func() error { return a.upgradeSchema(31) }
 	a.Apps.BeforeWorkerAccess = func() error { return a.upgradeSchema(9) }
 	a.Apps.BeforeWorkerDelete = func() error { return a.upgradeSchema(10) }
 	a.Apps.BeforeWorkerHistory = func() error { return a.upgradeSchema(11) }

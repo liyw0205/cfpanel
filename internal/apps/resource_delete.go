@@ -79,6 +79,9 @@ func (m *Manager) resourcePreviewLocked(ctx context.Context, id, entryID string,
 	if entry.KV != nil {
 		preview.Blockers = append(preview.Blockers, ErrKVMutationPending.Error())
 	}
+	if entry.R2 != nil {
+		preview.Blockers = append(preview.Blockers, ErrR2MutationPending.Error())
+	}
 	if entry.D1 != nil {
 		preview.Blockers = append(preview.Blockers, ErrD1MutationPending.Error())
 	}
@@ -133,6 +136,9 @@ func (m *Manager) resourcePreviewLocked(ctx context.Context, id, entryID string,
 				continue
 			}
 			if resourceKey(resource.Resource) == resourceKey(entry.Resource) {
+				if resource.R2 != nil {
+					preview.Blockers = append(preview.Blockers, ErrR2MutationPending.Error())
+				}
 				if resource.D1 != nil {
 					preview.Blockers = append(preview.Blockers, ErrD1MutationPending.Error())
 				}
@@ -329,6 +335,9 @@ func (m *Manager) ForgetResource(id, entryID string, request ResourceActionReque
 		}
 		if entry.KV != nil {
 			return ErrKVMutationPending
+		}
+		if entry.R2 != nil {
+			return ErrR2MutationPending
 		}
 		if entry.D1 != nil {
 			return ErrD1MutationPending

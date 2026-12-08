@@ -13,6 +13,10 @@ import (
 )
 
 func (s *Server) r2ContentAPI(w http.ResponseWriter, r *http.Request, parts []string) {
+	if r.Method == http.MethodPost && len(parts) == 7 && apps.ValidResourceEntryID(parts[4]) {
+		s.r2MutationAPI(w, r, parts)
+		return
+	}
 	if r.Method != http.MethodGet || len(parts) != 7 || !apps.ValidResourceEntryID(parts[4]) {
 		fail(w, 404, "not_found", "R2 内容接口不存在")
 		return

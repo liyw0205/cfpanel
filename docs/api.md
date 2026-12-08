@@ -317,6 +317,26 @@ Worker 新建/更新及 Pages `/deploy` 请求可附带 `sourceBuildId`。后端
 
 ZIP 展开最多 32 MiB/2,000 文件，拒绝链接、路径穿越、依赖目录、`.git` 和实际 `.env`/`.dev.vars` 文件。源码与成功产物分别最多缓存四份，24 小时失效，不包含在配置 ZIP 备份。缓存缺失返回 `404 build_cache_missing`；非法输入为 `400 invalid_input`。执行器未就绪、编译失败或无效产物会使任务失败，不返回可载入产物。构建产物必须由前端明确载入，再使用原部署接口；变量/绑定/迁移等清单不自动应用。执行器准备和平台限制见[源码构建说明](usage.md#源码-zip-与独立构建)。
 
+### R2 对象内容与变更
+
+以下路径以前缀 `/api/apps/accounts/{id}/resources/managed/{entryId}/r2` 为基准，均需登录，POST 另需 CSRF；apply/resolve 支持 `Idempotency-Key`。
+
+| 路径 | 行为 |
+| --- | --- |
+| `GET /objects?revision=...&prefix=...&cursor=...` | 自动分页对象列表，返回 items/cursor |
+| `GET /value?revision=...&key=...` | 原始对象元数据和受限文本/Base64 预览 |
+| `GET /download?revision=...&key=...` | 下载完整原始字节，最多 64 MiB |
+| `GET /export?revision=...&prefix=...` | 独立 R2 ZIP，未决写入时拒绝 |
+| `POST /preview` | 只读变更预览，返回 fingerprint、requestSha256、targets/current、overwrite、remaining、bytes |
+| `POST /apply` | 重新核对预览，创建 apps.resources.r2.write/delete/import 任务 |
+| `POST /resolve` | 只读核验或明确结束未决操作，创建 apps.resources.r2.resolve 任务 |
+
+write/import 使用 multipart：`request` 为 JSON 普通字段，`file` 为唯一文件；删除使用 JSON。request 包含 revision、mode（write/delete/import）、key（write/delete），write 另含 httpMetadata 对象及 storageClass（Standard/InfrequentAccess）。apply 另需 fingerprint、confirmName、confirmImpact；存在覆盖时须 confirmOverwrite。继续未提交部分另传原 operationId，并使用同一原文件及参数。
+
+resolve 为 `{revision, operationId, confirmName, acceptUnchecked?}`。返回任务结果包含 entryId、operationId、mode、count、verified、remaining、unknown、verifyRequired；成功核验全部对象为 r2Verified，允许明确继续为 canContinue，明确结束为 acceptedUnchecked，不能将后者视为成功。未决状态保存为资源记录 r2Intent，包含各目标 pending/submitting/verified 阶段和摘要，不含正文或元数据原文。
+
+导入限面板 cfpanel-r2-export schema 1 ZIP（80 MiB 压缩包、1000 对象、64 MiB 正文）；包含不能完整写回的元数据在预览阶段返回 422，不剥离。身份、有效 Token、原文件或对象变化返回冲突；不自动重试 PUT/DELETE。详细字段与边界见[使用说明](usage.md#r2-对象写入与迁移)。
+
 ### KV、D1、R2 新建
 
 | 接口 | 行为 |

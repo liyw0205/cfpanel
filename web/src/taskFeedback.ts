@@ -18,6 +18,7 @@ export function taskCategory(kind: string): TaskCategory {
 
 export const taskNames: Record<string, string> = {
   'apps.resources.d1.export': '导出 D1 数据库',
+  'apps.resources.r2.write': '上传 R2 对象', 'apps.resources.r2.delete': '删除 R2 对象', 'apps.resources.r2.import': '导入 R2 对象', 'apps.resources.r2.resolve': '核验 R2 对象',
   'apps.resources.d1.execute': '执行 D1 SQL', 'apps.resources.d1.resolve': '核验 D1 SQL 结果',
   'apps.resources.kv.write': '写入 KV 键值', 'apps.resources.kv.delete': '删除 KV 键', 'apps.resources.kv.import': '导入 KV 数据', 'apps.resources.kv.resolve': '核验 KV 数据变更',
   'apps.source.github': '导入 GitHub 源码',
@@ -95,6 +96,12 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.kind.startsWith('apps.resources.r2.')) {
+    if (task.result?.r2Verified === true) return { kind: 'status', message: `${name}成功，对象状态已核验。` }
+    if (task.result?.acceptedUnchecked === true) return { kind: 'alert', message: 'R2 操作已结束，未提交部分已放弃；不代表变更成功，不撤销已完成操作。' }
+    if (task.result?.canContinue === true) return { kind: 'status', message: '已提交的 R2 对象核验成功，可重新提供原文件并明确继续未提交部分。' }
+    if (task.result?.verifyRequired === true) return { kind: 'alert', message: 'R2 操作尚未完成，请在 R2 内容中只读核验；不会重放已提交操作，详情见应用日志。' }
+  }
   if (['apps.resources.d1.execute', 'apps.resources.d1.resolve'].includes(task.kind)) {
     if (task.result?.d1Outcome === 'complete') return { kind: 'status', message: 'D1 SQL 执行成功，结果已核验。' }
     if (task.result?.d1Outcome === 'unchecked') return { kind: 'alert', message: '已接受未核验的 D1 结果，仅解除本地操作锁，不代表执行成功。' }
