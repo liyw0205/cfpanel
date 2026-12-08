@@ -7,8 +7,9 @@ import { downloadWorkerHistory } from '../workerHistoryDownload'
 import type { WorkerHistoryDetail, WorkerHistoryEntry } from '../appTypes'
 
 const props = defineProps<{ accountId: string; workerName: string; canEdit: boolean; maintenance?: boolean }>()
-const emit = defineEmits<{ busy: [value: boolean]; loadCode: [snapshotId: string] }>()
+const emit = defineEmits<{ busy: [value: boolean]; loadCode: [snapshotId: string, restoreConfig: boolean] }>()
 const items = ref<WorkerHistoryEntry[]>([]), detail = ref<WorkerHistoryDetail>()
+const restoreConfig = ref(false)
 const loading = ref(false), failed = ref(false), limit = ref(10)
 const busy = computed(() => loading.value || !!props.maintenance)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}/history`
@@ -21,7 +22,7 @@ async function load(id?: string) {
   try {
     if (id) {
       const result = await api<WorkerHistoryDetail>(`${base}/${id}`, 'GET', undefined, undefined, controller.signal)
-      if (!disposed) detail.value = result
+      if (!disposed) { detail.value = result; restoreConfig.value = false }
     } else {
       const result = await api<{items: WorkerHistoryEntry[]; limit: number}>(base, 'GET', undefined, undefined, controller.signal)
       if (!disposed) { items.value = result.items; limit.value = result.limit; detail.value = undefined }
@@ -63,8 +64,9 @@ onUnmounted(() => { disposed = true; controller.abort(); detail.value = undefine
       <div class="table-scroll"><table class="worker-binding-table"><thead><tr><th>模块</th><th>类型</th></tr></thead><tbody><tr v-for="module in detail.bundle.modules" :key="module.name"><td class="mono">{{ module.name }}</td><td>{{ detail.scriptType === 'service_worker' ? 'Service Worker' : module.type }}</td></tr></tbody></table></div>
       <details><summary>可回读配置（含普通变量）</summary><pre class="history-settings mono">{{ JSON.stringify(detail.settings, null, 2) }}</pre></details>
       <details v-if="detail.deletion"><summary>删除前关联预览</summary><pre class="history-settings mono">{{ JSON.stringify(detail.deletion, null, 2) }}</pre></details>
-      <p class="meta">载入会替换未提交草稿，重新读取并保留当前线上配置；核对并确认部署后才生效。快照记录更新前状态，不表示关联任务已成功。</p>
-      <button type="button" class="quiet" :disabled="busy || !canEdit || detail.scriptType === 'service_worker'" @click="emit('loadCode', detail.id)"><FileCode :size="18"/>载入历史代码草稿</button>
+      <label class="check-label"><input v-model="restoreConfig" type="checkbox" :disabled="busy || !canEdit || detail.scriptType === 'service_worker'"/>同时载入普通变量与兼容配置</label>
+      <p class="meta">载入会替换未提交草稿，核对并确认部署后才生效。{{ restoreConfig ? '普通变量按历史新增、替换或删除；Secret、资源绑定和其他配置保留当前值，类型冲突不自动替换。' : '只载入代码，所有配置保留当前值。' }}快照记录操作前状态，不表示关联任务已成功。</p>
+      <button type="button" class="quiet" :disabled="busy || !canEdit || detail.scriptType === 'service_worker'" @click="emit('loadCode', detail.id, restoreConfig)"><FileCode :size="18"/>{{ restoreConfig ? '载入历史配置草稿' : '载入历史代码草稿' }}</button>
     </section>
   </div>
 </template>

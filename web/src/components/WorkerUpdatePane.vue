@@ -10,15 +10,19 @@ import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
+import { createWorkerHistoryDraft, workerCompatibilityError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
 
-type BindingRow = { name: string; type: 'plain_text' | 'secret_text'; action: 'keep' | 'set' | 'delete'; value: string; existing: boolean }
-const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string }>()
+const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string; restoreConfig?: boolean }>()
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; busy: [value: boolean]; finished: [] }>()
-const state = ref<WorkerEditor>(), source = ref(''), bindings = ref<BindingRow[]>([]), confirmName = ref('')
+const state = ref<WorkerEditor>(), source = ref(''), bindings = ref<WorkerBindingRow[]>([]), confirmName = ref('')
 const historyVersion = ref('')
+const skipped = ref<string[]>([]), editCompatibility = ref(false), compatibilityDate = ref(''), compatibilityFlags = ref('')
+const compatibility = computed(() => ({ date: compatibilityDate.value, flags: compatibilityFlags.value.split(',').map(value => value.trim()).filter(Boolean) }))
+const compatibilityError = computed(() => editCompatibility.value ? workerCompatibilityError(compatibility.value) : '')
+const compatibilityChanged = computed(() => editCompatibility.value && !!state.value && (compatibility.value.date !== state.value.worker.compatibilityDate || JSON.stringify([...compatibility.value.flags].sort()) !== JSON.stringify([...(state.value.worker.compatibilityFlags || [])].sort())))
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
-const mode = ref<'source' | 'bindings' | 'resources' | 'assets'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
+const mode = ref<'source' | 'bindings' | 'resources' | 'assets' | 'compatibility'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
 const resourceChanges = computed(()=>resources.value.filter(row=>row.action!=='keep'))
@@ -27,7 +31,7 @@ const task = computed(() => props.tasks.find(item => item.taskId === taskId.valu
 const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
-const changed = computed(() => codeChanged.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value)
+const changed = computed(() => codeChanged.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value || compatibilityChanged.value)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
 const resourceCount = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'assets'].includes(binding.type)).length || 0)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
@@ -52,14 +56,25 @@ async function load() {
     bundle.value = result.bundle || { mainModule: result.moduleName, modules: [{ name: result.moduleName, type: 'esm', content: encodeBytes(new TextEncoder().encode(result.source)) }] }
     originalBundle = JSON.stringify(bundle.value)
     sourceMode.value = bundle.value.modules.length > 1 ? 'bundle' : 'source'
+    bindings.value = result.worker.bindings.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text')
+      .map(binding => ({ name: binding.name, type: binding.type as WorkerBindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
+    compatibilityDate.value = result.worker.compatibilityDate
+    compatibilityFlags.value = (result.worker.compatibilityFlags || []).join(', ')
+    editCompatibility.value = false; historyVersion.value = ''; skipped.value = []
     if (props.snapshotId) {
       const historical = await api<WorkerHistoryDetail>(`${base}/history/${encodeURIComponent(props.snapshotId)}`)
+      if (props.restoreConfig) {
+        const draft = createWorkerHistoryDraft(result.worker.bindings, historical.settings)
+        bindings.value = draft.bindings
+        compatibilityDate.value = draft.compatibility.date
+        compatibilityFlags.value = draft.compatibility.flags.join(', ')
+        editCompatibility.value = true
+        skipped.value = draft.skipped
+      }
       bundle.value = historical.bundle
       sourceMode.value = 'bundle'
-      historyVersion.value = historical.entry.versionId
+      historyVersion.value = historical.entry.versionId || '删除前快照'
     }
-    bindings.value = result.worker.bindings.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text')
-      .map(binding => ({ name: binding.name, type: binding.type as BindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
     resources.value = result.worker.bindings.filter(binding=>['kv_namespace','d1','r2_bucket'].includes(binding.type)).map(binding=>({name:binding.name,type:binding.type,resource:binding.resource || '',jurisdiction:binding.jurisdiction || '',action:'keep',existing:true,editable:!!binding.resourceEditable}))
     confirmName.value = ''
     assets.value = undefined; assetsValid.value = true
@@ -82,11 +97,12 @@ function showInvalid(event: Event) {
   if (element.closest('.worker-update-binding')) mode.value = 'bindings'
   else if (element.closest('.worker-resource-bindings')) mode.value = 'resources'
   else if (element.closest('.worker-assets-input')) mode.value = 'assets'
+  else if (element.closest('.worker-compatibility')) mode.value = 'compatibility'
   else if (element.classList.contains('worker-source')) mode.value = 'source'
 }
 
 async function submit() {
-  if (busy.value || !resourcesValid.value || !assetsValid.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
+  if (busy.value || !resourcesValid.value || !assetsValid.value || !!compatibilityError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -97,6 +113,7 @@ async function submit() {
       : { name: binding.name.trim(), action: 'set', type: binding.type, value: binding.value }),
     resources: resourceChanges.value.map(row=>row.action==='delete' ? {name:row.name,type:row.type,action:'delete'} : {name:row.name.trim(),type:row.type,action:'set',resource:row.resource,jurisdiction:row.jurisdiction}),
     ...(assets.value ? { assets: assets.value } : {}),
+    ...(compatibilityChanged.value ? { compatibility: compatibility.value } : {}),
   }
   try {
     if ('source' in body && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
@@ -138,7 +155,7 @@ function finish(result: Task) {
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) finish(result) })
 watch(busy, value => emit('busy', value), { immediate: true })
 onMounted(load)
-onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; requestBody = ''; emit('busy', false) })
+onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; compatibilityFlags.value = ''; skipped.value = []; requestBody = ''; emit('busy', false) })
 </script>
 
 <template>
@@ -147,13 +164,15 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
     <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || changed" @click="load"><RefreshCw :size="18"/></button>
   </div>
   <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
-  <p v-if="state && historyVersion" class="notice">代码草稿来自历史版本 {{ historyVersion }}；变量、Secret、资源绑定和其他配置默认使用当前线上值。</p>
+  <p v-if="state && historyVersion" class="notice">代码草稿来自历史版本 {{ historyVersion }}；{{ restoreConfig ? '普通变量与兼容配置已载入历史值，请核对新增、替换和删除项。Secret、资源绑定和其他配置保留当前线上值。' : '变量、Secret、资源绑定和其他配置默认使用当前线上值。' }}</p>
+  <p v-if="state && skipped.length" class="notice" role="status">{{ skipped.join('、') }} 的类型不同或不能恢复，已保留当前配置，请单独核对。</p>
   <form v-if="state" @submit.prevent="submit" @invalid.capture="showInvalid"><fieldset class="settings-fields form-stack" :disabled="busy">
     <div class="tunnel-modes" role="tablist" aria-label="编辑内容">
       <button type="button" role="tab" :aria-selected="mode === 'source'" :class="{ selected: mode === 'source' }" @click="mode = 'source'">代码</button>
       <button type="button" role="tab" :aria-selected="mode === 'bindings'" :class="{ selected: mode === 'bindings' }" @click="mode = 'bindings'">环境变量与 Secret</button>
       <button type="button" role="tab" :aria-selected="mode === 'resources'" :class="{ selected: mode === 'resources' }" @click="mode = 'resources'">资源绑定</button>
       <button type="button" role="tab" :aria-selected="mode === 'assets'" :class="{ selected: mode === 'assets' }" @click="mode = 'assets'">静态资源</button>
+      <button type="button" role="tab" :aria-selected="mode === 'compatibility'" :class="{ selected: mode === 'compatibility' }" @click="mode = 'compatibility'">兼容配置</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
       <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :disabled="busy" @busy="bundleBusy = $event"/>
@@ -177,10 +196,16 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
     </div>
     <WorkerResourceBindings v-show="mode === 'resources'" v-model="resources" :account-id="accountId" :disabled="busy" @valid="resourcesValid = $event"/>
     <WorkerAssetsInput v-show="mode === 'assets'" v-model="assets" :disabled="busy" :existing="state.worker.hasAssets" :existing-binding="state.worker.bindings.find(binding => binding.type === 'assets')?.name" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
+    <div v-show="mode === 'compatibility'" class="form-stack worker-compatibility">
+      <label class="check-label"><input v-model="editCompatibility" type="checkbox"/>修改兼容配置</label>
+      <label>兼容日期<input v-model="compatibilityDate" type="date" :disabled="!editCompatibility" :required="editCompatibility"/></label>
+      <label>兼容标记<input v-model="compatibilityFlags" :disabled="!editCompatibility" maxlength="2100" placeholder="nodejs_compat, no_nodejs_compat_v2" autocomplete="off" spellcheck="false"/></label>
+      <p v-if="compatibilityError" class="notice error-notice" role="alert">{{ compatibilityError }}</p>
+    </div>
     <p v-if="removed.length" class="notice">将删除：{{ removed.join('、') }}</p>
-    <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · 兼容日期 {{ state.worker.compatibilityDate }}</p>
+    <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · {{ compatibilityChanged ? `兼容配置改为 ${compatibility.date}` : `兼容日期 ${state.worker.compatibilityDate}` }}</p>
     <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !assetsValid || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !assetsValid || !!compatibilityError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
   </fieldset></form>
 </template>
 

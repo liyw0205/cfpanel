@@ -31,6 +31,7 @@ const deleteBusy = ref(false)
 const deploymentsBusy = ref(false)
 const editorOpen = ref(false)
 const historyBusy = ref(false), historySource = ref(''), editorGeneration = ref(0)
+const historyConfig = ref(false)
 const deleted = ref(false)
 const confirmName = ref('')
 const releaseName = ref('')
@@ -47,9 +48,10 @@ const rollbackPending = computed(() => snapshot.value?.record?.rollback?.status 
 const canEdit = computed(() => !deleted.value && !rollbackPending.value && snapshot.value?.record?.status === 'ready' && !snapshot.value.record.domainIntent && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
 function handleDeleted() { deleted.value = true; editorOpen.value = false; snapshot.value = undefined }
 
-function loadHistoryCode(id: string) {
+function loadHistoryCode(id: string, restoreConfig: boolean) {
   if (busy.value || !canEdit.value) return
   historySource.value = id
+  historyConfig.value = restoreConfig
   editorGeneration.value++
   editorOpen.value = true
   tab.value = 'update'
@@ -138,7 +140,7 @@ onMounted(async () => {
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAccessPane v-if="tab === 'routes' || tab === 'workers-dev'" :key="tab" :mode="tab" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="accessBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
-    <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; historySource = ''; tab = 'configuration'; load()"/></div>
+    <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :restore-config="historyConfig" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; historySource = ''; historyConfig = false; tab = 'configuration'; load()"/></div>
     <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode"/>
     <WorkerDeploymentsPane v-if="tab === 'deployments'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deploymentsBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <p v-if="deleted" class="notice" role="status">Worker 已删除，数据资源保留。删除前快照仍可在历史中查看和下载。</p>

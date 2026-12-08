@@ -1,0 +1,37 @@
+export function workerCompatibilityError(value) {
+  if (!value || typeof value.date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(value.date)) return '请选择有效的兼容日期'
+  const date = new Date(`${value.date}T00:00:00Z`)
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value.date) return '请选择有效的兼容日期'
+  if (!Array.isArray(value.flags) || value.flags.length > 32 || new Set(value.flags).size !== value.flags.length || value.flags.some(flag => typeof flag !== 'string' || !/^[A-Za-z0-9_]{1,64}$/.test(flag))) return '兼容标记最多 32 项，不能重复或包含无效字符'
+  return ''
+}
+
+export function createWorkerHistoryDraft(current, settings) {
+  const invalid = () => { throw new Error('历史普通配置不完整或无效，未载入草稿') }
+  if (!settings || !Array.isArray(settings.bindings) || settings.bindings.length > 1000 || !Array.isArray(current)) invalid()
+  const compatibility = { date: settings.compatibility_date, flags: settings.compatibility_flags === undefined ? [] : settings.compatibility_flags }
+  if (workerCompatibilityError(compatibility)) invalid()
+  const historical = new Map(), online = new Map(current.map(binding => [binding.name, binding]))
+  for (const binding of settings.bindings) {
+    if (!binding || typeof binding.name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(binding.name) || typeof binding.type !== 'string' || !binding.type || historical.has(binding.name)) invalid()
+    if (binding.type === 'plain_text' && (typeof binding.text !== 'string' || new TextEncoder().encode(binding.text).length > 16384)) invalid()
+    historical.set(binding.name, binding)
+  }
+  const skipped = new Set()
+  const bindings = current.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text').map(binding => {
+    const old = historical.get(binding.name)
+    const row = { name: binding.name, type: binding.type, value: binding.type === 'plain_text' ? binding.text || '' : '', action: 'keep', existing: true }
+    if (binding.type !== 'plain_text') return row
+    if (!old) row.action = 'delete'
+    else if (old.type !== 'plain_text') skipped.add(binding.name)
+    else if (old.text !== row.value) { row.action = 'set'; row.value = old.text }
+    return row
+  })
+  for (const binding of historical.values()) {
+    const existing = online.get(binding.name)
+    if (binding.type === 'plain_text' && !existing) bindings.push({ name: binding.name, type: 'plain_text', action: 'set', value: binding.text, existing: false })
+    else if (!existing || existing.type !== binding.type) skipped.add(binding.name)
+  }
+  if (bindings.filter(row => row.action !== 'keep').length > 100) invalid()
+  return { bindings, compatibility: { date: compatibility.date, flags: [...compatibility.flags] }, skipped: [...skipped] }
+}

@@ -28,6 +28,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 	source := "export default { fetch() { return new Response('original') } }"
 	bindings := []map[string]string{{"name": "KEEP", "type": "secret_text", "text": "old-secret-fixture"}, {"name": "MODE", "type": "plain_text", "text": "original"}, {"name": "DATA", "type": "kv_namespace", "namespace_id": "fixture-kv"}}
 	version, mutations, readFailures := 1, 0, 0
+	compatibilityDate, compatibilityFlags := "2026-01-01", []string{"nodejs_compat"}
 	mode := "success"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-update-token" {
@@ -70,8 +71,10 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				return
 			}
 			var metadata struct {
-				Bindings   []map[string]string `json:"bindings"`
-				KeepAssets bool                `json:"keep_assets"`
+				Bindings           []map[string]string `json:"bindings"`
+				KeepAssets         bool                `json:"keep_assets"`
+				CompatibilityDate  string              `json:"compatibility_date"`
+				CompatibilityFlags []string            `json:"compatibility_flags"`
 			}
 			if err := json.NewDecoder(part).Decode(&metadata); err != nil {
 				t.Error(err)
@@ -80,6 +83,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 			if !metadata.KeepAssets {
 				t.Error("static assets were not preserved")
 			}
+			compatibilityDate, compatibilityFlags = metadata.CompatibilityDate, metadata.CompatibilityFlags
 			old := map[string]map[string]string{}
 			for _, binding := range bindings {
 				old[binding["name"]] = binding
@@ -127,7 +131,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"bindings": bindings, "compatibility_date": "2026-01-01", "compatibility_flags": []string{"nodejs_compat"}, "logpush": false}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"bindings": bindings, "compatibility_date": compatibilityDate, "compatibility_flags": compatibilityFlags, "logpush": false}})
 		default:
 			var body bytes.Buffer
 			writer := multipart.NewWriter(&body)
@@ -192,6 +196,12 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 			WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{Bindings: []cloudflareapi.WorkerBindingChange{{Name: "KEY", Type: "secret_text", Action: "set", Value: "new-secret-fixture"}}}}
 	}
 	state := editor()
+	for _, candidate := range []string{`{"date":"2025-02-29","flags":[]}`, `{"date":"2024-02-29","flags":["x","x"]}`, `{"date":"2024-02-29","flags":["bad flag"]}`} {
+		body := fmt.Sprintf(`{"confirmName":"fixture","revision":%d,"fingerprint":%q,"compatibility":%s}`, state.Revision, state.Fingerprint, candidate)
+		if response := call(s, http.MethodPost, base+"/update", body, cookie, csrf, "http://panel.test"); response.Code != http.StatusBadRequest || mutations != 0 {
+			t.Fatalf("invalid compatibility reached remote upload: %d", response.Code)
+		}
+	}
 	blockedHook := a.Apps.BeforeWorkerHistory
 	a.Apps.BeforeWorkerHistory = func() error { return apps.ErrWorkerHistory }
 	if task := submit(requestFor(state)); task.State != "failed" || mutations != 0 {
@@ -215,12 +225,16 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 	request := requestFor(state)
 	newSource := "export default { fetch() { return new Response('updated') } }"
 	request.Source = &newSource
+	request.Compatibility = &cloudflareapi.WorkerCompatibility{Date: "2024-02-29", Flags: []string{}}
 	request.Bindings = append(request.Bindings, cloudflareapi.WorkerBindingChange{Name: "MODE", Action: "delete"})
 	if task := submit(request); task.State != "succeeded" || task.Result["versionId"] != "version-2" || mutations != 1 {
 		t.Fatalf("update not verified: %+v", task)
 	}
 	if source != newSource {
 		t.Fatal("code was not updated")
+	}
+	if compatibilityDate != "2024-02-29" || len(compatibilityFlags) != 0 {
+		t.Fatal("compatibility was not updated atomically with code")
 	}
 	history, err := a.Apps.WorkerHistory("legacy", "fixture")
 	if err != nil || len(history) != 1 {
@@ -318,5 +332,23 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 		if mutations != before {
 			t.Fatal("recovery or backup replayed the update")
 		}
+	}
+	state = editor()
+	detail, err := a.Apps.ReadWorkerHistory("legacy", "fixture", history[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var original struct {
+		Date  string   `json:"compatibility_date"`
+		Flags []string `json:"compatibility_flags"`
+	}
+	if json.Unmarshal(detail.Settings, &original) != nil || original.Date != "2026-01-01" {
+		t.Fatal("history did not preserve the pre-update compatibility")
+	}
+	before := mutations
+	request = apps.WorkerUpdateRequest{ConfirmName: "fixture", Revision: state.Revision, Fingerprint: state.Fingerprint,
+		WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{Compatibility: &cloudflareapi.WorkerCompatibility{Date: original.Date, Flags: original.Flags}}}
+	if task := submit(request); task.State != "succeeded" || mutations != before+1 || source != newSource || compatibilityDate != original.Date || len(compatibilityFlags) != 1 {
+		t.Fatalf("compatibility-only restoration did not preserve code: %+v", task)
 	}
 }

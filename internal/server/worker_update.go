@@ -35,7 +35,7 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 		return
 	}
 	if body.ConfirmName != name || body.Revision < 1 || !apps.ValidFingerprint(body.Fingerprint) || cloudflareapi.ValidateWorkerUpdate(body.WorkerUpdateInput) != nil {
-		fail(w, 400, "invalid_input", "请确认名称、最新配置及代码或变量更改")
+		fail(w, 400, "invalid_input", "请确认名称、最新配置及代码或配置更改；兼容日期须有效，标记最多 32 项且不能重复")
 		return
 	}
 	// Only the combined request hash enters task identity; source and secret values never enter logs.

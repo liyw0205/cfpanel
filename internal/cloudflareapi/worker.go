@@ -63,11 +63,11 @@ type UploadBinding struct {
 const MaxWorkerSourceSize = 16 << 20
 
 func ValidateWorkerUpload(name, source, compatibilityDate string, flags []string, bindings []UploadBinding) error {
-	if !ValidWorkerName(name) || strings.TrimSpace(source) == "" || !utf8.ValidString(source) || len(source) > MaxWorkerSourceSize || !workerCompatibilityDatePattern.MatchString(compatibilityDate) || len(flags) > 32 || len(bindings) > 100 {
+	if !ValidWorkerName(name) || strings.TrimSpace(source) == "" || !utf8.ValidString(source) || len(source) > MaxWorkerSourceSize || len(bindings) > 100 {
 		return errors.New("invalid Worker deployment input")
 	}
-	if _, err := time.Parse("2006-01-02", compatibilityDate); err != nil {
-		return errors.New("invalid Worker compatibility date")
+	if err := validateWorkerCompatibility(compatibilityDate, flags); err != nil {
+		return err
 	}
 	seen := make(map[string]bool, len(bindings))
 	for _, binding := range bindings {
@@ -75,6 +75,19 @@ func ValidateWorkerUpload(name, source, compatibilityDate string, flags []string
 			return errors.New("invalid Worker binding")
 		}
 		seen[binding.Name] = true
+	}
+	return nil
+}
+
+func validateWorkerCompatibility(date string, flags []string) error {
+	if !workerCompatibilityDatePattern.MatchString(date) {
+		return errors.New("invalid Worker compatibility date")
+	}
+	if _, err := time.Parse("2006-01-02", date); err != nil {
+		return errors.New("invalid Worker compatibility date")
+	}
+	if len(flags) > 32 {
+		return errors.New("invalid Worker compatibility flags")
 	}
 	seenFlags := make(map[string]bool, len(flags))
 	for _, flag := range flags {

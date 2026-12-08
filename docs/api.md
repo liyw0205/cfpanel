@@ -184,7 +184,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/refresh` | `{ "automatic": false }`；只读核验近期部署及未决回滚，返回 `202 Task`，不重发回滚 |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/rollback` | `confirmName`、本机 `revision`、最新部署 `fingerprint`、`targetVersionId`、可选 `confirmSecrets`。目标须来自近期部署且不是当前单版本 100% 部署；返回 `202 Task`。首次不得强制，只有此前收到同目标 Secret 不兼容拒绝后才接受 `confirmSecrets: true` |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/acknowledge` | `confirmName`、本机 `revision`、最新部署 `fingerprint`；仅接受当前同身份 Worker 的部署，解除未决回滚锁，不调用部署写接口 |
-| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组及可选 `resources` 资源绑定变更数组；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
+| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组、可选 `resources` 资源绑定变更数组及 `compatibility` 兼容配置；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
 | `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
@@ -215,7 +215,9 @@ URI 请求示例：
 
 `WorkerBundle` 格式为 `{ "mainModule": "src/main.mjs", "modules": [{ "name": "src/main.mjs", "type": "esm", "content": "ZXhwb3J0IGRlZmF1bHQge30=" }] }`。`content` 是文件原始字节的标准 base64，空文件用空字符串；类型支持 `esm`、`commonjs`、`wasm`、`text`、`data`，代码/文本需为 UTF-8，入口必须为非空 `esm`。最多 128 个文件，总原始字节不超过 16 MiB；名称需为相对路径，禁止重复、越界和文件/目录冲突。ZIP 预览保留包内路径，按扩展名推测类型和入口；未知类型为空，需要提交前选择，不运行编译或依赖安装。产物摘要覆盖入口及每个模块的路径、类型与内容，不受文件顺序影响。
 
-更新数组中的设置项为 `{ "name": "MODE", "action": "set", "type": "plain_text", "value": "production" }`，类型支持 `plain_text`/`secret_text`，允许空字符串。删除项为 `{ "name": "OLD_KEY", "action": "delete" }`，不能再携带类型或值。未列出的绑定按名称继承，资源/JSON/未知类型不能由变量接口替换或删除。省略 `source` 和 `bundle` 保留当前产物；仅传 `source` 替换入口代码并保留辅助文件；传 `bundle` 替换完整产物，可改变入口并新增或移除模块。代码与变量一次上传，保留兼容配置和静态资源。编辑指纹覆盖完整设置摘要、所有模块和部署身份，与只读详情指纹不同。
+更新数组中的设置项为 `{ "name": "MODE", "action": "set", "type": "plain_text", "value": "production" }`，类型支持 `plain_text`/`secret_text`，允许空字符串。删除项为 `{ "name": "OLD_KEY", "action": "delete" }`，不能再携带类型或值。未列出的绑定按名称继承，资源/JSON/未知类型不能由变量接口替换或删除。省略 `source` 和 `bundle` 保留当前产物；仅传 `source` 替换入口代码并保留辅助文件；传 `bundle` 替换完整产物，可改变入口并新增或移除模块。代码与配置一次上传，默认保留兼容配置和静态资源。编辑指纹覆盖完整设置摘要、所有模块和部署身份，与只读详情指纹不同。
+
+`compatibility` 为可选 `{ "date": "2024-02-29", "flags": ["nodejs_compat"] }`；省略或 null 保留当前兼容配置，传入对象则显式设置日期及完整标记集合，flags 为空、null 或省略表示清空标记。日期必须为有效 `20xx-MM-DD`，标记最多 32 项、不能重复，且每项为 1 至 64 位字母、数字或下划线。允许仅修改兼容配置；其他配置保持当前值。仍要求当前上传版本 100% 部署，写前保存快照和意图，成功需核对配置摘要。
 
 新建的 `bindings` 也支持 `{ "name": "DB", "type": "d1", "resource": "数据库 UUID" }`、`kv_namespace` 的 namespace ID、`r2_bucket` 的 bucket 名称及可选 `jurisdiction`，不得同时携带变量值。更新通过独立 `resources` 数组表达意图：添加/更换为 `{ "name": "DB", "type": "d1", "action": "set", "resource": "数据库 UUID" }`，解除为 `{ "name": "DB", "type": "d1", "action": "delete" }`，解除时不得携带 resource 或 jurisdiction。类型必须与已有绑定相同，名称不能与本次变量操作重复，不能覆盖其他类型或带未知扩展设置的绑定。新建时绑定总数、更新时变更总数均最多 100。
 
@@ -225,7 +227,7 @@ URI 请求示例：
 
 代码/变量/资源绑定更新还会先独立保存完整模块和可回读配置快照，保存失败不写远端。`history` 列表按新到旧返回，`id` 等于关联更新任务 ID；条目包含 `accountId`、`name`、`createdAt`、`versionId`、`deploymentId`、`fingerprint`、`bundleSha256`、`settingsSha256`、`moduleCount`、`hasAssets`、存储 JSON 的 `size` 和 `sha256`。该 SHA256 校验本机原始快照 JSON，不是导出 ZIP 的摘要。历史记录表示修改前状态，不等同任务成功。更新成功结果新增 `snapshotId`。
 
-历史详情含源码和普通/JSON 等可回读配置，仅 `secret_text`/`secret_key` 绑定移除原值；不得放入任务/SSE或浏览器持久缓存。ZIP 含模块类型/入口清单和配置，不包含 Secret 原值、静态资产文件或资源数据；删除快照另外包含关联预览。删除条目 `purpose: delete`、versionId/deploymentId 为空，document schema 2，`scriptType: modules/service_worker` 明确保留原脚本格式，不转换原始 Service Worker。快照独立于配置 ZIP 备份，按固定账号身份和 Worker 名称合并保留最近 10 份。恢复 ES Module 历史代码使用现有 `/edit` + `/update`：重新取得当前 revision/fingerprint，将历史 bundle 作为草稿并明确确认；不自动恢复历史配置。文件损坏返回 `422 worker_history`，已轮换快照返回 `404 not_found`。
+历史详情含源码和普通/JSON 等可回读配置，仅 `secret_text`/`secret_key` 绑定移除原值；不得放入任务/SSE或浏览器持久缓存。ZIP 含模块类型/入口清单和配置，不包含 Secret 原值、静态资产文件或资源数据；删除快照另外包含关联预览。删除条目 `purpose: delete`、versionId/deploymentId 为空，document schema 2，`scriptType: modules/service_worker` 明确保留原脚本格式，不转换原始 Service Worker。快照独立于配置 ZIP 备份，按固定账号身份和 Worker 名称合并保留最近 10 份。恢复 ES Module 历史代码使用现有 `/edit` + `/update`：重新取得当前 revision/fingerprint，将历史 bundle 作为草稿并明确确认。默认不恢复配置；用户可选择同时载入历史普通变量与兼容配置，按名称生成普通变量新增、替换和删除项，类型冲突保留当前值并提示。Secret、资源绑定、JSON、非版本化设置及域名不自动修改。文件损坏返回 `422 worker_history`，已轮换快照返回 `404 not_found`。
 
 云端原生回滚使用 `POST /accounts/{account_id}/workers/scripts/{name}/deployments`，单目标版本、100% 流量及 `strategy: percentage`。成功结果含 `deploymentVerified: true`、`versionId`、`deploymentId`；未知结果为 `partial` / `verifyRequired: true`，`record.rollback.status: unknown`。明确拒绝为 `rejected`；代码 10220 单独返回 `requiresSecretsConfirmation: true`，不回显上游错误文本。刷新只按固定 Worker Tag、新部署 ID 和目标 100% 流量核验，接收过部署 ID 时必须匹配该 ID；不同身份同名应用不自动认领。回滚意图需要 config schema 24 / Worker record 10，ZIP 恢复不重放写云端。任务为 `apps.worker.deployments.*`，归应用日志。回滚不恢复资源数据、域名路由或非版本化设置；当前部署不同于最新上传版本时，`/edit` 保持拒绝有损继承。
 

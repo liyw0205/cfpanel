@@ -31,11 +31,17 @@ type WorkerBindingChange struct {
 }
 
 type WorkerUpdateInput struct {
-	Source    *string                `json:"source,omitempty"`
-	Bundle    *WorkerBundle          `json:"bundle,omitempty"`
-	Bindings  []WorkerBindingChange  `json:"bindings"`
-	Resources []WorkerResourceChange `json:"resources,omitempty"`
-	Assets    *WorkerAssets          `json:"assets,omitempty"`
+	Source        *string                `json:"source,omitempty"`
+	Bundle        *WorkerBundle          `json:"bundle,omitempty"`
+	Bindings      []WorkerBindingChange  `json:"bindings"`
+	Resources     []WorkerResourceChange `json:"resources,omitempty"`
+	Assets        *WorkerAssets          `json:"assets,omitempty"`
+	Compatibility *WorkerCompatibility   `json:"compatibility,omitempty"`
+}
+
+type WorkerCompatibility struct {
+	Date  string   `json:"date"`
+	Flags []string `json:"flags"`
 }
 
 type WorkerEditState struct {
@@ -64,8 +70,11 @@ type WorkerUpdatePlan struct {
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && input.Assets == nil || len(input.Bindings)+len(input.Resources) > 100 {
-		return errors.New("请填写要更新的代码或变量")
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && input.Assets == nil && input.Compatibility == nil || len(input.Bindings)+len(input.Resources) > 100 {
+		return errors.New("请填写要更新的代码或配置")
+	}
+	if input.Compatibility != nil && validateWorkerCompatibility(input.Compatibility.Date, input.Compatibility.Flags) != nil {
+		return errors.New("兼容日期或标记无效；标记最多 32 项且不能重复")
 	}
 	if input.Bundle != nil && (input.Source != nil || ValidateWorkerBundle(*input.Bundle) != nil) {
 		return ErrWorkerBundle
@@ -305,6 +314,12 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	}
 	if state.Worker.CompatibilityDate == "" {
 		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
+	}
+	if input.Compatibility != nil {
+		metadata["compatibility_date"], _ = json.Marshal(input.Compatibility.Date)
+		metadata["compatibility_flags"], _ = json.Marshal(append([]string{}, input.Compatibility.Flags...))
+		settings["compatibility_date"] = metadata["compatibility_date"]
+		settings["compatibility_flags"] = metadata["compatibility_flags"]
 	}
 	changes := map[string]WorkerBindingChange{}
 	for _, change := range input.Bindings {
