@@ -10,6 +10,7 @@ import EditorDialog from './EditorDialog.vue'
 import ResourceCreateDialog from './ResourceCreateDialog.vue'
 import ResourceKVPane from './ResourceKVPane.vue'
 import ResourceD1Pane from './ResourceD1Pane.vue'
+import ResourceR2Pane from './ResourceR2Pane.vue'
 
 const props = defineProps<{ accountId: string; provider: 'workers' | 'pages'; tasks: Task[]; disabled?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string]; busy: [value: boolean] }>()
@@ -97,10 +98,11 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
 
 <template>
   <Teleport to="body">
-    <EditorDialog :title="contentOpen && entry ? `${entry.resource.type === 'd1' ? 'D1' : 'KV'} 内容 · ${entry.resource.name}` : '云端资源管理'" :busy="busy" wide @close="emit('close')">
+    <EditorDialog :title="contentOpen && entry ? `${entry.resource.type === 'd1' ? 'D1' : entry.resource.type === 'r2_bucket' ? 'R2' : 'KV'} 内容 · ${entry.resource.name}` : '云端资源管理'" :busy="busy" wide @close="emit('close')">
       <div v-if="contentOpen && entry" class="form-stack">
         <div class="row"><button type="button" class="quiet" :disabled="busy" @click="contentOpen = false"><ArrowLeft :size="17"/>返回资源管理</button></div>
         <ResourceD1Pane v-if="entry.resource.type === 'd1'" :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
+        <ResourceR2Pane v-else-if="entry.resource.type === 'r2_bucket'" :key="entry.id" :account-id="accountId" :entry="entry" @busy="contentBusy = $event"/>
         <ResourceKVPane v-else :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
       </div>
       <div v-else class="form-stack resource-manager">
@@ -112,6 +114,7 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
             <p class="meta mono">{{ entry.resource.id }}</p>
             <div v-if="entry.resource.type === 'kv_namespace'" class="row"><button type="button" class="quiet" :disabled="busy || disabled || !!entry.deleteIntent" @click="contentOpen = true"><List :size="17"/>浏览 KV 内容</button></div>
             <div v-if="entry.resource.type === 'd1'" class="row"><button type="button" class="quiet" :disabled="busy || !!entry.deleteIntent" @click="contentOpen = true"><List :size="17"/>浏览 D1 内容</button></div>
+            <div v-if="entry.resource.type === 'r2_bucket'" class="row"><button type="button" class="quiet" :disabled="busy || !!entry.deleteIntent" @click="contentOpen = true"><List :size="17"/>浏览 R2 对象</button></div>
             <p v-if="entry.resource.createdAt" class="meta">云端创建时间 {{ new Date(entry.resource.createdAt).toLocaleString() }}</p>
             <template v-if="preview">
               <p class="meta">{{ preview.scanComplete ? 'Token 可见范围扫描完成' : '引用范围尚未完整核验' }} · {{ new Date(preview.checkedAt).toLocaleString() }}</p>
