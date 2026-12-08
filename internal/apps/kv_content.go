@@ -106,6 +106,31 @@ func (m *Manager) ReadKVValue(ctx context.Context, id, entryID string, revision 
 	return value, m.checkKVAccess(access)
 }
 
+// Editing uses the complete value, never the truncated detail preview.
+func (m *Manager) ReadKVEditor(ctx context.Context, id, entryID string, revision int64, key string) (map[string]any, error) {
+	access, err := m.openKVContent(ctx, id, entryID, revision)
+	if err != nil {
+		return nil, err
+	}
+	value, err := m.Client.ReadKVValue(ctx, access.credential.Token, access.accountID, access.entry.Resource.ID, key, cloudflareapi.KVValueLimit)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err := m.Client.ReadKVMetadata(ctx, access.credential.Token, access.accountID, access.entry.Resource.ID, key)
+	if err != nil {
+		return nil, err
+	}
+	metadata, err = canonicalKVMetadata(metadata)
+	if err != nil {
+		return nil, err
+	}
+	encoding, data := "base64", base64.StdEncoding.EncodeToString(value.Data)
+	if utf8.Valid(value.Data) && !bytes.ContainsRune(value.Data, 0) {
+		encoding, data = "utf8", string(value.Data)
+	}
+	return map[string]any{"key": key, "encoding": encoding, "data": data, "metadataJSON": string(metadata), "expiration": value.Expiration}, m.checkKVAccess(access)
+}
+
 type KVValuePreview struct {
 	Size       int    `json:"size"`
 	Encoding   string `json:"encoding"`

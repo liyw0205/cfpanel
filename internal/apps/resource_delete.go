@@ -76,6 +76,9 @@ func (m *Manager) resourcePreviewLocked(ctx context.Context, id, entryID string,
 	if entry.Delete != nil {
 		preview.Blockers = append(preview.Blockers, ErrResourceDeletePending.Error())
 	}
+	if entry.KV != nil {
+		preview.Blockers = append(preview.Blockers, ErrKVMutationPending.Error())
+	}
 	credentials := map[string]Credential{}
 	fingerprints := map[string]string{}
 	for _, provider := range []string{"workers", "pages"} {
@@ -127,6 +130,9 @@ func (m *Manager) resourcePreviewLocked(ctx context.Context, id, entryID string,
 				continue
 			}
 			if resourceKey(resource.Resource) == resourceKey(entry.Resource) {
+				if resource.KV != nil {
+					preview.Blockers = append(preview.Blockers, ErrKVMutationPending.Error())
+				}
 				preview.References = append(preview.References, cloudflareapi.ResourceReference{Provider: "local", Application: profile.Name, Environment: account.ID, Binding: resource.Resource.Name})
 			}
 		}
@@ -206,7 +212,7 @@ func (m *Manager) DeleteResource(ctx context.Context, id, entryID string, reques
 		}
 		entry.Delete = &ResourceDeleteIntent{TaskID: run.ID(), Fingerprint: preview.Fingerprint, CreatedAt: time.Now().UTC()}
 		entry.Revision++
-		file.Schema = 2
+		file.Schema = max(file.Schema, 2)
 		if err := m.saveResourceFile(file); err != nil {
 			return err
 		}
@@ -314,6 +320,9 @@ func (m *Manager) ForgetResource(id, entryID string, request ResourceActionReque
 		}
 		if entry.Delete != nil {
 			return ErrResourceDeletePending
+		}
+		if entry.KV != nil {
+			return ErrKVMutationPending
 		}
 		file.Resources = append(file.Resources[:index], file.Resources[index+1:]...)
 		return m.saveResourceFile(file)

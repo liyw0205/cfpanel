@@ -116,6 +116,10 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 422, "application_state", err.Error()
 	case errors.Is(err, apps.ErrResourceCreateFile):
 		status, code, message = 422, "resource_create_state", err.Error()
+	case errors.Is(err, apps.ErrKVMutationPending), errors.Is(err, apps.ErrKVMutationChanged):
+		status, code, message = 409, "kv_mutation_conflict", err.Error()
+	case errors.Is(err, apps.ErrKVArchive), errors.Is(err, apps.ErrKVExpiration):
+		status, code, message = 422, "kv_import_invalid", err.Error()
 	case errors.Is(err, apps.ErrResourceDeleteBlocked), errors.Is(err, apps.ErrResourceDeletePending):
 		status, code, message = 409, "resource_delete_conflict", err.Error()
 	case errors.Is(err, apps.ErrResourceCreatePending), errors.Is(err, apps.ErrResourceExists):

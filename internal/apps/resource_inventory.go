@@ -30,6 +30,7 @@ type ManagedResource struct {
 	Revision  int64                        `json:"revision"`
 	CreatedAt time.Time                    `json:"createdAt"`
 	Delete    *ResourceDeleteIntent        `json:"deleteIntent,omitempty"`
+	KV        *KVMutationIntent            `json:"kvIntent,omitempty"`
 }
 
 func resourceKey(resource cloudflareapi.WorkerResource) string {
@@ -54,6 +55,9 @@ func validManagedResources(items []ManagedResource) bool {
 		if item.Delete != nil && (item.Ownership != "created" || !taskIDPattern.MatchString(item.Delete.TaskID) || !ValidFingerprint(item.Delete.Fingerprint) || item.Delete.CreatedAt.IsZero()) {
 			return false
 		}
+		if !validKVIntent(item.KV) || item.KV != nil && (r.Type != "kv_namespace" || item.Delete != nil) {
+			return false
+		}
 		ids[item.ID], resources[resourceKey(r)] = true, true
 	}
 	return true
@@ -67,8 +71,13 @@ func (m *Manager) saveResourceFile(file ResourceCreateFile) error {
 	if _, err := ParseResourceCreateFile(ResourceCreatePath(file.ProfileID), data); err != nil {
 		return err
 	}
-	if file.Schema == 2 && m.BeforeResourceInventory != nil {
+	if file.Schema >= 2 && m.BeforeResourceInventory != nil {
 		if err := m.BeforeResourceInventory(); err != nil {
+			return err
+		}
+	}
+	if file.Schema >= 3 && m.BeforeKVWrite != nil {
+		if err := m.BeforeKVWrite(); err != nil {
 			return err
 		}
 	}
@@ -109,7 +118,7 @@ func (m *Manager) completeResourceCreate(id string, intent ResourceCreateIntent,
 			}
 			file.Resources = append(file.Resources, ManagedResource{ID: intent.TaskID, Provider: intent.Provider, Ownership: ownership, Resource: resource, Revision: 1, CreatedAt: time.Now().UTC()})
 			file.Items = append(file.Items[:index], file.Items[index+1:]...)
-			file.Schema = 2
+			file.Schema = max(file.Schema, 2)
 			return m.saveResourceFile(file)
 		}
 		return ErrRevision
@@ -166,7 +175,7 @@ func (m *Manager) RegisterResource(ctx context.Context, id string, request Resou
 		}
 		saved = ManagedResource{ID: taskID, Provider: request.Provider, Ownership: "referenced", Resource: resource, Revision: 1, CreatedAt: time.Now().UTC()}
 		file.Resources = append(file.Resources, saved)
-		file.Schema = 2
+		file.Schema = max(file.Schema, 2)
 		return m.saveResourceFile(file)
 	})
 	return saved, err

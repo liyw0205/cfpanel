@@ -79,7 +79,17 @@ func transactionPath(name string) bool {
 	return strings.HasSuffix(name, "/config.yml") && allowed(strings.TrimSuffix(name, "config.yml")+"state.json") || strings.HasSuffix(name, "/runtime.yml") && allowed(strings.TrimSuffix(name, "runtime.yml")+"state.json")
 }
 
+func archiveFileLimit(name string) int64 {
+	if apps.IsResourceCreatePath(name) {
+		return apps.ResourceFileLimit
+	}
+	return MaxFileSize
+}
+
 func transactionLimit(name string) int64 {
+	if apps.IsResourceCreatePath(name) {
+		return apps.ResourceFileLimit
+	}
 	if dnsScanCachePath.MatchString(name) {
 		return 2 << 20
 	}
@@ -209,7 +219,7 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 	names = append(names, applicationFiles...)
 	var total int64
 	for _, name := range names {
-		data, err := s.Read(filepath.FromSlash(name), MaxFileSize)
+		data, err := s.Read(filepath.FromSlash(name), archiveFileLimit(name))
 		if errors.Is(err, os.ErrNotExist) && name != "config.json" {
 			continue
 		}
@@ -234,7 +244,7 @@ func Pack(files map[string][]byte, version string) ([]byte, error) {
 	var total int64
 	for name, data := range files {
 		total += int64(len(data))
-		if !allowed(name) || int64(len(data)) > MaxFileSize || total > MaxSize {
+		if !allowed(name) || int64(len(data)) > archiveFileLimit(name) || total > MaxSize {
 			return nil, ErrInvalid
 		}
 		hash := sha256.Sum256(data)
@@ -284,7 +294,7 @@ func Parse(data []byte) (map[string][]byte, Manifest, error) {
 		if file.Mode()&os.ModeSymlink != 0 || !file.Mode().IsRegular() || file.Flags&1 != 0 || (file.Name != "backup.json" && !allowed(file.Name)) || files[file.Name] != nil {
 			return nil, manifest, ErrInvalid
 		}
-		limit := MaxFileSize
+		limit := archiveFileLimit(file.Name)
 		if file.Name == "backup.json" {
 			limit = 256 << 10
 		}

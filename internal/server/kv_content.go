@@ -13,17 +13,21 @@ import (
 )
 
 func (s *Server) kvContentAPI(w http.ResponseWriter, r *http.Request, parts []string) {
+	if r.Method == http.MethodPost && len(parts) == 7 && apps.ValidResourceEntryID(parts[4]) {
+		s.kvMutationAPI(w, r, parts)
+		return
+	}
 	if r.Method != http.MethodGet || len(parts) != 7 || !apps.ValidResourceEntryID(parts[4]) {
 		fail(w, 404, "not_found", "KV 内容接口不存在")
 		return
 	}
 	action, query := parts[6], r.URL.Query()
-	if action != "keys" && action != "value" && action != "download" && action != "export" {
+	if action != "keys" && action != "value" && action != "edit" && action != "download" && action != "export" {
 		fail(w, 404, "not_found", "KV 内容操作不存在")
 		return
 	}
 	revision, err := strconv.ParseInt(query.Get("revision"), 10, 64)
-	if err != nil || revision < 1 || !cloudflareapi.ValidKVPrefix(query.Get("prefix")) || !cloudflareapi.ValidKVCursor(query.Get("cursor")) || (action == "value" || action == "download") && !cloudflareapi.ValidKVKey(query.Get("key")) {
+	if err != nil || revision < 1 || !cloudflareapi.ValidKVPrefix(query.Get("prefix")) || !cloudflareapi.ValidKVCursor(query.Get("cursor")) || (action == "value" || action == "edit" || action == "download") && !cloudflareapi.ValidKVKey(query.Get("key")) {
 		errorResponse(w, cloudflareapi.ErrKVInput)
 		return
 	}
@@ -44,6 +48,15 @@ func (s *Server) kvContentAPI(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	defer s.resourceContentMu.Unlock()
+	if action == "edit" {
+		value, err := s.App.Apps.ReadKVEditor(ctx, parts[1], parts[4], revision, query.Get("key"))
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, 200, value)
+		return
+	}
 	var data []byte
 	filename, contentType := "kv-value.bin", "application/octet-stream"
 	if action == "export" {

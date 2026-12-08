@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Download, Eye, FileArchive, RefreshCw, Search, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ArrowLeft, ArrowRight, Download, Eye, FileArchive, Plus, Pencil, Trash2, Upload, RefreshCw, Search, X } from '@lucide/vue'
 import { api } from '../api'
 import { notify, reportError } from '../feedback'
-import { downloadKVContent, type KVKey, type KVKeysPage, type KVValuePreview } from '../kvContent'
+import { downloadKVContent, type KVInputValue, type KVKey, type KVKeysPage, type KVValuePreview } from '../kvContent'
 import type { ManagedResource } from '../appTypes'
+import type { Task } from '../types'
+import ResourceKVMutationPane from './ResourceKVMutationPane.vue'
 
-const props = defineProps<{ accountId: string; entry: ManagedResource }>()
-const emit = defineEmits<{ busy: [value: boolean] }>()
+const props = defineProps<{ accountId: string; entry: ManagedResource; tasks: Task[]; disabled?: boolean }>()
+const emit = defineEmits<{ busy: [value: boolean]; changed: [task: Task, message: string]; reload: [] }>()
+const mutation = ref<'write' | 'delete' | 'import'>(), initial = ref<KVInputValue>(), mutationBusy = ref(false)
 const prefix = ref(''), appliedPrefix = ref(''), cursors = ref<string[]>([]), currentCursor = ref(''), nextCursor = ref('')
 const items = ref<KVKey[]>([]), selected = ref<KVKey>(), value = ref<KVValuePreview>(), loaded = ref(false), operation = ref('')
-const busy = computed(() => !!operation.value)
+const busy = computed(() => !!operation.value || mutationBusy.value)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/resources/managed/${encodeURIComponent(props.entry.id)}/kv`
 let controller: AbortController | undefined, disposed = false
 watch(busy, next => emit('busy', next), { immediate: true })
@@ -54,19 +57,34 @@ async function download(key?: KVKey) {
   })
 }
 function expires(value?: number) { return value === undefined ? '无过期时间' : new Date(value * 1000).toLocaleString() }
-onMounted(() => list('refresh'))
+function openMutation(mode: 'write' | 'delete' | 'import', key?: KVKey) {
+  if (busy.value || props.entry.kvIntent) return
+  initial.value = key ? { key: key.name, data: '', encoding: 'utf8', metadataJSON: 'null' } : undefined
+  mutation.value = mode
+}
+async function edit(key: KVKey) {
+  await run('正在读取完整键值和元数据', async signal => {
+    const result = await api<KVInputValue>(`${base}/edit?${query({ key: key.name })}`, 'GET', undefined, undefined, signal)
+    if (!disposed && !signal.aborted) { initial.value = result; mutation.value = 'write' }
+  })
+}
+function closeMutation() { mutation.value = undefined; initial.value = undefined }
+watch(() => props.entry.revision, async () => { await nextTick(); if (!disposed && !mutation.value && !props.entry.kvIntent) void list('refresh') })
+onMounted(() => { if (!props.entry.kvIntent) void list('refresh') })
 onUnmounted(() => { disposed = true; controller?.abort(); emit('busy', false) })
 </script>
 
 <template>
   <div class="form-stack kv-content">
+    <ResourceKVMutationPane v-if="mutation || entry.kvIntent" :account-id="accountId" :entry="entry" :mode="mutation || entry.kvIntent!.mode" :initial="initial" :tasks="tasks" :disabled="disabled" @busy="mutationBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="emit('reload')" @close="closeMutation"/>
+    <template v-else>
     <template v-if="!selected">
     <form class="row kv-filter" @submit.prevent="list('search')">
       <label>键名前缀<input v-model="prefix" aria-label="键名前缀" autocomplete="off" spellcheck="false" :disabled="busy"/></label>
       <button type="submit" class="icon-button quiet" aria-label="筛选键" title="筛选键" :disabled="busy"><Search :size="18"/></button>
       <button type="button" class="icon-button quiet" aria-label="刷新键列表" title="刷新键列表" :disabled="busy" @click="list('refresh')"><RefreshCw :size="18"/></button>
     </form>
-    <div class="section-title"><p class="meta kv-key">当前范围：{{ loaded ? (appliedPrefix || '整个命名空间') : '尚未读取' }}</p><button type="button" class="quiet" :disabled="busy || !loaded" @click="download()"><FileArchive :size="17"/>导出 ZIP</button></div>
+    <div class="section-title"><p class="meta kv-key">当前范围：{{ loaded ? (appliedPrefix || '整个命名空间') : '尚未读取' }}</p><div class="row"><button type="button" class="quiet" :disabled="busy" @click="openMutation('write')"><Plus :size="17"/>新建键</button><button type="button" class="quiet" :disabled="busy" @click="openMutation('import')"><Upload :size="17"/>导入 ZIP</button><button type="button" class="quiet" :disabled="busy || !loaded" @click="download()"><FileArchive :size="17"/>导出 ZIP</button></div></div>
     <div class="table-scroll"><table class="kv-table"><thead><tr><th>键名</th><th>过期时间</th><th>操作</th></tr></thead><tbody>
       <tr v-for="item in items" :key="item.name"><td class="mono"><span class="kv-name" :title="item.name">{{ item.name }}</span></td><td>{{ expires(item.expiration) }}</td><td><div class="row"><button type="button" class="icon-button quiet" :aria-label="`查看键 ${item.name}`" title="查看键值" :disabled="busy" @click="read(item)"><Eye :size="18"/></button><button type="button" class="icon-button quiet" :aria-label="`下载键 ${item.name}`" title="下载原始值" :disabled="busy" @click="download(item)"><Download :size="18"/></button></div></td></tr>
       <tr v-if="!items.length"><td colspan="3" class="meta">{{ busy ? '正在读取' : loaded ? '当前页没有键' : '尚未读取键列表' }}</td></tr>
@@ -76,12 +94,14 @@ onUnmounted(() => { disposed = true; controller?.abort(); emit('busy', false) })
     <div v-else class="form-stack">
       <div class="section-title"><button type="button" class="quiet" :disabled="busy" @click="selected = undefined; value = undefined"><ArrowLeft :size="17"/>返回键列表</button><div class="row"><button type="button" class="icon-button quiet" aria-label="下载当前键值" title="下载原始值" :disabled="busy" @click="download(selected)"><Download :size="18"/></button><button type="button" class="icon-button quiet" aria-label="重新读取键值" title="重新读取键值" :disabled="busy" @click="read(selected)"><RefreshCw :size="18"/></button></div></div>
       <h3 class="subsection-title kv-key">{{ selected.name }}</h3>
+      <div class="row"><button type="button" class="quiet" :disabled="busy" @click="edit(selected)"><Pencil :size="17"/>编辑完整键值</button><button type="button" class="quiet danger" :disabled="busy" @click="openMutation('delete',selected)"><Trash2 :size="17"/>删除键</button></div>
       <template v-if="value"><p class="meta">{{ value.size.toLocaleString() }} 字节 · {{ value.encoding === 'utf8' ? 'UTF-8 文本' : 'Base64 二进制' }} · {{ expires(value.expiration) }}</p><p v-if="value.truncated" class="notice">仅预览前 64 KiB，下载文件包含完整原始值。</p><pre class="kv-value" tabindex="0">{{ value.data || '（空值）' }}</pre><p class="meta mono kv-key">SHA256 {{ value.sha256 }}</p></template>
       <p v-else class="meta">{{ busy ? '正在读取键值' : '尚未读取键值，可重新读取' }}</p>
       <template v-if="selected.metadata !== undefined"><h3 class="subsection-title">列表元数据</h3><pre class="kv-value" tabindex="0">{{ JSON.stringify(selected.metadata, null, 2) }}</pre></template>
     </div>
     <p v-if="!selected" class="meta">ZIP 包含当前前缀下所有分页的数据，最多 1000 个键、64 MiB 原始值。KV 采用最终一致性，列表元数据与值分别读取；导出不是同一时刻的快照，也不属于面板配置备份。</p>
     <div v-if="busy" class="section-title"><p class="meta" role="status">{{ operation }}</p><button type="button" class="quiet" @click="controller?.abort()"><X :size="17"/>取消读取</button></div>
+    </template>
   </div>
 </template>
 

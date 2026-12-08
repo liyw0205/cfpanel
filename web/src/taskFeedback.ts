@@ -17,6 +17,7 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'apps.resources.kv.write': '写入 KV 键值', 'apps.resources.kv.delete': '删除 KV 键', 'apps.resources.kv.import': '导入 KV 数据', 'apps.resources.kv.resolve': '核验 KV 数据变更',
   'apps.source.github': '导入 GitHub 源码',
   'apps.source.build': '源码独立构建',
   'apps.resources.create': '新建云端资源', 'apps.resources.resolve': '核验云端资源',
@@ -91,6 +92,11 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.kind.startsWith('apps.resources.kv.')) {
+    if (task.result?.kvVerified === true) return { kind: 'status', message: `${name}成功，当前键状态已核验。` }
+    if (task.result?.acceptedUnchecked === true) return { kind: 'alert', message: '已接受未核验的 KV 结果，仅解除本地操作锁；未重复写入，不表示变更成功。' }
+    if (task.result?.verifyRequired === true) return { kind: 'alert', message: 'KV 数据变更结果仍待核验，请在 KV 内容中只读核验；不会重复写入，详情见应用日志。' }
+  }
   if (task.kind.startsWith('apps.resources.')) {
     if (task.result?.resourceDeleted === true) return { kind: 'status', message: '云端资源删除并核验成功。' }
     if (task.result?.acceptedPresent === true) return { kind: 'status', message: '资源仍存在的状态接受成功，未重复删除；再次删除需重新预览。' }

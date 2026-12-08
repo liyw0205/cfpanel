@@ -56,10 +56,17 @@ func ResourceCreatePath(id string) string {
 
 func IsResourceCreatePath(name string) bool { return resourceCreatePathPattern.MatchString(name) }
 
+const ResourceFileLimit = 1 << 20
+
 func ParseResourceCreateFile(name string, data []byte) (ResourceCreateFile, error) {
 	var file ResourceCreateFile
-	if !IsResourceCreatePath(name) || len(data) > 256<<10 || json.Unmarshal(data, &file) != nil || file.Schema != 1 && file.Schema != 2 || file.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(file.ProfileID) || ResourceCreatePath(file.ProfileID) != name || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || len(file.Items) > maxResourceCreates || file.Schema == 1 && file.Resources != nil || !validManagedResources(file.Resources) {
+	if !IsResourceCreatePath(name) || len(data) > ResourceFileLimit || json.Unmarshal(data, &file) != nil || file.Schema < 1 || file.Schema > 3 || file.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(file.ProfileID) || ResourceCreatePath(file.ProfileID) != name || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || len(file.Items) > maxResourceCreates || file.Schema == 1 && file.Resources != nil || !validManagedResources(file.Resources) {
 		return file, ErrResourceCreateFile
+	}
+	for _, resource := range file.Resources {
+		if resource.KV != nil && file.Schema < 3 {
+			return file, ErrResourceCreateFile
+		}
 	}
 	seen, names := map[string]bool{}, map[string]bool{}
 	for _, item := range file.Items {
@@ -69,7 +76,7 @@ func ParseResourceCreateFile(name string, data []byte) (ResourceCreateFile, erro
 		}
 		seen[item.TaskID], names[key] = true, true
 		if item.RemoteCreatedAt != "" {
-			if _, err := time.Parse(time.RFC3339Nano, item.RemoteCreatedAt); err != nil || file.Schema != 2 || item.Type != "r2_bucket" || item.ResourceID == "" {
+			if _, err := time.Parse(time.RFC3339Nano, item.RemoteCreatedAt); err != nil || file.Schema < 2 || item.Type != "r2_bucket" || item.ResourceID == "" {
 				return file, ErrResourceCreateFile
 			}
 		}
@@ -83,7 +90,7 @@ func (m *Manager) resourceCreates(id string) (ResourceCreateFile, error) {
 		return ResourceCreateFile{}, ErrInput
 	}
 	name := ResourceCreatePath(id)
-	data, err := m.Store.Read(name, 256<<10)
+	data, err := m.Store.Read(name, ResourceFileLimit)
 	if errors.Is(err, os.ErrNotExist) {
 		return ResourceCreateFile{Schema: 1, ProfileID: id, AccountID: profile.AccountID, Items: []ResourceCreateIntent{}}, nil
 	}
@@ -206,7 +213,7 @@ func (m *Manager) CreateResource(ctx context.Context, id string, request Resourc
 			return err
 		}
 		file.Items = append(file.Items, intent)
-		file.Schema = 2
+		file.Schema = max(file.Schema, 2)
 		if err := m.saveResourceFile(file); err != nil {
 			return err
 		}
@@ -343,6 +350,9 @@ func (m *Manager) HasPendingResourceCreates() error {
 			return ErrResourceCreatePending
 		}
 		for _, resource := range file.Resources {
+			if resource.KV != nil {
+				return ErrKVMutationPending
+			}
 			if resource.Delete != nil {
 				return ErrResourceDeletePending
 			}

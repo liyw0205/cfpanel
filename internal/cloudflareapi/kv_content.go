@@ -15,7 +15,7 @@ import (
 const KVPageSize = 100
 const KVValueLimit = 25 << 20
 
-var ErrKVInput = errors.New("KV 键名、前缀或分页参数无效")
+var ErrKVInput = errors.New("KV 键名、前缀、值、元数据或分页参数无效")
 var ErrKVValueLimit = errors.New("KV 值超出读取或导出大小限制，请缩小导出前缀范围")
 
 type KVKey struct {

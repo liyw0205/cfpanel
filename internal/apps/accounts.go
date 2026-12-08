@@ -62,6 +62,7 @@ type Manager struct {
 	BeforeWorkerResources   func() error
 	BeforeResourceCreate    func() error
 	BeforeResourceInventory func() error
+	BeforeKVWrite           func() error
 	BeforeWorkerAccess      func() error
 	BeforeWorkerDelete      func() error
 	BeforeWorkerDeletePlan  func() error

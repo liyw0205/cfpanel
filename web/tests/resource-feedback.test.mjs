@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { createTaskFeedbackTracker, taskCategory } from '../src/taskFeedback.ts';
 
 const feedback = (kind, result, state = 'succeeded') => createTaskFeedbackTracker().accept({ taskId: 'fixture', kind, state, result });
+test('KV unknown and accepted results never claim resource creation or verified success', () => {
+  for (const action of ['write', 'delete', 'import', 'resolve']) {
+    const kind = `apps.resources.kv.${action}`;
+    assert.equal(taskCategory(kind), 'applications');
+    assert.match(feedback(kind, { kvVerified: true }).message, /当前键状态已核验/);
+    const unknown = feedback(kind, { verifyRequired: true }, 'failed');
+    assert.match(unknown.message, /KV 数据变更.*只读核验.*不会重复写入/);
+    assert.doesNotMatch(unknown.message, /资源新建/);
+    const accepted = feedback(kind, { acceptedUnchecked: true });
+    assert.equal(accepted.kind, 'alert');
+    assert.match(accepted.message, /不表示变更成功/);
+  }
+});
 test('resource deletion distinguishes verified, unresolved and acknowledged outcomes', () => {
   for (const kind of ['apps.resources.delete', 'apps.resources.verify']) {
     assert.equal(taskCategory(kind), 'applications');

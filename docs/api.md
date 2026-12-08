@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.44.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.45.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -179,6 +179,10 @@ URI 请求示例：
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/value` | revision、key；返回 size、encoding（utf8/base64）、data、truncated、sha256、可选 expiration；原值最多25 MiB，预览最多64 KiB |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/download` | revision、key；附件下载完整原始值，固定 kv-value.bin，不根据键名生成文件路径 |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/export` | revision、可选 prefix；完整分页读取后返回 ZIP，最多1000键/64 MiB原始值/两分钟，不返回部分压缩包。manifest.json 保存原始元数据/过期时间/摘要及读取时间，values/ 保存原始字节；atomicSnapshot=false，最终一致性不保证原子快照。内容只读且不持久保存，不属于配置备份；同一面板同时仅处理一个值读取或导出，忙时429 |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/edit` | revision、key；返回完整 key、encoding、data、metadataJSON 字符串及可选 expiration，不使用截断预览，元数据数字不经过 JS Number 转换 |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/kv/preview` | 只读预览 KVMutationRequest，返回 fingerprint、requestSha256、current、targets、skipped、overwrite、bytes；两分钟上限 |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/kv/apply` | 同一草稿及预览 fingerprint、confirmName、confirmDataLoss: true；覆盖时另需 confirmOverwrite: true。返回 `202 Task`，kind 为 apps.resources.kv.write/delete/import |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/kv/resolve` | revision、operationId、confirmName，可选 acceptUnchecked: true；只读核验所有目标或明确解除本地意图，返回 `202 Task`，kind 为 apps.resources.kv.resolve |
 | `POST /api/apps/accounts/{id}/resources/register` | provider、type、resourceId、jurisdiction、confirmName；读取云端元数据后仅关联本机记录，ownership 为 referenced，不授予删除权，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/preview` | 当前 revision；核验身份并扫描引用，task.result.preview 包含 record、remote、references、blockers、scanComplete、fingerprint、checkedAt；只读云端，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/delete` | revision、confirmName、最新 preview 的 fingerprint、confirmDataLoss: true、confirmScope: true；重新预览通过后保存意图，仅一次 DELETE，完整列表核验不存在才成功，返回 `202 Task` |
@@ -218,6 +222,10 @@ URI 请求示例：
 资源删除独立于应用删除，仅允许有确证创建归属、身份未变且无引用的资源。扫描使用当前账号 Workers 和 Pages 两套有效 Token，包含 Worker 设置及全部可读版本、Pages 双环境配置；公开 API 不能证明 Functions 历史绑定完整时阻止删除。confirmScope 要求用户确认 Token 覆盖账号全部应用、没有其他使用方或并行发布，列表不能自行证明权限全范围。R2 以名称、管辖区域和原始创建时间核对代际，不清空非空桶。缺权限、未读完分页、身份漂移及未决应用操作均阻止写入。
 
 删除结果包含 entryId、verifyRequired，可包含 resourceDeleted、outcome（absent/present/replaced）及 acceptedPresent。响应丢失、404、重启或核验失败保留 deleteIntent，不重放 DELETE。本机解除结果为 forgotten: true；资源新建成功移除原意图与新增归属是同次原子写入，最多 256 条资源记录，首次写入升级 config schema 28 / 资源清单 schema 2。配置备份包含清单和意图，不包含资源数据；当前未决资源删除拒绝恢复覆盖。旧版创建记录不追溯认定归属，没有原始 R2 创建时间的记录不授予删除权。
+
+`KVMutationRequest` 必填 revision、mode。write 传单个 `values: [{key, encoding: "utf8"或"base64", data, metadataJSON, expiration?}]`；delete 传单个 `keys: ["key"]`；import 用 multipart 的 request 字段传 JSON 参数、file 字段传 CFPanel KV 导出 ZIP，预览及提交均上传同一文件。import 可传 skipExpired: true 跳过已过期或剩余不足60秒的键；所有键都跳过时拒绝空操作。其他模式不得附带导入文件或 skipExpired。
+
+单值25MiB、元数据1024字节；import 最多1000键/64MiB原始值/72MiB ZIP。写前校验内容和Token指纹，保存 config29/资源清单3 的 kvIntent，随后只发一个bulk请求，不重放或自动分批。持久意图只有任务ID、模式、键名、目标摘要和过期时间；请求身份仅保存散列。成功结果 kvVerified: true；未知 verifyRequired: true，可有 matched 数量；明确接受返回 acceptedUnchecked: true，不表示成功。KV最终一致且bulk非事务，当前内容全部匹配才清除意图。资源清单单文件上限1MiB，备份其他文件限制不变；未决kvIntent阻止删除、解除和恢复覆盖，恢复后只读核验。
 
 带 `services` 的全局保存任务结果包含 `saved`、实际可用的 `services`、`invalidToken`、`checks`、`readAccessVerified` 与 `writeAccessVerified: false`。`checks` 逐项记录 `service`、`state`（`verified` / `denied` / `invalid` / `unavailable`）及去敏 `message`。新 Token 验证全部所选范围；留空保存只核验新启用范围或变更后的验证账号。明确拒绝某些服务而其他服务可用时任务成功，只保存可用范围。所有服务拒绝、Token 无效或任何服务暂时无法验证时任务失败，`saved: false`，原配置不变；失败结果里的 `services` 只是本次确认可用的候选，不是已保存范围。网络、限流、资源不存在及不完整响应不自动认定为权限不足。
 

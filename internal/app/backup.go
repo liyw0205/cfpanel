@@ -57,7 +57,7 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	for name, data := range normalized {
 		if apps.IsResourceCreatePath(name) {
 			file, err := apps.ParseResourceCreateFile(name, data)
-			if err != nil || cfg.SchemaVersion < 25 || file.Schema == 2 && cfg.SchemaVersion < 28 || file.AccountID != profileIdentities[file.ProfileID] {
+			if err != nil || cfg.SchemaVersion < 25 || file.Schema >= 2 && cfg.SchemaVersion < 28 || file.Schema >= 3 && cfg.SchemaVersion < 29 || file.AccountID != profileIdentities[file.ProfileID] {
 				return nil, backup.ErrInvalid
 			}
 		}

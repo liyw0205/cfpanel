@@ -20,7 +20,7 @@ const loading = ref(false), candidateLoading = ref(false), submitting = ref(fals
 const entry = computed(() => items.value.find(item => item.id === selected.value))
 const resource = computed(() => candidates.value.find(item => item.id === candidate.value))
 const busy = computed(() => loading.value || candidateLoading.value || submitting.value || pending.value || contentBusy.value)
-const deletable = computed(() => !!entry.value && !entry.value.deleteIntent && preview.value?.record.id === entry.value.id && preview.value.record.revision === entry.value.revision && preview.value.scanComplete && !preview.value.blockers.length)
+const deletable = computed(() => !!entry.value && !entry.value.deleteIntent && !entry.value.kvIntent && preview.value?.record.id === entry.value.id && preview.value.record.revision === entry.value.revision && preview.value.scanComplete && !preview.value.blockers.length)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/resources`
 const controller = new AbortController(), handled = new Set<string>()
@@ -99,7 +99,7 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
     <EditorDialog :title="contentOpen && entry ? `KV 内容 · ${entry.resource.name}` : '云端资源管理'" :busy="busy" wide @close="emit('close')">
       <div v-if="contentOpen && entry" class="form-stack">
         <div class="row"><button type="button" class="quiet" :disabled="busy" @click="contentOpen = false"><ArrowLeft :size="17"/>返回资源管理</button></div>
-        <ResourceKVPane :key="`${entry.id}:${entry.revision}`" :account-id="accountId" :entry="entry" @busy="contentBusy = $event"/>
+        <ResourceKVPane :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
       </div>
       <div v-else class="form-stack resource-manager">
         <div class="section-title"><div class="tunnel-modes" role="tablist" aria-label="资源管理视图"><button role="tab" type="button" :aria-selected="mode === 'list'" :class="{selected:mode === 'list'}" :disabled="busy" @click="mode = 'list'; confirmation = ''">资源记录</button><button role="tab" type="button" :aria-selected="mode === 'register'" :class="{selected:mode === 'register'}" :disabled="busy" @click="mode = 'register'; selected = ''; confirmation = ''">关联已有资源</button></div><div class="row"><button type="button" class="quiet" :disabled="busy || disabled" @click="creating = true"><Plus :size="17"/>新建资源</button><button type="button" class="icon-button quiet" title="刷新资源记录" aria-label="刷新资源记录" :disabled="busy" @click="load"><RefreshCw :size="18"/></button></div></div>
@@ -116,7 +116,8 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
               <div v-if="preview.references.length" class="table-scroll"><table><thead><tr><th>应用</th><th>环境或版本</th><th>绑定</th></tr></thead><tbody><tr v-for="(reference,index) in preview.references" :key="index"><td>{{ reference.provider }} · {{ reference.application }}</td><td>{{ reference.versionId || reference.environment }}</td><td>{{ reference.binding }}</td></tr></tbody></table></div>
               <p v-else class="meta">暂无已发现的引用</p>
             </template>
-            <fieldset class="settings-fields form-stack" :disabled="busy || disabled">
+            <p v-if="entry.kvIntent" class="notice">KV 数据变更待核验，请打开 KV 内容处理。</p>
+            <fieldset class="settings-fields form-stack" :disabled="busy || disabled || !!entry.kvIntent">
               <label>输入完整资源名称确认<input v-model="confirmation" autocomplete="off" spellcheck="false"/></label>
               <template v-if="entry.deleteIntent">
                 <p class="notice">删除结果待核验，不会自动重试 DELETE。</p>

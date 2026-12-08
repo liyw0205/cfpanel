@@ -14,7 +14,7 @@ func TestResourceCreateJournalValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, mutate := range []func(*ResourceCreateFile){
-		func(f *ResourceCreateFile) { f.Schema = 3 }, func(f *ResourceCreateFile) { f.AccountID = "bad" }, func(f *ResourceCreateFile) { f.ProfileID = strings.Repeat("c", 32) },
+		func(f *ResourceCreateFile) { f.Schema = 4 }, func(f *ResourceCreateFile) { f.AccountID = "bad" }, func(f *ResourceCreateFile) { f.ProfileID = strings.Repeat("c", 32) },
 		func(f *ResourceCreateFile) { f.Items = append(f.Items, f.Items[0]) }, func(f *ResourceCreateFile) { f.Items[0].ResourceID = "bad" },
 		func(f *ResourceCreateFile) { f.Items[0].Provider = "dns" }, func(f *ResourceCreateFile) { f.Items[0].CreatedAt = time.Time{} },
 		func(f *ResourceCreateFile) { f.Items[0].Jurisdiction = "eu" },
