@@ -9,6 +9,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [Cloudflare 授权](usage.md#cloudflare-授权)：多账号浏览器授权、证书导入与全局 API Token。
 - [DNS 管理](usage.md#dns-管理)：可访问区域和 DNS 记录的分页查看与管理。
 - [应用管理](usage.md#应用管理)：全局/单独 API Token、Worker 部署/配置/分步删除与历史快照、资源绑定、域名、路由及 workers.dev。
+- [Worker 服务绑定](usage.md#worker-服务绑定)：当前账号目标选择、创建/更换/解除、命名入口与历史配置草稿。
 - [GitHub 上游更新](usage.md#github-上游更新)：关联来源自动检查、结果缓存、发布说明和固定提交构建入口。
 - [云端资源管理](usage.md#云端资源管理)：KV/D1/R2 归属记录、已有资源关联、共享引用扫描及独立安全删除。
 - [R2 对象浏览与导出](usage.md#r2-对象浏览与导出)：前缀分页、元数据、原始下载与独立 ZIP 导出。
@@ -29,6 +30,8 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
+- [v0.53.0 更新日志](releases/v0.53.0.md)：Worker 服务绑定创建、编辑、解除及历史草稿。
+- [v0.52.0 更新日志](releases/v0.52.0.md)：Worker 脚本设置编辑及支持字段历史草稿。
 - [v0.51.0 更新日志](releases/v0.51.0.md)：Worker 请求、错误、CPU 耗时与趋势监控。
 - [v0.50.0 更新日志](releases/v0.50.0.md)：GitHub 上游提醒、提交比较和源码构建衔接。
 - [v0.49.0 更新日志](releases/v0.49.0.md)：R2 对象上传、覆盖、删除、ZIP 导入和逐对象恢复。

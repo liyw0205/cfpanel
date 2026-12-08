@@ -1,3 +1,5 @@
+import { workerServiceHistoryDraft } from './workerServices.mjs'
+
 export function workerCompatibilityError(value) {
   if (!value || typeof value.date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(value.date)) return '请选择有效的兼容日期'
   const date = new Date(`${value.date}T00:00:00Z`)
@@ -78,9 +80,12 @@ export function createWorkerHistoryDraft(current, settings) {
   for (const binding of historical.values()) {
     const existing = online.get(binding.name)
     if (binding.type === 'plain_text' && !existing) bindings.push({ name: binding.name, type: 'plain_text', action: 'set', value: binding.text, existing: false })
-    else if (!existing || existing.type !== binding.type) skipped.add(binding.name)
+    else if (binding.type !== 'service' && (!existing || existing.type !== binding.type)) skipped.add(binding.name)
   }
   if (bindings.filter(row => row.action !== 'keep').length > 100) invalid()
   const scriptSettings = historyScriptSettings(settings, skipped)
-  return { bindings, compatibility: { date: compatibility.date, flags: [...compatibility.flags] }, scriptSettings, skipped: [...skipped] }
+  const services = workerServiceHistoryDraft(current, settings.bindings)
+  for (const name of services.skipped) skipped.add(name)
+  if (bindings.filter(row => row.action !== 'keep').length + services.rows.filter(row => row.action !== 'keep').length > 100) invalid()
+  return { bindings, services: services.rows, compatibility: { date: compatibility.date, flags: [...compatibility.flags] }, scriptSettings, skipped: [...skipped] }
 }

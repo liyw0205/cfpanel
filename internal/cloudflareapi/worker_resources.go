@@ -272,6 +272,11 @@ func (c *Client) VerifyWorkerResources(ctx context.Context, token, accountID str
 func uploadBindingMetadata(binding UploadBinding) map[string]string {
 	value := map[string]string{"name": binding.Name, "type": binding.Type}
 	switch binding.Type {
+	case "service":
+		value["service"] = binding.Service
+		if binding.Entrypoint != "" {
+			value["entrypoint"] = binding.Entrypoint
+		}
 	case "kv_namespace":
 		value["namespace_id"] = binding.Resource
 	case "d1":
@@ -288,6 +293,12 @@ func uploadBindingMetadata(binding UploadBinding) map[string]string {
 }
 
 func validUploadBinding(binding UploadBinding) bool {
+	if binding.Type == "service" {
+		return binding.Value == "" && binding.Resource == "" && binding.Jurisdiction == "" && ValidWorkerService(binding.Service, binding.Entrypoint)
+	}
+	if binding.Service != "" || binding.Entrypoint != "" {
+		return false
+	}
 	if IsWorkerResource(binding.Type) {
 		return binding.Value == "" && ValidResourceReference(binding.Type, binding.Resource, binding.Jurisdiction)
 	}

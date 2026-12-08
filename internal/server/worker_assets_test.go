@@ -74,15 +74,20 @@ func TestWorkerAssetsZIPPreviewRequiresSessionAndCSRF(t *testing.T) {
 
 func TestWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T) {
 	for _, built := range []bool{false, true} {
-		t.Run(fmt.Sprint("source-build-", built), func(t *testing.T) { testWorkerAssetsCreationUpdateAndBackupRecovery(t, built) })
+		for _, services := range []bool{false, true} {
+			t.Run(fmt.Sprint("source-build-", built, "-services-", services), func(t *testing.T) { testWorkerAssetsCreationUpdateAndBackupRecovery(t, built, services) })
+		}
 	}
 }
 
-func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built bool) {
+func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built, services bool) {
 	a, s, cookie, csrf := testServer(t)
 	expectedRecordSchema, expectedConfigSchema := 8, 21
 	if built {
 		expectedRecordSchema, expectedConfigSchema = 12, 27
+	}
+	if services {
+		expectedRecordSchema, expectedConfigSchema = 13, 32
 	}
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
@@ -198,6 +203,9 @@ func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built bool) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/scripts"):
 			items := []map[string]any{}
+			if services {
+				items = append(items, map[string]any{"id": "internal-api", "has_modules": true})
+			}
 			if version > 0 {
 				items = append(items, map[string]any{"id": name, "has_modules": true, "has_assets": true, "etag": fmt.Sprintf("etag-%d", version)})
 			}
@@ -236,6 +244,9 @@ func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built bool) {
 		return waitForTask(t, a.Tasks, task.ID)
 	}
 	create := map[string]any{"name": name, "confirmName": name, "source": source, "compatibilityDate": "2026-01-01", "bindings": []cloudflareapi.UploadBinding{{Name: "MODE", Type: "plain_text", Value: "production"}}, "assets": assets}
+	if services {
+		create["bindings"] = append(create["bindings"].([]cloudflareapi.UploadBinding), cloudflareapi.UploadBinding{Name: "API", Type: "service", Service: "internal-api"})
+	}
 	if built {
 		bundle := cloudflareapi.SingleWorkerBundle("index.js", source)
 		receipt := buildReceiptFixture("workers", sourcebuild.WorkerArtifactHash(cloudflareapi.WorkerBundleHash(bundle), &assets))

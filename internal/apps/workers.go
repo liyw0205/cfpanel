@@ -74,6 +74,8 @@ type WorkerBindingIntent struct {
 	ValueSHA256  string `json:"valueSha256,omitempty"`
 	Resource     string `json:"resource,omitempty"`
 	Jurisdiction string `json:"jurisdiction,omitempty"`
+	Service      string `json:"service,omitempty"`
+	Entrypoint   string `json:"entrypoint,omitempty"`
 }
 
 func RecordPath(profileID, provider, name string) string {
@@ -107,7 +109,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 12) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 13) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -119,6 +121,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		}
 		assetBindings := 0
 		for _, binding := range record.Intent.Bindings {
+			if binding.Type == "service" && record.Schema < 13 {
+				return Record{}, ErrRecord
+			}
 			if binding.Type == "assets" && (record.Schema < 8 || record.Intent.Assets == nil || binding.Name != record.Intent.Assets.Binding) {
 				return Record{}, ErrRecord
 			}
@@ -599,6 +604,9 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 	if err := m.Client.VerifyWorkerResources(ctx, credential.Token, profile.AccountID, bindings); err != nil {
 		return Record{}, err
 	}
+	if err := m.Client.VerifyWorkerServices(ctx, credential.Token, profile.AccountID, bindings); err != nil {
+		return Record{}, err
+	}
 	assetsJWT := ""
 	if assets != nil {
 		assetsJWT, err = m.Client.UploadWorkerAssets(ctx, credential.Token, profile.AccountID, name, *assets, func(done, total int) error {
@@ -617,9 +625,10 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 			}
 		}
 	}
-	hasResources := false
+	hasResources, hasServices := false, false
 	for _, binding := range bindings {
 		hasResources = hasResources || cloudflareapi.IsWorkerResource(binding.Type)
+		hasServices = hasServices || binding.Type == "service"
 	}
 	var saved Record
 	m.mu.Lock()
@@ -659,6 +668,11 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 				return err
 			}
 		}
+		if hasServices && m.BeforeWorkerServices != nil {
+			if err := m.BeforeWorkerServices(); err != nil {
+				return err
+			}
+		}
 		if err := run.Phase("uploading_worker", false); err != nil {
 			return err
 		}
@@ -671,9 +685,12 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 		if hasResources {
 			saved.Schema = 5
 		}
+		if hasServices {
+			saved.Schema = max(saved.Schema, 13)
+		}
 		if assets != nil {
 			summary := cloudflareapi.SummarizeWorkerAssets(*assets)
-			saved.Schema, saved.Intent.Assets = 8, &summary
+			saved.Schema, saved.Intent.Assets = max(saved.Schema, 8), &summary
 			if assets.Binding != "" {
 				saved.Intent.Bindings = append(saved.Intent.Bindings, WorkerBindingIntent{Name: assets.Binding, Type: "assets"})
 			}
@@ -820,6 +837,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 13 && m.BeforeWorkerServices != nil {
+			if err := m.BeforeWorkerServices(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -887,7 +909,7 @@ func makeWorkerIntent(source, compatibilityDate string, flags []string, bindings
 	sourceHash := sha256.Sum256([]byte(source))
 	intent := WorkerIntent{SourceSHA256: fmt.Sprintf("%x", sourceHash), CompatibilityDate: compatibilityDate, CompatibilityFlags: append([]string(nil), flags...), Bindings: make([]WorkerBindingIntent, 0, len(bindings))}
 	for _, binding := range bindings {
-		item := WorkerBindingIntent{Name: binding.Name, Type: binding.Type, Resource: binding.Resource, Jurisdiction: binding.Jurisdiction}
+		item := WorkerBindingIntent{Name: binding.Name, Type: binding.Type, Resource: binding.Resource, Jurisdiction: binding.Jurisdiction, Service: binding.Service, Entrypoint: binding.Entrypoint}
 		if binding.Type == "plain_text" {
 			valueHash := sha256.Sum256([]byte(binding.Value))
 			item.ValueSHA256 = fmt.Sprintf("%x", valueHash)
@@ -907,6 +929,15 @@ func validIntentBindings(bindings []WorkerBindingIntent) bool {
 			return false
 		}
 		seen[binding.Name] = true
+		if binding.Type == "service" {
+			if binding.ValueSHA256 != "" || binding.Resource != "" || binding.Jurisdiction != "" || !cloudflareapi.ValidWorkerService(binding.Service, binding.Entrypoint) {
+				return false
+			}
+			continue
+		}
+		if binding.Service != "" || binding.Entrypoint != "" {
+			return false
+		}
 		if binding.Type == "assets" {
 			if binding.ValueSHA256 != "" || binding.Resource != "" || binding.Jurisdiction != "" {
 				return false
@@ -955,6 +986,9 @@ func workerMatchesIntent(worker cloudflareapi.Worker, intent *WorkerIntent) bool
 			return false
 		}
 		if cloudflareapi.IsWorkerResource(expected.Type) && (actual.Resource != expected.Resource || actual.Jurisdiction != expected.Jurisdiction || !actual.ResourceEditable) {
+			return false
+		}
+		if expected.Type == "service" && (actual.Service != expected.Service || actual.Entrypoint != expected.Entrypoint || !actual.ServiceEditable) {
 			return false
 		}
 		if expected.Type == "plain_text" {

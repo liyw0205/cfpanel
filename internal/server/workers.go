@@ -63,7 +63,12 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 	bindingsForLog := make([]map[string]string, 0, len(body.Bindings))
 	for _, binding := range body.Bindings {
 		valueHash := sha256.Sum256([]byte(binding.Value))
-		bindingsForLog = append(bindingsForLog, map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:]), "resource": binding.Resource, "jurisdiction": binding.Jurisdiction})
+		item := map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:]), "resource": binding.Resource, "jurisdiction": binding.Jurisdiction}
+		if binding.Type == "service" {
+			item["service"] = binding.Service
+			item["entrypoint"] = binding.Entrypoint
+		}
+		bindingsForLog = append(bindingsForLog, item)
 	}
 	params := map[string]any{"name": body.Name, "sourceSha256": hex.EncodeToString(sourceHash[:]), "compatibilityDate": body.CompatibilityDate, "compatibilityFlags": body.CompatibilityFlags, "bindings": bindingsForLog}
 	params["sourceBuildId"] = body.SourceBuildID

@@ -180,6 +180,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := m.Client.VerifyWorkerResources(ctx, credential.Token, profile.AccountID, resourceUploads(request.Resources)); err != nil {
 		return *record, err
 	}
+	if err := m.Client.VerifyWorkerServices(ctx, credential.Token, profile.AccountID, serviceUploads(request.Services)); err != nil {
+		return *record, err
+	}
 	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
 	if err != nil {
 		return *record, err
@@ -217,6 +220,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		return *record, err
 	}
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 4), "deploying", run.ID()
+	if len(request.Services) > 0 {
+		record.Schema = max(record.Schema, 13)
+	}
 	if built != nil {
 		record.BuildSource, record.Schema = built, max(record.Schema, 11)
 	}

@@ -172,6 +172,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 422, "worker_bundle_invalid", err.Error()
 	case errors.Is(err, cloudflareapi.ErrWorkerResource):
 		status, code, message = 422, "worker_resource_invalid", err.Error()
+	case errors.Is(err, cloudflareapi.ErrWorkerService):
+		status, code, message = 422, "worker_service_invalid", err.Error()
 	case errors.Is(err, cloudflareapi.ErrResourceListIncomplete):
 		status, code, message = 502, "worker_resources_incomplete", err.Error()
 	case errors.Is(err, apps.ErrWorkerExists), errors.Is(err, apps.ErrWorkerPending):

@@ -53,3 +53,34 @@ func resourceUploads(changes []cloudflareapi.WorkerResourceChange) []cloudflarea
 	}
 	return items
 }
+
+func serviceUploads(changes []cloudflareapi.WorkerServiceChange) []cloudflareapi.UploadBinding {
+	items := []cloudflareapi.UploadBinding{}
+	for _, change := range changes {
+		if change.Action == "set" {
+			items = append(items, cloudflareapi.UploadBinding{Name: change.Name, Type: "service", Service: change.Service, Entrypoint: change.Entrypoint})
+		}
+	}
+	return items
+}
+
+func (m *Manager) ListWorkerServices(ctx context.Context, id string) ([]cloudflareapi.Application, error) {
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return nil, err
+	}
+	items, err := m.Client.ListApplications(ctx, credential.Token, profile.AccountID, "workers")
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	currentProfile, current, _, _, err := m.resolve(id)
+	if err != nil {
+		return nil, err
+	}
+	if currentProfile.AccountID != profile.AccountID || tokenFingerprint(current) != tokenFingerprint(credential) {
+		return nil, ErrRevision
+	}
+	return items, nil
+}

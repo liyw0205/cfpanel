@@ -196,6 +196,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/verify` | revision、confirmName，可选 acceptPresent: true；只读核验未决删除，明确接受仍存在后才解除意图，后续删除必须重新预览，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/forget` | revision、confirmName；仅解除本机记录，未决删除拒绝解除，不发送云请求，返回 `202 Task` |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
+| `GET /api/apps/accounts/{id}/worker-services` | 使用当前账号 Workers 有效 Token 完整读取目标 Worker 列表，返回 `{ "items": [...] }`，需登录且禁止缓存；不调用目标业务接口 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
 | `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改/删除前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含用途、身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
@@ -205,7 +206,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/refresh` | `{ "automatic": false }`；只读核验近期部署及未决回滚，返回 `202 Task`，不重发回滚 |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/rollback` | `confirmName`、本机 `revision`、最新部署 `fingerprint`、`targetVersionId`、可选 `confirmSecrets`。目标须来自近期部署且不是当前单版本 100% 部署；返回 `202 Task`。首次不得强制，只有此前收到同目标 Secret 不兼容拒绝后才接受 `confirmSecrets: true` |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/acknowledge` | `confirmName`、本机 `revision`、最新部署 `fingerprint`；仅接受当前同身份 Worker 的部署，解除未决回滚锁，不调用部署写接口 |
-| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组、可选 `resources` 资源绑定变更数组、`compatibility` 兼容配置及 `scriptSettings` 脚本设置；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
+| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组、可选 `resources` 资源绑定变更数组、`services` 服务绑定变更数组、`compatibility` 兼容配置及 `scriptSettings` 脚本设置；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
 | `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
@@ -264,13 +265,17 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 
 新建的 `bindings` 也支持 `{ "name": "DB", "type": "d1", "resource": "数据库 UUID" }`、`kv_namespace` 的 namespace ID、`r2_bucket` 的 bucket 名称及可选 `jurisdiction`，不得同时携带变量值。更新通过独立 `resources` 数组表达意图：添加/更换为 `{ "name": "DB", "type": "d1", "action": "set", "resource": "数据库 UUID" }`，解除为 `{ "name": "DB", "type": "d1", "action": "delete" }`，解除时不得携带 resource 或 jurisdiction。类型必须与已有绑定相同，名称不能与本次变量操作重复，不能覆盖其他类型或带未知扩展设置的绑定。新建时绑定总数、更新时变更总数均最多 100。
 
+新建 `bindings` 可传 `{ "name": "API", "type": "service", "service": "internal-api", "entrypoint": "Api" }`，不得携带 value/resource/jurisdiction。`entrypoint` 可省略或为空，使用默认入口。更新通过 `services` 传 `{ "name": "API", "action": "set", "service": "internal-api", "entrypoint": "Api" }`，解除为 `{ "name": "API", "action": "delete" }`，解除项不得携带目标或入口。名称须为1至64位字母、数字或下划线，不能以数字开头；入口使用相同规则。变量、资源、服务及 Assets 名称不可重复，更新变更合计最多100项。
+
+服务目标在当前账号的完整 Workers 列表中验证，仅读取元数据；解除不删除目标。旧式非空 environment、未知扩展或其他类型拒绝改写，未提交时按 strict inherit 原样保留。`worker.bindings` 返回 service、可选 entrypoint 和 serviceEditable，不返回扩展字段。服务变化纳入创建幂等身份、写前意图和设置摘要；首次写入至少 config32 / Worker13，旧格式备份携带新记录拒绝，未知结果只读核验不重放。目标无效或无法安全编辑为 `422 worker_service_invalid`（任务内失败归应用日志）。不包含 Pages 服务绑定及 Wrangler 自动映射。
+
 详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
 
 编辑和更新要求最近上传版本正以 100% 流量部署；草稿、分流或不支持的代码/设置返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。
 
 代码/变量/资源绑定更新还会先独立保存完整模块和可回读配置快照，保存失败不写远端。`history` 列表按新到旧返回，`id` 等于关联更新任务 ID；条目包含 `accountId`、`name`、`createdAt`、`versionId`、`deploymentId`、`fingerprint`、`bundleSha256`、`settingsSha256`、`moduleCount`、`hasAssets`、存储 JSON 的 `size` 和 `sha256`。该 SHA256 校验本机原始快照 JSON，不是导出 ZIP 的摘要。历史记录表示修改前状态，不等同任务成功。更新成功结果新增 `snapshotId`。
 
-历史详情含源码和普通/JSON 等可回读配置，仅 `secret_text`/`secret_key` 绑定移除原值；不得放入任务/SSE或浏览器持久缓存。ZIP 含模块类型/入口清单和配置，不包含 Secret 原值、静态资产文件或资源数据；删除快照另外包含关联预览。删除条目 `purpose: delete`、versionId/deploymentId 为空，document schema 2，`scriptType: modules/service_worker` 明确保留原脚本格式，不转换原始 Service Worker。快照独立于配置 ZIP 备份，按固定账号身份和 Worker 名称合并保留最近 10 份。恢复 ES Module 历史代码使用现有 `/edit` + `/update`：重新取得当前 revision/fingerprint，将历史 bundle 作为草稿并明确确认。默认不恢复配置；用户可选择同时载入历史普通变量、兼容配置及支持的脚本设置，按名称生成普通变量新增、替换和删除项，类型冲突保留当前值并提示。Secret、资源绑定、JSON、未支持的非版本化设置及域名路由不自动修改。文件损坏返回 `422 worker_history`，已轮换快照返回 `404 not_found`。
+历史详情含源码和普通/JSON 等可回读配置，仅 `secret_text`/`secret_key` 绑定移除原值；不得放入任务/SSE或浏览器持久缓存。ZIP 含模块类型/入口清单和配置，不包含 Secret 原值、静态资产文件或资源数据；删除快照另外包含关联预览。删除条目 `purpose: delete`、versionId/deploymentId 为空，document schema 2，`scriptType: modules/service_worker` 明确保留原脚本格式，不转换原始 Service Worker。快照独立于配置 ZIP 备份，按固定账号身份和 Worker 名称合并保留最近 10 份。恢复 ES Module 历史代码使用现有 `/edit` + `/update`：重新取得当前 revision/fingerprint，将历史 bundle 作为草稿并明确确认。默认不恢复配置；用户可选择同时载入历史普通变量、服务绑定、兼容配置及支持的脚本设置，按名称生成普通变量与服务绑定的新增、替换和删除项，类型冲突保留当前值并提示。Secret、资源绑定、JSON、未支持的非版本化设置及域名路由不自动修改。文件损坏返回 `422 worker_history`，已轮换快照返回 `404 not_found`。
 
 云端原生回滚使用 `POST /accounts/{account_id}/workers/scripts/{name}/deployments`，单目标版本、100% 流量及 `strategy: percentage`。成功结果含 `deploymentVerified: true`、`versionId`、`deploymentId`；未知结果为 `partial` / `verifyRequired: true`，`record.rollback.status: unknown`。明确拒绝为 `rejected`；代码 10220 单独返回 `requiresSecretsConfirmation: true`，不回显上游错误文本。刷新只按固定 Worker Tag、新部署 ID 和目标 100% 流量核验，接收过部署 ID 时必须匹配该 ID；不同身份同名应用不自动认领。回滚意图需要 config schema 24 / Worker record 10，ZIP 恢复不重放写云端。任务为 `apps.worker.deployments.*`，归应用日志。回滚不恢复资源数据、域名路由或非版本化设置；当前部署不同于最新上传版本时，`/edit` 保持拒绝有损继承。
 

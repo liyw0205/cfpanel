@@ -35,6 +35,9 @@ type WorkerBinding struct {
 	Resource         string          `json:"resource,omitempty"`
 	Jurisdiction     string          `json:"jurisdiction,omitempty"`
 	ResourceEditable bool            `json:"resourceEditable,omitempty"`
+	Service          string          `json:"service,omitempty"`
+	Entrypoint       string          `json:"entrypoint,omitempty"`
+	ServiceEditable  bool            `json:"serviceEditable,omitempty"`
 	Sensitive        bool            `json:"sensitive"`
 }
 
@@ -84,6 +87,8 @@ type UploadBinding struct {
 	Value        string `json:"value"`
 	Resource     string `json:"resource,omitempty"`
 	Jurisdiction string `json:"jurisdiction,omitempty"`
+	Service      string `json:"service,omitempty"`
+	Entrypoint   string `json:"entrypoint,omitempty"`
 }
 
 const MaxWorkerSourceSize = 16 << 20
@@ -282,6 +287,8 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 			DatabaseIDNew string          `json:"database_id"`
 			BucketName    string          `json:"bucket_name"`
 			Jurisdiction  string          `json:"jurisdiction"`
+			Service       string          `json:"service"`
+			Entrypoint    string          `json:"entrypoint"`
 		}
 		if json.Unmarshal(raw, &binding) != nil || binding.Name == "" || binding.Type == "" || seen[binding.Name] {
 			return Worker{}, &Error{Status: 200}
@@ -320,6 +327,12 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 			if view.Jurisdiction != "" {
 				fingerprintBinding["jurisdiction"] = view.Jurisdiction
 			}
+		case "service":
+			if ValidWorkerService(binding.Service, binding.Entrypoint) {
+				view.Service, view.Entrypoint = binding.Service, binding.Entrypoint
+				fingerprintBinding["service"], fingerprintBinding["entrypoint"] = binding.Service, binding.Entrypoint
+			}
+			view.ServiceEditable = EditableWorkerService(raw)
 		default:
 			// Unknown bindings can contain credentials; show only their name and type.
 			view.Sensitive = true
