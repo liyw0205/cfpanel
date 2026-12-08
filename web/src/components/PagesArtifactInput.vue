@@ -4,7 +4,7 @@ import { FileArchive, FilePlus, FolderOpen, X } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
 import { encodeBytes, moduleSize } from '../workerBundle.mjs'
-import { maxPagesSize, maxPagesFiles, validatePagesFiles } from '../pagesArtifact.mjs'
+import { maxPagesSize, maxPagesFiles, pagesFileKind, validatePagesFiles } from '../pagesArtifact.mjs'
 import type { PagesArtifact } from '../appTypes'
 
 const props = defineProps<{ modelValue: PagesArtifact; disabled?: boolean }>()
@@ -59,7 +59,7 @@ async function readArchive(event: Event) {
     <label>ZIP 内产物根目录<input v-model="root" :disabled="blocked" placeholder="留空使用 ZIP 根目录" autocomplete="off" spellcheck="false"/></label>
     <p v-if="loading" class="meta" role="status">正在读取产物</p>
     <p v-else class="meta">{{ modelValue.files.length.toLocaleString() }} 个文件 · {{ total.toLocaleString() }} B</p>
-    <div v-if="modelValue.files.length" class="table-scroll pages-file-list"><table><thead><tr><th>路径</th><th>大小</th></tr></thead><tbody><tr v-for="file in modelValue.files.slice(0, 30)" :key="file.name"><td class="mono">{{ file.name }}</td><td>{{ moduleSize(file.content).toLocaleString() }} B</td></tr></tbody></table></div>
+    <div v-if="modelValue.files.length" class="table-scroll pages-file-list"><table><colgroup><col/><col class="pages-kind-column"/><col class="pages-size-column"/></colgroup><thead><tr><th>路径</th><th>类型</th><th>大小</th></tr></thead><tbody><tr v-for="file in modelValue.files.slice(0, 30)" :key="file.name"><td class="mono">{{ file.name }}</td><td>{{ pagesFileKind(file.name) }}</td><td>{{ moduleSize(file.content).toLocaleString() }} B</td></tr></tbody></table></div>
     <p v-if="modelValue.files.length > 30" class="meta">另有 {{ modelValue.files.length - 30 }} 个文件</p>
     <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
   </div>
@@ -67,5 +67,9 @@ async function readArchive(event: Event) {
 
 <style scoped>
 .pages-file-list { max-height: 240px; overflow: auto; }
+.pages-file-list table { min-width: 480px; table-layout: fixed; }
+.pages-kind-column { width: 112px; }
+.pages-size-column { width: 128px; }
 .pages-file-list td { overflow-wrap: anywhere; }
+.pages-file-list :is(th, td):nth-child(n + 2) { white-space: nowrap; }
 </style>

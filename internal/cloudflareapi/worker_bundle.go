@@ -174,18 +174,18 @@ func (c *Client) ReadWorkerBundle(ctx context.Context, token, accountID, name st
 	return bundle, nil
 }
 
-func (c *Client) uploadWorkerBundle(ctx context.Context, token, endpoint string, metadata any, bundle WorkerBundle, headers http.Header) error {
+func workerBundleForm(metadata any, bundle WorkerBundle) (*bytes.Buffer, string, error) {
 	if err := ValidateWorkerBundle(bundle); err != nil {
-		return err
+		return nil, "", err
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormField("metadata")
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	if err := json.NewEncoder(part).Encode(metadata); err != nil {
-		return err
+		return nil, "", err
 	}
 	for _, module := range bundle.Modules {
 		header := make(textproto.MIMEHeader)
@@ -193,16 +193,24 @@ func (c *Client) uploadWorkerBundle(ctx context.Context, token, endpoint string,
 		header.Set("Content-Type", workerModuleMIME[module.Type])
 		part, err := writer.CreatePart(header)
 		if err != nil {
-			return err
+			return nil, "", err
 		}
 		if _, err := part.Write(module.Content); err != nil {
-			return err
+			return nil, "", err
 		}
 	}
 	if err := writer.Close(); err != nil {
+		return nil, "", err
+	}
+	return &body, writer.FormDataContentType(), nil
+}
+
+func (c *Client) uploadWorkerBundle(ctx context.Context, token, endpoint string, metadata any, bundle WorkerBundle, headers http.Header) error {
+	body, contentType, err := workerBundleForm(metadata, bundle)
+	if err != nil {
 		return err
 	}
-	_, err = c.do(ctx, token, http.MethodPut, endpoint, writer.FormDataContentType(), &body, headers, nil)
+	_, err = c.do(ctx, token, http.MethodPut, endpoint, contentType, body, headers, nil)
 	return err
 }
 

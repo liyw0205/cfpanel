@@ -246,11 +246,19 @@ URI 请求示例：
 
 `PagesArtifact` 为 `{ "files": [{ "name": "index.html", "content": "PGgxPkhlbGxvPC9oMT4=" }] }`，content 是原始字节的标准 base64。最多 20,000 个文件、每个 25 MiB、原始总量 64 MiB，部署 JSON 请求上限 100 MiB。路径为产物根目录内的相对路径；禁止重复、越界、符号链接、文件目录冲突、依赖及源码入口。`_headers`/`_redirects` 单独提交，不进入资产 manifest。ZIP 的 root 只选择该子树，不执行源码或编译。上传请求有两分钟读取期限。
 
-项目摘要包含 `id`、`name`、`productionBranch`、`domains`、`subdomain`（已核验的实际 pages.dev 主机名）、`source`、`hasFunctions`、`functionsKnown`、`fingerprint` 和 production/preview 的 `environments`。环境返回兼容日期/标记、变量名称/类型和资源数量，不返回变量值。`project.deployment` 是当前生产部署，顶层 `deployment` 是最近面板部署的核验结果；部署字段包括 `id`、`environment`、`url`、`created_on`、`latest_stage`。指纹覆盖身份、完整环境配置与当前部署 ID，阶段轮询不改变指纹。
+项目摘要包含 `id`、`name`、`productionBranch`、`domains`、`subdomain`（已核验的实际 pages.dev 主机名）、`source`、`hasFunctions`、`functionsKnown`、`fingerprint` 和 production/preview 的 `environments`。环境返回兼容日期/标记、变量名称/类型和资源数量，不返回变量值。`project.deployment` 是当前生产部署，顶层 `deployment` 是最近面板部署的核验结果；部署字段包括 `id`、`environment`、`url`、`created_on`、`latest_stage` 和可选 `uses_functions`。指纹覆盖身份、完整环境配置与当前部署 ID，阶段轮询不改变指纹。
 
-仅已管理、核验完成、无 Functions 的 Direct Upload 项目可部署；Git 集成或函数状态不明时拒绝。生产部署的 branch 必须等于 productionBranch，预览必须不同。上传前后复核指纹，不提交 deployment_configs，保留两环境设置。远端 deploy 阶段 success 才视为成功，返回 `deploymentVerified: true`；build success 不算完成。
+仅已管理、核验完成的 Direct Upload 项目可部署；Git 集成拒绝直接上传。纯静态产物仍禁止覆盖含 Functions 或函数状态不明的项目；完整服务端产物可以更新这些项目。生产部署的 branch 必须等于 productionBranch，预览必须不同。上传前后复核指纹，不提交 deployment_configs，保留两环境设置。远端 deploy 阶段 success 且函数类型符合预期才视为成功，返回 `deploymentVerified: true`；build success 不算完成。
 
-所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 基础记录使用 record 8、首次写入升级 config schema 12；配置备份包含记录但不含静态产物。远端删除及编译 Functions 尚未开放。
+所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 基础记录使用 record 8、首次写入升级 config schema 12；新部署使用 record 12 / config schema 16，配置备份包含记录但不含代码/静态产物。远端删除尚未开放。
+
+### Pages 已编译 Functions
+
+仍使用 `PagesArtifact.files` 和相同 deploy/preview 接口。识别根目录 `_worker.js`，或以 `_worker.js/index.js` 为入口的 `_worker.js/` 模块目录；后者按目录内相对路径上传，支持 esm/commonjs/wasm/text/data 的标准扩展名，最多 128 个模块 / 16 MiB。入口必须是非空 UTF-8 ES Module，原始 functions/、TypeScript 和依赖仍拒绝。根目录 `_routes.json` 仅可与服务端产物一起提供，version=1、include 非空、include/exclude 合计100条、每条100个UTF-16单元、斜杠开头且同组通配规则不重叠，最大64KiB；保留原内容。
+
+服务端模块和路由不进入静态资产 manifest 或 JWT 资产上传。无静态资产时跳过资产 API。部署外层 `_worker.bundle` 文件包含完整内层 Worker multipart，metadata 只含 main_module，不发送空 bindings、兼容设置或环境配置；函数使用项目已有环境设置。根目录 _routes.json/_headers/_redirects 独立提交，产物摘要覆盖所有文件。
+
+新部署 intent 增加非空布尔 `usesFunctions`，task 参数/明确结果也包含该类型，不包含代码或Token。成功时读取 deployment.uses_functions，必须与预期相同；缺失/不匹配保留待核验和已取得部署ID，不自动认定成功。失败/取消不要求该标志存在，正确结束失败。旧 record8-11 不追加此字段，保持原核验语义；新版记录/schema纳入备份和自更新兼容保护，恢复不重放。
 
 ### Pages 域名
 

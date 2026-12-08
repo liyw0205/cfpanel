@@ -25,7 +25,7 @@ const MaxPagesFiles = 20000
 const MaxPagesAssetSize = 25 << 20
 const MaxPagesArtifactSize = 64 << 20
 
-var ErrPagesArtifact = errors.New("Pages 产物无效：仅支持静态产物，请检查路径、文件数量和大小；Functions、Worker 和源码须先构建")
+var ErrPagesArtifact = errors.New("Pages 产物无效：请检查路径、文件数量、大小和编译后的 _worker.js；Functions 源码和依赖须先构建")
 
 type PagesFile struct {
 	Name    string `json:"name"`
@@ -61,13 +61,13 @@ func ValidatePagesArtifact(artifact PagesArtifact) error {
 		if !validPagesPath(file.Name) || seen[file.Name] || len(file.Content) > MaxPagesAssetSize {
 			return ErrPagesArtifact
 		}
-		for _, part := range strings.Split(file.Name, "/") {
-			if part == "functions" || part == "node_modules" || strings.HasPrefix(part, ".") && part != ".well-known" || strings.HasPrefix(part, "_worker.") {
+		for index, part := range strings.Split(file.Name, "/") {
+			if part == "functions" || part == "node_modules" || strings.HasPrefix(part, ".") && part != ".well-known" || strings.HasPrefix(part, "_worker.") && (index != 0 || part != "_worker.js") {
 				return ErrPagesArtifact
 			}
 		}
 		base := path.Base(file.Name)
-		if base == "package.json" || base == "package-lock.json" || base == "pnpm-lock.yaml" || strings.HasPrefix(base, "wrangler.") || strings.HasSuffix(base, ".ts") || strings.HasSuffix(base, ".tsx") || strings.HasSuffix(base, ".vue") || base == "_routes.json" || base == "functions-filepath-routing-config.json" {
+		if base == "package.json" || base == "package-lock.json" || base == "pnpm-lock.yaml" || strings.HasPrefix(base, "wrangler.") || strings.HasSuffix(base, ".ts") || strings.HasSuffix(base, ".tsx") || strings.HasSuffix(base, ".vue") || base == "_routes.json" && file.Name != "_routes.json" || base == "functions-filepath-routing-config.json" {
 			return ErrPagesArtifact
 		}
 		seen[file.Name] = true
@@ -84,6 +84,15 @@ func ValidatePagesArtifact(artifact PagesArtifact) error {
 			if seen[parent] {
 				return ErrPagesArtifact
 			}
+		}
+	}
+	bundle, err := PagesWorkerBundle(artifact)
+	if err != nil {
+		return ErrPagesArtifact
+	}
+	for _, file := range artifact.Files {
+		if file.Name == "_routes.json" && (bundle.MainModule == "" || ValidatePagesRoutes(file.Content) != nil) {
+			return ErrPagesArtifact
 		}
 	}
 	return nil
@@ -158,6 +167,22 @@ func (c *Client) UploadPagesAssets(ctx context.Context, token, accountID, name s
 	if err := ValidatePagesArtifact(artifact); err != nil {
 		return nil, err
 	}
+	manifest, files := map[string]string{}, map[string]PagesFile{}
+	for _, file := range artifact.Files {
+		if pagesSpecialFile(file.Name) {
+			continue
+		}
+		hash := PagesAssetHash(file)
+		manifest["/"+file.Name], files[hash] = hash, file
+	}
+	if len(files) == 0 {
+		if progress != nil {
+			if err := progress(0, 0); err != nil {
+				return nil, err
+			}
+		}
+		return manifest, ctx.Err()
+	}
 	var auth struct {
 		JWT string `json:"jwt"`
 	}
@@ -166,14 +191,6 @@ func (c *Client) UploadPagesAssets(ctx context.Context, token, accountID, name s
 	}
 	if auth.JWT == "" || len(auth.JWT) > 16384 || strings.ContainsAny(auth.JWT, " \r\n\t\x00") {
 		return nil, &Error{Status: 200}
-	}
-	manifest, files := map[string]string{}, map[string]PagesFile{}
-	for _, file := range artifact.Files {
-		if file.Name == "_headers" || file.Name == "_redirects" {
-			continue
-		}
-		hash := PagesAssetHash(file)
-		manifest["/"+file.Name], files[hash] = hash, file
 	}
 	hashes := make([]string, 0, len(files))
 	for hash := range files {
@@ -237,6 +254,9 @@ func (c *Client) CreatePagesDeployment(ctx context.Context, token, accountID, na
 	if err != nil || !ValidPagesBranch(branch) || marker == "" || len(marker) > 384 || len(digest) != 64 {
 		return PagesDeployment{}, ErrPagesInput
 	}
+	if err := ValidatePagesArtifact(artifact); err != nil {
+		return PagesDeployment{}, err
+	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	data, err := json.Marshal(manifest)
@@ -249,7 +269,7 @@ func (c *Client) CreatePagesDeployment(ctx context.Context, token, accountID, na
 		}
 	}
 	for _, file := range artifact.Files {
-		if file.Name != "_headers" && file.Name != "_redirects" {
+		if file.Name != "_headers" && file.Name != "_redirects" && file.Name != "_routes.json" {
 			continue
 		}
 		part, err := writer.CreateFormFile(file.Name, file.Name)
@@ -257,6 +277,23 @@ func (c *Client) CreatePagesDeployment(ctx context.Context, token, accountID, na
 			return PagesDeployment{}, err
 		}
 		if _, err := part.Write(file.Content); err != nil {
+			return PagesDeployment{}, err
+		}
+	}
+	bundle, err := PagesWorkerBundle(artifact)
+	if err != nil {
+		return PagesDeployment{}, err
+	}
+	if bundle.MainModule != "" {
+		contents, _, err := workerBundleForm(map[string]string{"main_module": bundle.MainModule}, bundle)
+		if err != nil {
+			return PagesDeployment{}, err
+		}
+		part, err := writer.CreateFormFile("_worker.bundle", "_worker.bundle")
+		if err != nil {
+			return PagesDeployment{}, err
+		}
+		if _, err := part.Write(contents.Bytes()); err != nil {
 			return PagesDeployment{}, err
 		}
 	}

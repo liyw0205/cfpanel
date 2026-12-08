@@ -34,6 +34,9 @@ func pagesTaskResult(id string, record apps.Record, err error) (map[string]any, 
 	if record.Pages != nil {
 		result["deploymentId"], result["environment"] = record.Pages.DeploymentID, record.Pages.Environment
 		result["deploymentVerified"] = record.Pages.Kind == "deploy" && record.Status == "ready"
+		if record.Pages.UsesFunctions != nil {
+			result["usesFunctions"] = *record.Pages.UsesFunctions
+		}
 	}
 	return result, err
 }
@@ -165,6 +168,8 @@ func (s *Server) pagesAPI(w http.ResponseWriter, r *http.Request, parts []string
 			return
 		}
 		params := map[string]any{"name": name, "branch": body.Branch, "environment": body.Environment, "revision": body.Revision, "fingerprint": body.Fingerprint, "artifactSha256": cloudflareapi.PagesArtifactHash(body.Artifact), "files": len(body.Artifact.Files)}
+		bundle, _ := cloudflareapi.PagesWorkerBundle(body.Artifact)
+		params["usesFunctions"] = bundle.MainModule != ""
 		s.startTask(w, r, "apps.pages.deploy", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 			ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 			defer cancel()

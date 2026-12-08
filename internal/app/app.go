@@ -119,6 +119,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforePagesDomainWrite = func() error { return a.upgradeSchema(13) }
 	a.Apps.BeforePagesConfigWrite = func() error { return a.upgradeSchema(14) }
 	a.Apps.BeforePagesResources = func() error { return a.upgradeSchema(15) }
+	a.Apps.BeforePagesFunctions = func() error { return a.upgradeSchema(16) }
 	a.Accounts.BeforeDelete = a.Apps.CheckAccountUnused
 	a.Tunnels, err = tunnel.New(s, a.Cloudflare, cf, a.Config)
 	if err != nil {

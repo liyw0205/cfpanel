@@ -41,7 +41,7 @@ export type WorkerHistoryDetail = {
 }
 
 export type PagesArtifact = { files: { name: string; content: string }[] }
-export type PagesDeployment = { id: string; environment: string; url: string; created_on: string; latest_stage: { name: string; status: string } }
+export type PagesDeployment = { id: string; environment: string; url: string; created_on: string; uses_functions?: boolean; latest_stage: { name: string; status: string } }
 export type PagesProject = {
   id: string; name: string; productionBranch: string; createdAt: string; domains: string[]; subdomain?: string; source: string; fingerprint: string; deployment?: PagesDeployment
   hasFunctions: boolean; functionsKnown: boolean

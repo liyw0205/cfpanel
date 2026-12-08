@@ -126,6 +126,8 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 				t.Error("bad manifest or overwrote configuration")
 			}
 			deployment := cloudflareapi.PagesDeployment{ID: "deployment-fixture", Environment: "preview", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), URL: "https://deployment.fixture.pages.dev", LatestStage: cloudflareapi.PagesStage{Name: "deploy", Status: "success"}}
+			usesFunctions := false
+			deployment.UsesFunctions = &usesFunctions
 			if deployBranch == "main" {
 				deployment.Environment = "production"
 			}

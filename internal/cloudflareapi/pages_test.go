@@ -46,7 +46,7 @@ func TestPagesArchiveExplicitRootAndSourceRejection(t *testing.T) {
 	if err != nil || len(artifact.Files) != 2 || artifact.Files[0].Name != "index.html" {
 		t.Fatalf("explicit root: %+v %v", artifact, err)
 	}
-	for _, names := range [][]string{{"../escape.html"}, {"functions/a.js"}, {"_worker.js"}, {".env"}, {"index.html", "index.html"}, {"assets", "assets/a.js"}} {
+	for _, names := range [][]string{{"../escape.html"}, {"functions/a.js"}, {"_worker.ts"}, {".env"}, {"index.html", "index.html"}, {"assets", "assets/a.js"}} {
 		if _, err := ParsePagesArchive(pack(names...), ""); err == nil {
 			t.Errorf("accepted %v", names)
 		}

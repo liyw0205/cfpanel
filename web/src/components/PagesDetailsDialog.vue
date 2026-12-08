@@ -4,7 +4,7 @@ import { Check, ExternalLink, RefreshCw, Unlink, Upload } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
-import { validatePagesFiles } from '../pagesArtifact.mjs'
+import { pagesHasFunctions, validatePagesFiles } from '../pagesArtifact.mjs'
 import type { Task } from '../types'
 import type { PagesArtifact, PagesSnapshot } from '../appTypes'
 import EditorDialog from './EditorDialog.vue'
@@ -22,7 +22,8 @@ const active = computed(() => props.tasks.find(task => task.targetId === `accoun
 const busy = computed(() => props.maintenance || submitting.value || reading.value || inputBusy.value || domainBusy.value || !!active.value)
 const project = computed(() => snapshot.value?.project), record = computed(() => snapshot.value?.record)
 const pending = computed(() => record.value?.status === 'unknown' || record.value?.status === 'deploying')
-const canDeploy = computed(() => record.value && !pending.value && !record.value.pagesDomainIntent && !record.value.pagesConfigIntent && project.value?.source === 'direct_upload' && project.value.functionsKnown && !project.value.hasFunctions)
+const canDeploy = computed(() => record.value && !pending.value && !record.value.pagesDomainIntent && !record.value.pagesConfigIntent && project.value?.source === 'direct_upload')
+const artifactSafe = computed(() => pagesHasFunctions(artifact.value.files) || project.value?.functionsKnown && !project.value.hasFunctions)
 const deployment = computed(() => snapshot.value?.deployment || project.value?.deployment)
 const stateLabels: Record<string, string> = { success: '成功', failure: '失败', canceled: '已取消', active: '进行中', idle: '等待中' }
 const status = computed(() => pending.value ? '操作待核验' : record.value?.status === 'failed' ? '最近操作失败' : !record.value ? '尚未接管' : record.value.ownership === 'created' ? '面板创建' : '已接管')
@@ -93,8 +94,7 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
     <p v-if="!project && !failed" class="meta" role="status">正在读取 Pages 项目</p>
     <template v-if="project && tab === 'details'">
       <dl class="worker-detail-grid"><div><dt>项目 ID</dt><dd class="mono">{{ project.id }}</dd></div><div><dt>生产分支</dt><dd>{{ project.productionBranch }}</dd></div><div><dt>来源</dt><dd>{{ project.source === 'direct_upload' ? 'Direct Upload' : project.source }}</dd></div><div><dt>域名</dt><dd>{{ project.domains?.join('、') || '无' }}</dd></div></dl>
-      <p v-if="project.hasFunctions" class="meta">此项目包含 Pages Functions，当前静态部署已停用，避免覆盖函数。</p>
-      <p v-else-if="!project.functionsKnown" class="meta">无法确认此项目是否包含 Pages Functions，当前静态部署已停用。</p>
+      <p class="meta">Pages Functions：{{ project.hasFunctions ? '已启用' : project.functionsKnown ? '无' : '状态待确认' }}</p>
       <h3 class="subsection-title">环境配置</h3>
       <div class="table-scroll pages-environment-scroll"><table class="pages-environment-table"><thead><tr><th>环境</th><th>兼容日期</th><th>变量</th><th>资源绑定</th></tr></thead><tbody><tr v-for="key in ['production', 'preview']" :key="key"><td>{{ key === 'production' ? '生产' : '预览' }}</td><td>{{ project.environments[key]?.compatibilityDate || '未设置' }}</td><td>{{ project.environments[key]?.variables.map(item => `${item.name} (${item.type})`).join('、') || '无' }}</td><td>{{ Object.entries(project.environments[key]?.bindingCounts || {}).filter(([, count]) => count).map(([kind, count]) => `${kind}: ${count}`).join('、') || '无' }}</td></tr></tbody></table></div>
       <template v-if="deployment"><h3 class="subsection-title">{{ snapshot?.deployment ? '最近面板部署' : '当前生产部署' }}</h3><dl class="worker-detail-grid"><div><dt>部署 ID</dt><dd class="mono">{{ deployment.id }}</dd></div><div><dt>环境</dt><dd>{{ deployment.environment === 'production' ? '生产' : '预览' }}</dd></div><div><dt>阶段 / 状态</dt><dd>{{ deployment.latest_stage?.name }} / {{ stateLabels[deployment.latest_stage?.status] || deployment.latest_stage?.status }}</dd></div><div v-if="deployment.url"><dt>部署地址</dt><dd><a class="action-link" :href="deployment.url" target="_blank" rel="noopener noreferrer"><ExternalLink :size="17"/>访问部署</a></dd></div></dl></template>
@@ -112,8 +112,9 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
       <label v-if="environment === 'preview'">预览分支<input v-model="branch" required maxlength="128" :disabled="busy" autocomplete="off" spellcheck="false"/></label>
       <p v-else class="meta">生产分支：{{ project.productionBranch }}</p>
       <PagesArtifactInput v-model="artifact" :disabled="busy" @busy="inputBusy = $event"/>
+      <p v-if="artifact.files.length && !artifactSafe" class="notice" role="status">此产物不包含 Functions，不能覆盖当前项目。</p>
       <label>输入完整名称确认部署<input v-model="confirmName" :disabled="busy" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
-      <button class="primary" :disabled="busy || !canDeploy || !!validatePagesFiles(artifact.files) || confirmName !== projectName || environment === 'preview' && (!branch || branch === project.productionBranch)"><Upload :size="18"/>{{ environment === 'production' ? '部署到生产' : '部署到预览' }}</button>
+      <button class="primary" :disabled="busy || !canDeploy || !artifactSafe || !!validatePagesFiles(artifact.files) || confirmName !== projectName || environment === 'preview' && (!branch || branch === project.productionBranch)"><Upload :size="18"/>{{ environment === 'production' ? '部署到生产' : '部署到预览' }}</button>
     </form>
     <PagesDomainsPane v-if="tab === 'domains' && project" :account-id="accountId" :project-name="projectName" :project="project" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <PagesConfigPane v-if="tab === 'config' && project" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
