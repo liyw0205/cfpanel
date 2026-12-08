@@ -11,7 +11,7 @@ import type { WorkerBundle, WorkerResourceRow, WorkerAssets } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { validateBundle } from '../workerBundle.mjs'
-import type { SourceBuildReceipt } from '../sourceBuildTypes'
+import type { SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
 import SourceBuildAssociation from './SourceBuildAssociation.vue'
 
 type BindingInput = { name: string; type: 'plain_text' | 'secret_text'; value: string }
@@ -45,6 +45,12 @@ async function loadFile(event: Event) {
 }
 
 function addBinding() { bindings.value.push({ name: '', type: 'plain_text', value: '' }) }
+function acceptBuild(result: SourceBuildResult) {
+  if (result.assets) assets.value = result.assets
+  buildReceipt.value = result.receipt
+  compatibilityDate.value = result.receipt.params.compatibilityDate
+  flags.value = result.receipt.params.compatibilityFlags.join(', ')
+}
 function close() { if (!busy.value) emit('close') }
 
 async function submit() {
@@ -108,14 +114,14 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; as
       </div>
       <label>再次输入名称确认<input v-model="confirmName" required maxlength="63" autocomplete="off" spellcheck="false"/></label>
       <div class="tunnel-modes" role="tablist" aria-label="Worker 代码来源"><button type="button" role="tab" :aria-selected="sourceMode === 'source'" :class="{ selected: sourceMode === 'source' }" @click="sourceMode = 'source'">单文件代码</button><button type="button" role="tab" :aria-selected="sourceMode === 'bundle'" :class="{ selected: sourceMode === 'bundle' }" @click="sourceMode = 'bundle'">多模块产物</button></div>
-      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { buildReceipt = receipt; compatibilityDate = receipt.params.compatibilityDate; flags = receipt.params.compatibilityFlags.join(', ') }"/>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="acceptBuild"/>
       <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>Module JavaScript<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
       </template>
       <SourceBuildAssociation :receipt="buildReceipt" :disabled="busy" @clear="buildReceipt = undefined"/>
       <label>兼容标记<input v-model="flags" placeholder="nodejs_compat" autocomplete="off" spellcheck="false"/></label>
-      <WorkerAssetsInput v-model="assets" :disabled="busy" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
+      <WorkerAssetsInput v-model="assets" :disabled="busy" @update:model-value="buildReceipt?.params.assets && (buildReceipt = undefined)" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="addBinding"><Plus :size="17"/>添加</button></div>
       <div v-for="(binding, index) in bindings" :key="index" class="worker-binding-editor">
         <label>名称<input v-model="binding.name" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" autocomplete="off" spellcheck="false"/></label>

@@ -141,7 +141,7 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if run != nil {
 		taskID = run.ID()
 	}
-	built, err := m.buildSource(request.SourceBuildID, "workers", digest, "production", "", taskID)
+	built, err := m.buildSource(request.SourceBuildID, "workers", digest, "production", "", taskID, request.Assets)
 	if err != nil {
 		return Record{}, err
 	}

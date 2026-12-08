@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.39.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.42.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -260,17 +260,21 @@ URI 请求示例：
 | `POST /api/apps/source-build/github` | `repository` 为公开 `owner/repo` 或规范 GitHub HTTPS URL，`ref` 可为分支、Tag、完整 SHA 或空；返回 `202 Task`，支持 `Idempotency-Key` |
 | `POST /api/apps/source-build/inspect` | `sourceId`、`target`（workers/pages）、`root`、`config`、`environment`；返回建议 `params`、`name`、`environments`、待核对 `review` 和阻止构建的 `blocked`，不运行源码 |
 | `POST /api/apps/source-build/build` | 完整构建参数及可选 `secrets: [{name, value}]`，返回 `202 Task`；支持 `Idempotency-Key`，不会自动重跑重启前任务 |
-| `GET /api/apps/source-build/results/{taskId}` | 仅成功且 `artifactReady: true` 的源码构建任务可读取；返回 `receipt` 及 `bundle` 或 `artifact`，重新校验产物摘要 |
+| `GET /api/apps/source-build/results/{taskId}` | 仅成功且 `artifactReady: true` 的源码构建任务可读取；返回 `receipt` 及 Worker `bundle`、可选 `assets`，或 Pages `artifact`，重新校验完整产物摘要 |
 
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
 
-`secrets` 最多 32 项，名称须为 `[A-Za-z_][A-Za-z0-9_]{0,63}` 且不重复；值为非空有效 UTF-8、8 至 4096 字节、不得包含 NUL，合计最多 32 KiB。禁止覆盖 PATH/HOME/CI、Node/加载器/npm 执行器配置及 Cloudflare 授权环境；非法输入返回 `400 build_secrets`，不创建任务。`inspect` 不接受 Secret。值仅在当前任务内存和容器 stdin/临时目录传递，进入 npm ci 和显式构建命令，不进入 Wrangler 环境、Params、Receipt、任务结果、配置或备份。构建执行器需使用 v2 镜像；旧 v1 不会被误认为支持 Secret。
+Worker 参数可增加 `assets: { directory, binding, config: { html_handling, not_found_handling, run_worker_first } }`；`directory` 相对配置文件目录且在项目根内，`binding` 可为空，路由设置与已构建 Assets 接口一致。识别器读取默认/所选环境的 Wrangler `assets` 并补齐默认值；不支持的字段或 `run_worker_first` 路径数组列入 `blocked`。省略 `assets` 明确构建纯代码，Pages 不接受此参数。资源按 `.assetsignore` gitignore 规则和不可覆盖的敏感文件过滤处理；空产物、链接、超限或特殊文件拒绝整个构建。完整结果含 `bundle` 和 `assets: { artifact: { files }, binding, config }`，不能缺少其中一套。
+
+完整 Worker 产物 `artifactSha256` 为结构化 JSON `{ bundleSha256, assets: { sha256, binding, config } }` 的 SHA256，`assets.sha256` 为静态资源文件摘要。纯代码继续使用原 `WorkerBundleHash`；Pages 算法不变。来源校验覆盖文件内容和设置，完整构建部署缺失/修改资源时在任何云请求前拒绝；旧纯代码构建可附手工资源，其来源只对应代码。
+
+`secrets` 最多 32 项，名称须为 `[A-Za-z_][A-Za-z0-9_]{0,63}` 且不重复；值为非空有效 UTF-8、8 至 4096 字节、不得包含 NUL，合计最多 32 KiB。禁止覆盖 PATH/HOME/CI、Node/加载器/npm 执行器配置及 Cloudflare 授权环境；非法输入返回 `400 build_secrets`，不创建任务。`inspect` 不接受 Secret。值仅在当前任务内存和容器 stdin/临时目录传递，进入 npm ci 和显式构建命令，不进入 Wrangler 环境、Params、Receipt、任务结果、配置或备份。当前执行器需使用 v3 镜像，旧 v1/v2 不会被误认为支持完整 Assets 构建。
 
 `apps.source.github` 阶段为 `resolving_github_source`、`downloading_github_source`、`validating_github_source`，可使用任务取消接口。成功结果 `{ source, deployed: false }`；`source.origin` 为 `{ type: "github", repository, ref, commit }`，ZIP 导入为 `{ type: "zip" }`。后端固定完整 40 位 commit 后下载 ZIP，仅访问 `api.github.com`/`codeload.github.com`，禁止重定向，不发送 Cloudflare 凭据；两分钟总限时，沿用源码大小及文件校验。公开仓库解析、下载或限流失败使任务失败，重新导入需明确操作。
 
 Worker 新建/更新及 Pages `/deploy` 请求可附带 `sourceBuildId`。后端从成功构建任务及缓存读取回执，完整产物摘要和目标类型不匹配、缓存缺失或构建失败时拒绝云端访问；前端不能直接提交来源回执。来源随写前应用记录持久保存为 `record.buildSource`，包含 `receipt`、部署 `taskId`、`environment`、可选 `branch` 和 `recordedAt`；回执包含可信 `origin`。无关联的手动部署保留此前来源。此字段表示最近源码部署尝试，而非当前线上版本或部署成功证明；回滚、失败和外部修改须结合远端部署状态核对。
 
-首次保存来源升级 config schema 26 / Worker record 11 / Pages record 17，纳入配置 ZIP 和更新关键文件保护。ZIP 只保存元数据，不含源码或构建产物缓存，不自动重建或部署；旧 schema 备份携带新来源时拒绝。非法或陈旧关联为 `409 build_source_changed`；GitHub 上游错误为 `github_source_unavailable`（异步任务错误保留在日志）。
+普通来源首次保存升级 config schema 26 / Worker record 11 / Pages record 17，完整 Worker + Assets 来源使用 config schema 27 / Worker record 12，纳入配置 ZIP 和更新关键文件保护。ZIP 只保存元数据，不含源码、静态资源或构建产物缓存，不自动重建或部署；旧 schema 备份携带新来源时拒绝。非法或陈旧关联为 `409 build_source_changed`；GitHub 上游错误为 `github_source_unavailable`（异步任务错误保留在日志）。
 
 `apps.source.build` 任务归应用日志。阶段为 `checking_source_build`、`building_source_container`、`validating_build_artifact`；使用 `POST /api/tasks/{taskId}/cancel` 取消。结果含 `deployed: false`、`sourceBuild` 回执、最多 64 KiB 的 `buildLog`（超限附截断标记），成功增加 `artifactReady: true`。回执记录源码摘要/参数、实际镜像 ID、Wrangler 版本、产物摘要和待核对清单，不在任务 JSON 中保存完整产物。成功/失败/取消日志先遮罩已知 Secret 及 JSON/URL/Base64/hex 常见编码，再裁剪；产物文件名或内容检测到这些值时构建失败，不缓存或部署。任意源码自行变换/外传密钥不能靠遮罩彻底阻止，仍须信任构建代码，不要在源码或命令中填写凭据。
 

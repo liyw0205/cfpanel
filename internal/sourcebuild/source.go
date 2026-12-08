@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/jsonc"
 )
@@ -42,17 +43,18 @@ type Source struct {
 	Origin  *Origin  `json:"origin,omitempty"`
 }
 type Params struct {
-	SourceID           string   `json:"sourceId"`
-	Target             string   `json:"target"`
-	Root               string   `json:"root"`
-	Config             string   `json:"config"`
-	Environment        string   `json:"environment"`
-	Command            string   `json:"command"`
-	Install            bool     `json:"install"`
-	Entry              string   `json:"entry"`
-	Output             string   `json:"output"`
-	CompatibilityDate  string   `json:"compatibilityDate"`
-	CompatibilityFlags []string `json:"compatibilityFlags"`
+	SourceID           string        `json:"sourceId"`
+	Target             string        `json:"target"`
+	Root               string        `json:"root"`
+	Config             string        `json:"config"`
+	Environment        string        `json:"environment"`
+	Command            string        `json:"command"`
+	Install            bool          `json:"install"`
+	Entry              string        `json:"entry"`
+	Output             string        `json:"output"`
+	CompatibilityDate  string        `json:"compatibilityDate"`
+	CompatibilityFlags []string      `json:"compatibilityFlags"`
+	Assets             *AssetsParams `json:"assets,omitempty"`
 }
 type Inspection struct {
 	Params       Params          `json:"params"`
@@ -243,14 +245,14 @@ func inspect(files []File, params Params) (Inspection, error) {
 	if object(selected["build"])["cwd"] != nil {
 		result.Review = append(result.Review, "build.cwd：请在项目根目录和构建命令中明确配置")
 	}
-	known := map[string]bool{"$schema": true, "name": true, "main": true, "compatibility_date": true, "compatibility_flags": true, "build": true, "pages_build_output_dir": true, "env": true, "tsconfig": true, "rules": true, "minify": true, "define": true, "alias": true, "no_bundle": true, "find_additional_modules": true, "base_dir": true, "upload_source_maps": true, "keep_names": true}
+	known := map[string]bool{"$schema": true, "name": true, "main": true, "compatibility_date": true, "compatibility_flags": true, "build": true, "pages_build_output_dir": true, "env": true, "tsconfig": true, "rules": true, "minify": true, "define": true, "alias": true, "no_bundle": true, "find_additional_modules": true, "base_dir": true, "upload_source_maps": true, "keep_names": true, "assets": params.Target == "workers"}
 	for key := range selected {
 		if !known[key] {
 			result.Review = append(result.Review, key+"：未自动应用到部署配置，请在部署前单独核对")
 		}
 	}
 	if params.Target == "workers" && selected["assets"] != nil {
-		result.Blocked = append(result.Blocked, "Worker + Assets 源码暂未支持完整构建，请分别上传已构建代码和静态资源")
+		result.Params.Assets, result.Blocked = inspectAssets(selected["assets"])
 	}
 	if params.Target == "workers" && selected["pages_build_output_dir"] != nil {
 		result.Blocked = append(result.Blocked, "这是 Pages 配置，请从 Pages 产物入口构建")
@@ -271,6 +273,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 }
 
 func validateParams(params Params) error {
+	if params.Assets != nil && (params.Target != "workers" || !validAssetsParams(params.Assets)) {
+		return ErrInput
+	}
 	if secretField.MatchString(params.Command) {
 		return fmt.Errorf("%w：不支持在构建命令中填写 Token、密码或 Secret", ErrInput)
 	}
@@ -286,6 +291,43 @@ func validateParams(params Params) error {
 		}
 	}
 	return nil
+}
+
+func inspectAssets(value any) (*AssetsParams, []string) {
+	settings := object(value)
+	if settings == nil {
+		return nil, []string{"assets 配置必须为对象"}
+	}
+	assets := &AssetsParams{Directory: stringValue(settings["directory"]), Binding: stringValue(settings["binding"]), Config: cloudflareapi.WorkerAssetsConfig{HTMLHandling: "auto-trailing-slash", NotFoundHandling: "none"}}
+	if assets.Directory != "" {
+		assets.Directory = path.Clean(assets.Directory)
+	}
+	blocked := []string{}
+	for key, value := range settings {
+		switch key {
+		case "directory", "binding":
+			if _, ok := value.(string); !ok {
+				blocked = append(blocked, "assets."+key+" 必须为字符串")
+			}
+		case "html_handling":
+			assets.Config.HTMLHandling = stringValue(value)
+		case "not_found_handling":
+			assets.Config.NotFoundHandling = stringValue(value)
+		case "run_worker_first":
+			first, ok := value.(bool)
+			if !ok {
+				blocked = append(blocked, "assets.run_worker_first 目前仅支持布尔值，不支持路径数组")
+			}
+			assets.Config.RunWorkerFirst = first
+		default:
+			blocked = append(blocked, "assets."+key+" 暂未支持，请先调整配置")
+		}
+	}
+	if !validAssetsParams(assets) {
+		blocked = append(blocked, "assets 目录或路由设置无效：目录必须位于项目根目录内，并相对配置文件目录")
+	}
+	slices.Sort(blocked)
+	return assets, blocked
 }
 
 func sourceTar(files []File, params Params, config json.RawMessage, secrets ...Secret) ([]byte, error) {

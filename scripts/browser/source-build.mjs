@@ -20,7 +20,7 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
           result = { ...result, state: 'queued', result: undefined }
         }
       }
-      else if (endpoint === 'apps/source-build/inspect') result = { params: { ...request.postDataJSON(), command: 'npm run build', install: true, entry: 'src/index.ts', output: 'dist', compatibilityDate: '2026-01-01', compatibilityFlags: ['nodejs_compat'] }, name: 'source-fixture', environments: ['staging'], review: ['kv_namespaces：未自动应用到部署配置，请在部署前单独核对'], blocked: [] }
+      else if (endpoint === 'apps/source-build/inspect') result = { params: { ...request.postDataJSON(), command: 'npm run build', install: true, entry: 'src/index.ts', output: 'dist', compatibilityDate: '2026-01-01', compatibilityFlags: ['nodejs_compat'], ...(fixture.origin && fixture.target === 'workers' ? { assets: { directory: 'dist', binding: 'STATIC', config: { html_handling: 'none', not_found_handling: 'single-page-application', run_worker_first: true } } } : {}) }, name: 'source-fixture', environments: ['staging'], review: ['kv_namespaces：未自动应用到部署配置，请在部署前单独核对'], blocked: [] }
       else if (endpoint === 'apps/source-build/build') {
         const { secrets = [], ...params } = request.postDataJSON(), taskId = (++fixture.sequence).toString(16).padStart(24, '0')
         fixture.lastSecrets = secrets
@@ -31,7 +31,7 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
         }
         if (fixture.mode === 'request-failed') { await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: { code: 'internal_error', message: 'fixture request failed' } }) }); return }
         const receipt = { buildId: taskId, params, image: 'sha256:'+'a'.repeat(64), wrangler: '4.171.1', artifactSha256: 'b'.repeat(64), createdAt: new Date().toISOString(), review: ['kv_namespaces：部署前单独配置'], origin: fixture.origin }
-        fixture.result = { receipt, ...(params.target === 'workers' ? { bundle: { mainModule: 'index.js', modules: [{ name: 'index.js', type: 'esm', content: 'ZXhwb3J0IGRlZmF1bHQge30=' }] } } : { artifact: { files: [{ name: 'index.html', content: 'PGgxPmJ1aWx0PC9oMT4=' }] } }) }
+        fixture.result = { receipt, ...(params.target === 'workers' ? { bundle: { mainModule: 'index.js', modules: [{ name: 'index.js', type: 'esm', content: 'ZXhwb3J0IGRlZmF1bHQge30=' }] }, ...(params.assets ? { assets: { artifact: { files: [{ name: 'index.html', content: 'PGgxPmJ1aWx0PC9oMT4=' }] }, binding: params.assets.binding, config: params.assets.config } } : {}) } : { artifact: { files: [{ name: 'index.html', content: 'PGgxPmJ1aWx0PC9oMT4=' }] } }) }
         result = { taskId, kind: 'apps.source.build', targetId: 'source-build', state: fixture.mode === 'failed' ? 'failed' : 'succeeded', startedAt: new Date().toISOString(), result: fixture.mode === 'failed' ? { deployed: false } : { sourceBuild: receipt, artifactReady: true, deployed: false }, error: fixture.mode === 'failed' ? 'fixture compiler failed' : undefined }
         if (fixture.mode === 'early') {
           await page.evaluate(task => window.fixtureBuildState.tasks = [task, ...window.fixtureBuildState.tasks], result)
@@ -86,13 +86,17 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
         const dialog = await mount(target, github)
         if (github) await dialog.getByText('Commit ' + 'c'.repeat(40), { exact: true }).waitFor()
         if (await dialog.getByLabel('项目根目录', { exact: true }).inputValue() !== 'repo') throw Error('archive wrapper root not detected')
+        if (target === 'workers') {
+          if (github && !await dialog.getByLabel('同时构建静态资源', { exact: true }).isChecked()) throw Error('configured assets not detected')
+          if (!github) { await dialog.getByLabel('同时构建静态资源', { exact: true }).check(); await dialog.getByLabel('静态资源目录（相对配置文件目录）', { exact: true }).fill('dist'); await dialog.getByLabel('资源绑定名称', { exact: true }).fill('STATIC') }
+        }
         await dialog.getByRole('button', { name: '添加构建 Secret', exact: true }).click()
         if (await dialog.getByRole('button', { name: '开始独立构建', exact: true }).isEnabled()) throw Error('empty secret allowed build')
         await dialog.getByRole('textbox', { name: '构建 Secret 1 名称', exact: true }).fill('NPM_TOKEN')
         await dialog.getByLabel('构建 Secret 1 值', { exact: true }).fill('fixture-build-secret-1234')
-        if (screenshotDir && github) await page.screenshot({ path: `${screenshotDir}/v041-source-${target}-${width}.png`, fullPage: true })
+        if (screenshotDir && github) await page.screenshot({ path: `${screenshotDir}/v042-source-${target}-${width}.png`, fullPage: true })
         await dialog.getByRole('button', { name: '开始独立构建', exact: true }).click()
-        const accept = dialog.getByRole('button', { name: target === 'workers' ? '载入产物与兼容配置' : '载入产物', exact: true })
+        const accept = dialog.getByRole('button', { name: target === 'workers' ? '载入代码、静态资源与兼容配置' : '载入产物', exact: true })
         await accept.waitFor()
         if (await dialog.getByLabel('构建 Secret 1 值', { exact: true }).count()) throw Error('accepted build retained secret input')
         if (JSON.stringify(fixture.result.receipt).includes('fixture-build-secret-1234')) throw Error('secret entered receipt')
@@ -103,10 +107,14 @@ export default async function sourceBuild(browserPage, { baseURL = 'http://127.0
           if (await page.getByLabel('兼容日期', { exact: true }).inputValue() !== '2026-01-01') throw Error('Worker compatibility was not loaded')
           if (await page.getByLabel(/^入口模块/).inputValue() !== 'index.js') throw Error('Worker entry was not loaded')
           await page.getByRole('button', { name: '移除构建来源关联', exact: true }).waitFor()
+          if (await page.getByLabel('资源绑定名称', { exact: true }).inputValue() !== 'STATIC' || !await page.getByLabel('上传静态资源', { exact: true }).isChecked()) throw Error('complete assets were not loaded')
           if (github) {
+            await page.getByLabel('未找到资源', { exact: true }).selectOption('none')
+            if (await page.getByRole('button', { name: '移除构建来源关联', exact: true }).count()) throw Error('manual asset edit retained stale complete build association')
+          } else {
             await page.getByRole('textbox', { name: 'index.js', exact: true }).fill('export default {fetch(){}}')
-            if (await page.getByRole('button', { name: '移除构建来源关联', exact: true }).count()) throw Error('manual edit retained stale build association')
-          } else await page.getByRole('button', { name: '移除构建来源关联', exact: true }).click()
+            if (await page.getByRole('button', { name: '移除构建来源关联', exact: true }).count()) throw Error('manual code edit retained stale build association')
+          }
         } else if (await page.evaluate(() => window.fixtureBuildState.artifact.files.length) !== 1) throw Error('Pages artifact not loaded')
         if (target === 'pages' && !await page.evaluate(() => window.fixtureBuildState.receipt?.buildId)) throw Error('Pages receipt was not emitted')
         if (!await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)) throw Error('viewport overflow')

@@ -11,7 +11,7 @@ import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
 import { createWorkerHistoryDraft, workerCompatibilityError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
-import type { SourceBuildReceipt } from '../sourceBuildTypes'
+import type { SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
 import SourceBuildAssociation from './SourceBuildAssociation.vue'
 
 const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string; restoreConfig?: boolean }>()
@@ -48,6 +48,14 @@ function openBundle() {
     bundle.value = { ...bundle.value, modules: bundle.value.modules.map(file => file.name === bundle.value.mainModule ? { ...file, content: encodeBytes(new TextEncoder().encode(source.value)) } : file) }
   }
   sourceMode.value = 'bundle'
+}
+
+function acceptBuild(result: SourceBuildResult) {
+  if (result.assets) assets.value = result.assets
+  buildReceipt.value = result.receipt
+  editCompatibility.value = true
+  compatibilityDate.value = result.receipt.params.compatibilityDate
+  compatibilityFlags.value = result.receipt.params.compatibilityFlags.join(', ')
 }
 
 async function load() {
@@ -181,7 +189,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <button type="button" role="tab" :aria-selected="mode === 'compatibility'" :class="{ selected: mode === 'compatibility' }" @click="mode = 'compatibility'">兼容配置</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
-      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { buildReceipt = receipt; editCompatibility = true; compatibilityDate = receipt.params.compatibilityDate; compatibilityFlags = receipt.params.compatibilityFlags.join(', ') }"/>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="acceptBuild"/>
       <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>{{ state.moduleName }}<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
@@ -202,7 +210,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <p v-if="resourceCount" class="meta">{{ resourceCount }} 项其他绑定保持原配置</p>
     </div>
     <WorkerResourceBindings v-show="mode === 'resources'" v-model="resources" :account-id="accountId" :tasks="tasks" :disabled="busy" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
-    <WorkerAssetsInput v-show="mode === 'assets'" v-model="assets" :disabled="busy" :existing="state.worker.hasAssets" :existing-binding="state.worker.bindings.find(binding => binding.type === 'assets')?.name" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
+    <WorkerAssetsInput v-show="mode === 'assets'" v-model="assets" :disabled="busy" :existing="state.worker.hasAssets" :existing-binding="state.worker.bindings.find(binding => binding.type === 'assets')?.name" @update:model-value="buildReceipt?.params.assets && (buildReceipt = undefined)" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
     <div v-show="mode === 'compatibility'" class="form-stack worker-compatibility">
       <label class="check-label"><input v-model="editCompatibility" type="checkbox"/>修改兼容配置</label>
       <label>兼容日期<input v-model="compatibilityDate" type="date" :disabled="!editCompatibility" :required="editCompatibility"/></label>

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import ignore from 'ignore'
 import { build } from '../../scripts/source-builder/build.mjs'
+import { collectAssets } from '../../scripts/source-builder/assets.mjs'
 
 const defaults = { target: 'workers', root: '.', config: 'wrangler.toml', entry: 'src/index.ts', command: 'npm run build', install: true, environment: '', output: 'dist', compatibilityDate: '2026-01-01', compatibilityFlags: ['nodejs_compat'] }
 async function workspace(t) {
@@ -87,4 +89,49 @@ test('Real custom build subprocess receives task secrets without modifying the p
   const result = await build(work, { params, config: {}, secrets: [{ name: 'PRIVATE_REGISTRY_KEY', value: 'fixture-subprocess-key' }] })
   assert.equal(Buffer.from(result.artifact.files[0].content, 'base64').toString(), 'safe output')
   assert.notEqual(process.env.PRIVATE_REGISTRY_KEY, 'fixture-subprocess-key')
+})
+
+test('Worker and Assets build together using config-relative output and explicit environment settings', async t => {
+  const work = await workspace(t), calls = [], configDir = path.join(work, 'source/config')
+  await mkdir(configDir)
+  const settings = { directory: 'dist', binding: 'STATIC', config: { html_handling: 'none', not_found_handling: 'single-page-application', run_worker_first: true } }
+  const params = { ...defaults, config: 'config/wrangler.json', environment: 'staging', assets: settings }
+  const result = await build(work, { params, config: { assets: { directory: 'wrong' }, env: { staging: { assets: { directory: 'also-wrong' } } } } }, async (command, args, cwd) => {
+    calls.push(command)
+    if (command === '/bin/sh') {
+      await mkdir(path.join(configDir, 'dist'))
+      await writeFile(path.join(configDir, 'dist/index.html'), '<h1>built</h1>')
+      return
+    }
+    if (command !== 'node') return
+    const config = JSON.parse(await readFile(args[args.indexOf('--config') + 1], 'utf8'))
+    assert.equal(config.assets, undefined)
+    assert.deepEqual(config.env.staging.assets, { directory: 'dist', binding: 'STATIC', ...settings.config })
+    assert.ok(args.includes('--dry-run'))
+    const out = args[args.indexOf('--outdir') + 1], meta = args[args.indexOf('--metafile') + 1]
+    await mkdir(out); await writeFile(path.join(out, 'index.js'), 'export default {}')
+    await writeFile(meta, JSON.stringify({ outputs: { [path.join(out, 'index.js')]: { entryPoint: 'src/index.ts' } } }))
+  }, '/trusted/wrangler.js', ignore)
+  assert.deepEqual(calls, ['npm', '/bin/sh', 'node'])
+  assert.equal(result.bundle.mainModule, 'index.js')
+  assert.deepEqual(result.assets, { artifact: { files: [{ name: 'index.html', content: Buffer.from('<h1>built</h1>').toString('base64') }] }, binding: 'STATIC', config: settings.config })
+})
+
+test('Assets ignore uses gitignore negation and anchored rules without reintroducing private files', async t => {
+  const work = await workspace(t), root = path.join(work, 'source')
+  for (const directory of ['nested', 'node_modules', '.git']) await mkdir(path.join(root, directory))
+  const files = { '.assetsignore': '*.txt\n!keep.txt\n/root-only.html\n!.env\n!cert.pem\n', 'index.html': 'safe', 'keep.txt': 'keep', 'hide.txt': 'hide', 'root-only.html': 'hide', 'nested/root-only.html': 'keep', 'nested/hide.txt': 'hide', '.env': 'private', '.npmrc': 'private', 'cert.pem': 'private', 'wrangler.toml': 'private', '.cfpanel-build.json': 'private', 'node_modules/module.js': 'private', '.git/config': 'private' }
+  for (const [name, content] of Object.entries(files)) await writeFile(path.join(root, name), content)
+  assert.deepEqual((await collectAssets(root, ignore)).files.map(file => file.name), ['index.html', 'keep.txt', 'nested/root-only.html'])
+})
+
+test('Assets empty, linked and escaping directories never return a partial bundle', async t => {
+  const work = await workspace(t), root = path.join(work, 'source'), settings = { directory: 'public', binding: 'ASSETS', config: { html_handling: 'none', not_found_handling: 'none', run_worker_first: false } }
+  await mkdir(path.join(root, 'public'))
+  const request = { params: { ...defaults, install: false, command: '', assets: settings }, config: {} }
+  await assert.rejects(build(work, request, async () => assert.fail('Wrangler called for empty assets'), undefined, ignore), /empty/)
+  await writeFile(path.join(root, 'public/index.html'), 'safe')
+  await symlink('/etc/passwd', path.join(root, 'public/link'))
+  await assert.rejects(build(work, request, async () => assert.fail('Wrangler called for linked assets'), undefined, ignore), /links/)
+  await assert.rejects(build(work, { ...request, params: { ...request.params, assets: { ...settings, directory: '../outside' } } }, async () => {}, undefined, ignore), /escapes/)
 })

@@ -77,6 +77,7 @@ type Manager struct {
 	BeforePagesOperation   func() error
 	BeforePagesDomainDNS   func() error
 	BeforeBuildSource      func() error
+	BeforeBuildAssets      func() error
 	ResolveBuild           func(string) (sourcebuild.Result, error)
 	mu                     sync.Mutex
 	cache                  map[string]Snapshot

@@ -116,6 +116,7 @@ func Open(dir, version string) (a *App, err error) {
 		return a.SourceBuild.Result(id)
 	}
 	a.Apps.BeforeBuildSource = func() error { return a.upgradeSchema(26) }
+	a.Apps.BeforeBuildAssets = func() error { return a.upgradeSchema(27) }
 	a.Apps.BeforeWrite = a.UpgradeAppsSchema
 	a.Apps.BeforeTokenWrite = func() error { return a.upgradeSchema(20) }
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const BuilderImage = "cfpanel-source-builder:v2"
+const BuilderImage = "cfpanel-source-builder:v3"
 const WranglerVersion = "4.171.1"
 
 var taskIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
@@ -109,7 +109,7 @@ func (d *docker) Build(ctx context.Context, id, image string, input []byte, phas
 	defer cancel()
 	cmd := dockerCommand(ctx, dockerArgs(name, d.namespace, image)...)
 	var output, logs boundedBuffer
-	output.limit, output.overflow = 90<<20, cancel
+	output.limit, output.overflow = maxResultBytes, cancel
 	logs.limit, logs.truncate = 96<<10, true
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(input), &output, &logs
 	err := cmd.Run()

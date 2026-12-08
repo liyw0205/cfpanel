@@ -18,6 +18,7 @@ import (
 
 const maxCached = 4
 const cacheLifetime = 24 * time.Hour
+const maxResultBytes = 128 << 20
 
 var ErrMissing = errors.New("源码或构建产物缓存已清理，请重新导入源码")
 var ErrUnavailable = errors.New("独立构建执行器未就绪，请准备 Docker 和 CFPanel 构建镜像，或上传外部构建产物")
@@ -46,6 +47,7 @@ type Receipt struct {
 type Result struct {
 	Receipt  Receipt                      `json:"receipt"`
 	Bundle   *cloudflareapi.WorkerBundle  `json:"bundle,omitempty"`
+	Assets   *cloudflareapi.WorkerAssets  `json:"assets,omitempty"`
 	Artifact *cloudflareapi.PagesArtifact `json:"artifact,omitempty"`
 }
 type Manager struct {
@@ -241,7 +243,7 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 		return progress, err
 	}
 	var result Result
-	if len(data) > 90<<20 || json.Unmarshal(data, &result) != nil {
+	if len(data) > maxResultBytes || json.Unmarshal(data, &result) != nil {
 		return progress, ErrBuild
 	}
 	result.Receipt = receipt
@@ -259,16 +261,16 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 			}
 		}
 	}
-	if params.Target == "workers" {
-		if result.Artifact != nil || result.Bundle == nil || cloudflareapi.ValidateWorkerBundle(*result.Bundle) != nil {
-			return progress, cloudflareapi.ErrWorkerBundle
+	if result.Assets != nil {
+		for _, file := range result.Assets.Artifact.Files {
+			if containsBuildSecret([]byte(file.Name), forms) || containsBuildSecret(file.Content, forms) {
+				return progress, ErrSecretArtifact
+			}
 		}
-		result.Receipt.ArtifactSHA256 = cloudflareapi.WorkerBundleHash(*result.Bundle)
-	} else {
-		if result.Bundle != nil || result.Artifact == nil || cloudflareapi.ValidatePagesArtifact(*result.Artifact) != nil {
-			return progress, cloudflareapi.ErrPagesArtifact
-		}
-		result.Receipt.ArtifactSHA256 = cloudflareapi.PagesArtifactHash(*result.Artifact)
+	}
+	result.Receipt.ArtifactSHA256, err = resultHash(result)
+	if err != nil {
+		return progress, err
 	}
 	if err := ValidateReceipt(result.Receipt); err != nil {
 		return progress, err
@@ -297,7 +299,7 @@ func (m *Manager) Result(id string) (Result, error) {
 	if err != nil || time.Since(info.ModTime()) > cacheLifetime {
 		return Result{}, ErrMissing
 	}
-	data, err := m.store.Read(dir+"/result.json", 90<<20)
+	data, err := m.store.Read(dir+"/result.json", maxResultBytes)
 	if err != nil {
 		return Result{}, ErrMissing
 	}
@@ -305,10 +307,7 @@ func (m *Manager) Result(id string) (Result, error) {
 	if json.Unmarshal(data, &result) != nil || result.Receipt.BuildID != id || ValidateReceipt(result.Receipt) != nil {
 		return Result{}, ErrBuild
 	}
-	if result.Bundle != nil && result.Artifact == nil && result.Receipt.Params.Target == "workers" && cloudflareapi.ValidateWorkerBundle(*result.Bundle) == nil && cloudflareapi.WorkerBundleHash(*result.Bundle) == result.Receipt.ArtifactSHA256 {
-		return result, nil
-	}
-	if result.Artifact != nil && result.Bundle == nil && result.Receipt.Params.Target == "pages" && cloudflareapi.ValidatePagesArtifact(*result.Artifact) == nil && cloudflareapi.PagesArtifactHash(*result.Artifact) == result.Receipt.ArtifactSHA256 {
+	if digest, err := resultHash(result); err == nil && digest == result.Receipt.ArtifactSHA256 {
 		return result, nil
 	}
 	return Result{}, ErrBuild

@@ -21,6 +21,7 @@ defineProps<{ source?: AppBuildSource }>()
         <div><dt>构建命令</dt><dd class="mono">{{ source.receipt.params.command || '无' }}</dd></div>
         <div><dt>依赖安装</dt><dd>{{ source.receipt.params.install ? 'npm ci' : '未安装' }}</dd></div>
         <div><dt>入口 / 输出目录</dt><dd>{{ source.receipt.params.entry || source.receipt.params.output }}</dd></div>
+        <div v-if="source.receipt.params.assets"><dt>静态资源目录 / 绑定</dt><dd>{{ source.receipt.params.assets.directory }} / {{ source.receipt.params.assets.binding || '无代码绑定' }}</dd></div>
         <div><dt>Wrangler</dt><dd>{{ source.receipt.wrangler }}</dd></div>
         <div><dt>源码 SHA256</dt><dd class="mono">{{ source.receipt.params.sourceId }}</dd></div>
         <div><dt>产物 SHA256</dt><dd class="mono">{{ source.receipt.artifactSha256 }}</dd></div>

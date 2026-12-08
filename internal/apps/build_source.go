@@ -27,7 +27,7 @@ func validBuildSource(source *BuildSource, provider string) bool {
 	return sourcebuild.ValidateReceipt(source.Receipt) == nil && source.Receipt.Params.Target == provider && taskIDPattern.MatchString(source.TaskID) && !source.RecordedAt.IsZero() && (provider == "workers" && source.Environment == "production" && source.Branch == "" || provider == "pages" && (source.Environment == "production" || source.Environment == "preview") && cloudflareapi.ValidPagesBranch(source.Branch))
 }
 
-func (m *Manager) buildSource(buildID, provider, digest, environment, branch, taskID string) (*BuildSource, error) {
+func (m *Manager) buildSource(buildID, provider, digest, environment, branch, taskID string, assets ...*cloudflareapi.WorkerAssets) (*BuildSource, error) {
 	if buildID == "" {
 		return nil, nil
 	}
@@ -35,7 +35,16 @@ func (m *Manager) buildSource(buildID, provider, digest, environment, branch, ta
 		return nil, ErrBuildSource
 	}
 	result, err := m.ResolveBuild(buildID)
-	if err != nil || result.Receipt.BuildID != buildID || result.Receipt.ArtifactSHA256 != digest || result.Receipt.Params.Target != provider || sourcebuild.ValidateReceipt(result.Receipt) != nil {
+	if err != nil || result.Receipt.BuildID != buildID || result.Receipt.Params.Target != provider || sourcebuild.ValidateReceipt(result.Receipt) != nil {
+		return nil, ErrBuildSource
+	}
+	if result.Receipt.Params.Assets != nil {
+		if len(assets) != 1 || assets[0] == nil || cloudflareapi.ValidateWorkerAssets(*assets[0]) != nil {
+			return nil, ErrBuildSource
+		}
+		digest = sourcebuild.WorkerArtifactHash(digest, assets[0])
+	}
+	if result.Receipt.ArtifactSHA256 != digest {
 		return nil, ErrBuildSource
 	}
 	source := &BuildSource{Receipt: result.Receipt, TaskID: taskID, Environment: environment, Branch: branch, RecordedAt: time.Now().UTC()}
@@ -59,9 +68,17 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.BuildSource == nil {
 		return nil
 	}
+	if record.Provider == "workers" && record.BuildSource.Receipt.Params.Assets != nil {
+		record.Schema = max(record.Schema, 12)
+	}
 	data, err := json.Marshal(record)
 	if err != nil || len(data) > 64<<10 || !validBuildSource(record.BuildSource, record.Provider) {
 		return ErrBuildSource
+	}
+	if record.Provider == "workers" && record.BuildSource.Receipt.Params.Assets != nil && m.BeforeBuildAssets != nil {
+		if err := m.BeforeBuildAssets(); err != nil {
+			return err
+		}
 	}
 	if m.BeforeBuildSource != nil {
 		return m.BeforeBuildSource()

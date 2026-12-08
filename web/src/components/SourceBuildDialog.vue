@@ -19,6 +19,7 @@ const buildSecrets = ref<SourceBuildSecret[]>([])
 const controller = new AbortController(), handled = new Set<string>()
 let disposed = false, requestKey = '', requestBody = ''
 const busy = computed(() => loading.value || submitting.value || pending.value)
+const assetsEnabled = computed({ get: () => !!params.value?.assets, set: (enabled: boolean) => { if (params.value) params.value.assets = enabled ? { directory: 'public', binding: 'ASSETS', config: { html_handling: 'auto-trailing-slash', not_found_handling: 'none', run_worker_first: false } } : undefined } })
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const configs = computed(() => source.value?.configs.filter(name => root.value === '.' || name.startsWith(root.value + '/')).map(name => root.value === '.' ? name : name.slice(root.value.length + 1)) || [])
 const recent = computed(() => props.tasks.filter(item => item.kind === 'apps.source.build' && item.state === 'succeeded' && (item.result?.sourceBuild as SourceBuildResult['receipt'] | undefined)?.params.target === props.target && item.result?.artifactReady))
@@ -33,7 +34,7 @@ const secretsValid = computed(() => {
     names.add(secret.name); return total <= 32 * 1024
   })
 })
-const valid = computed(() => secretsValid.value && !!params.value && !!status.value?.ready && !inspection.value?.blocked.length && (props.target === 'workers' ? !!params.value.entry.trim() : !!params.value.output.trim()) && !!params.value.compatibilityDate)
+const valid = computed(() => secretsValid.value && !!params.value && !!status.value?.ready && !inspection.value?.blocked.length && (!params.value.assets || !!params.value.assets.directory.trim()) && (props.target === 'workers' ? !!params.value.entry.trim() : !!params.value.output.trim()) && !!params.value.compatibilityDate)
 watch(busy, value => emit('busy', value), { immediate: true })
 watch(buildSecrets, () => { requestKey = ''; requestBody = '' }, { deep: true, flush: 'sync' })
 
@@ -99,6 +100,7 @@ async function readResult(id: string) {
     const value = await api<SourceBuildResult>(`apps/source-build/results/${encodeURIComponent(id)}`, 'GET', undefined, undefined, controller.signal)
     if (!disposed) {
       if (value.receipt.params.target !== props.target || props.target === 'workers' && !value.bundle || props.target === 'pages' && !value.artifact) throw new Error('构建产物类型不匹配')
+      if (!!value.receipt.params.assets !== !!value.assets) throw new Error('静态资源构建产物不完整，请重新构建')
       result.value = value
     }
   } catch (cause) { if (!disposed) reportError(cause) }
@@ -167,6 +169,18 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
             </div>
             <label v-if="target === 'workers'">源码入口（相对配置文件目录）<input v-model="params.entry" required maxlength="240" autocomplete="off" spellcheck="false"/></label>
             <label v-else>产物目录（相对项目根目录）<input v-model="params.output" required maxlength="240" autocomplete="off" spellcheck="false"/></label>
+            <template v-if="target === 'workers'">
+              <label class="check-label"><input v-model="assetsEnabled" type="checkbox"/>同时构建静态资源</label>
+              <template v-if="params.assets">
+                <div class="source-build-grid">
+                  <label>静态资源目录（相对配置文件目录）<input v-model="params.assets.directory" required maxlength="240" autocomplete="off" spellcheck="false"/></label>
+                  <label>资源绑定名称<input v-model="params.assets.binding" maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" placeholder="留空不创建代码绑定" autocomplete="off" spellcheck="false"/></label>
+                  <label>HTML 路径<select v-model="params.assets.config.html_handling"><option value="auto-trailing-slash">自动处理尾斜线</option><option value="force-trailing-slash">始终保留尾斜线</option><option value="drop-trailing-slash">移除尾斜线</option><option value="none">保持原始路径</option></select></label>
+                  <label>未找到资源<select v-model="params.assets.config.not_found_handling"><option value="none">默认 404</option><option value="404-page">使用 404 页面</option><option value="single-page-application">SPA 首页回退</option></select></label>
+                </div>
+                <label class="check-label"><input v-model="params.assets.config.run_worker_first" type="checkbox"/>优先运行 Worker</label>
+              </template>
+            </template>
             <div class="source-build-grid"><label>兼容日期<input v-model="params.compatibilityDate" type="date" required/></label><label>兼容标记<input v-model="flags" autocomplete="off" spellcheck="false"/></label></div>
             <p v-for="item in inspection?.blocked" :key="item" class="notice" role="status">{{ item }}</p>
             <div v-if="inspection?.review.length" class="source-build-review"><h3 class="subsection-title">部署配置待核对</h3><ul><li v-for="item in inspection.review" :key="item">{{ item }}</li></ul></div>
@@ -179,10 +193,11 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
       <div v-if="result" class="form-stack source-build-result">
         <h3 class="subsection-title">构建产物已校验</h3>
         <p class="meta">{{ result.bundle ? `${result.bundle.modules.length} 个模块 · ${result.bundle.mainModule}` : `${result.artifact?.files.length} 个产物文件` }}</p>
+        <p v-if="result.assets" class="meta">{{ result.assets.artifact.files.length }} 个静态资源文件 · {{ result.assets.binding || '无代码绑定' }}</p>
         <p class="meta mono">SHA256 {{ result.receipt.artifactSha256 }}</p>
         <ul v-if="result.receipt.review.length"><li v-for="item in result.receipt.review" :key="item">{{ item }}</li></ul>
         <label v-if="result.receipt.review.length" class="check-label"><input v-model="review" type="checkbox" :disabled="busy"/>已核对这些差异，部署前单独配置</label>
-        <button type="button" class="primary" :disabled="busy || !!result.receipt.review.length && !review" @click="accept"><Check :size="18"/>{{ target === 'workers' ? '载入产物与兼容配置' : '载入产物' }}</button>
+        <button type="button" class="primary" :disabled="busy || !!result.receipt.review.length && !review" @click="accept"><Check :size="18"/>{{ result.assets ? '载入代码、静态资源与兼容配置' : target === 'workers' ? '载入产物与兼容配置' : '载入产物' }}</button>
       </div>
     </div>
   </EditorDialog></Teleport>

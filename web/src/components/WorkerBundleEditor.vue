@@ -5,12 +5,12 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import type { WorkerBundle, WorkerModule } from '../appTypes'
 import type { Task } from '../types'
-import type { SourceBuildReceipt } from '../sourceBuildTypes'
+import type { SourceBuildResult } from '../sourceBuildTypes'
 const SourceBuildDialog = defineAsyncComponent(() => import('./SourceBuildDialog.vue'))
 import { encodeBytes, guessModuleType, maxBundleSize, maxModules, moduleSize, textContent, validateBundle } from '../workerBundle.mjs'
 
 const props = defineProps<{ modelValue: WorkerBundle; disabled?: boolean; tasks?: Task[] }>()
-const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean]; changed: [task?: Task, message?: string]; built: [receipt: SourceBuildReceipt] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean]; changed: [task?: Task, message?: string]; built: [result: SourceBuildResult] }>()
 const building = ref(false)
 const files = ref<HTMLInputElement>(), folder = ref<HTMLInputElement>(), archive = ref<HTMLInputElement>()
 const loading = ref(false), error = ref(''), selected = ref(props.modelValue.mainModule)
@@ -100,7 +100,7 @@ function add() {
     <label v-if="selectedModule && ['esm', 'commonjs', 'text'].includes(selectedModule.type)">{{ selectedModule.name }}<textarea :value="content" :disabled="blocked" rows="12" class="mono worker-source" spellcheck="false" autocomplete="off" @input="edit"></textarea></label>
     <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
     <p v-else-if="modelValue.modules.length && validation" class="notice" role="status">{{ validation }}</p>
-    <SourceBuildDialog v-if="building" target="workers" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="result => { if (result.bundle) { publish(result.bundle); emit('built', result.receipt) } }"/>
+    <SourceBuildDialog v-if="building" target="workers" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="result => { if (result.bundle) { publish(result.bundle); emit('built', result) } }"/>
   </div>
 </template>
 

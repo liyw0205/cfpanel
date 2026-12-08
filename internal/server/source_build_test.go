@@ -28,6 +28,7 @@ type sourceBuildFixture struct {
 	calls        int
 	secret, logs string
 	received     bool
+	assets       *cloudflareapi.WorkerAssets
 }
 
 func (f *sourceBuildFixture) Status(context.Context) sourcebuild.ExecutorStatus {
@@ -68,7 +69,7 @@ func (f *sourceBuildFixture) Build(ctx context.Context, id, image string, data [
 		if f.mode == "leak" {
 			bundle = cloudflareapi.SingleWorkerBundle("index.js", "export default {key:'"+f.secret+"'}")
 		}
-		value = sourcebuild.Result{Bundle: &bundle}
+		value = sourcebuild.Result{Bundle: &bundle, Assets: f.assets}
 	} else {
 		artifact := cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("<h1>compiled</h1>")}, {Name: "_worker.js/index.js", Content: []byte("export default {fetch(){return new Response('functions')}}")}, {Name: "_routes.json", Content: []byte(`{"version":1,"include":["/*"],"exclude":[]}`)}}}
 		if f.mode == "leak" {
@@ -81,6 +82,69 @@ func (f *sourceBuildFixture) Build(ctx context.Context, id, image string, data [
 	}
 	result, _ := json.Marshal(value)
 	return result, "fixture compile log " + f.logs, nil
+}
+
+func TestSourceBuildCompleteAssetsAndSecretLeakRejection(t *testing.T) {
+	for _, mode := range []string{"success", "missing", "settings", "asset-leak"} {
+		t.Run(mode, func(t *testing.T) {
+			a, s, cookie, csrf := testServer(t)
+			secret := "fixture-private-build-asset-secret"
+			settings := sourcebuild.AssetsParams{Directory: "public", Binding: "ASSETS", Config: cloudflareapi.WorkerAssetsConfig{HTMLHandling: "auto-trailing-slash", NotFoundHandling: "none"}}
+			assets := &cloudflareapi.WorkerAssets{Artifact: cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("private-assets-fixture")}}}, Binding: settings.Binding, Config: settings.Config}
+			if mode == "settings" {
+				assets.Config.RunWorkerFirst = true
+			}
+			if mode == "asset-leak" {
+				assets.Artifact.Files[0].Content = []byte(secret)
+			}
+			if mode == "missing" {
+				assets = nil
+			}
+			fixture := &sourceBuildFixture{target: "workers", assets: assets, secret: secret, logs: secret}
+			a.SourceBuild.Executor = fixture
+			var archive bytes.Buffer
+			writer := zip.NewWriter(&archive)
+			file, _ := writer.Create("index.ts")
+			_, _ = io.WriteString(file, "export default {}")
+			_ = writer.Close()
+			source, err := a.SourceBuild.Import(archive.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := sourcebuild.BuildRequest{Params: sourcebuild.Params{SourceID: source.ID, Target: "workers", Root: ".", Entry: "index.ts", CompatibilityDate: "2026-01-01", Assets: &settings}, Secrets: []sourcebuild.Secret{{Name: "NPM_TOKEN", Value: secret}}}
+			data, _ := json.Marshal(body)
+			response := call(s, "POST", "/api/apps/source-build/build", string(data), cookie, csrf, "http://panel.test")
+			var task tasks.Task
+			if response.Code != 202 || json.Unmarshal(response.Body.Bytes(), &task) != nil {
+				t.Fatal(response.Code, response.Body)
+			}
+			task = waitForTask(t, a.Tasks, task.ID)
+			if !fixture.received || fixture.calls != 1 || mode == "success" && task.State != "succeeded" || mode != "success" && task.State != "failed" {
+				t.Fatal(task)
+			}
+			result, err := a.SourceBuild.Result(task.ID)
+			if mode != "success" {
+				if err == nil || task.Result["artifactReady"] == true {
+					t.Fatal("partial artifact cached")
+				}
+				return
+			}
+			if err != nil || result.Assets == nil || result.Receipt.ArtifactSHA256 != sourcebuild.WorkerArtifactHash(cloudflareapi.WorkerBundleHash(*result.Bundle), result.Assets) {
+				t.Fatal("complete result missing", err)
+			}
+			logged, _ := a.Store.Read("tasks/"+task.ID+".json", 1<<20)
+			if bytes.Contains(logged, []byte(secret)) || bytes.Contains(logged, assets.Artifact.Files[0].Content) {
+				t.Fatal("secret or artifact entered task log")
+			}
+			result.Assets.Artifact.Files[0].Content = []byte("tampered")
+			if err := a.Store.WriteJSON("source-build/results/"+task.ID+"/result.json", result); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.SourceBuild.Result(task.ID); err == nil {
+				t.Fatal("tampered cache accepted")
+			}
+		})
+	}
 }
 
 func TestSourceBuildSecretsNeverEnterTasksCacheOrBackup(t *testing.T) {

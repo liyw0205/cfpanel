@@ -140,3 +140,56 @@ func TestBuildSourceDriftAndMissingCacheRejectBeforeCloudAccess(t *testing.T) {
 		t.Fatal("invalid source persisted application", err)
 	}
 }
+
+func TestCompleteBuildAssetsDriftRejectsCreateAndUpdateBeforeCloudAccess(t *testing.T) {
+	a, s, cookie, csrf := testServer(t)
+	reads := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads++
+		t.Error("mismatched complete build reached cloud")
+		w.WriteHeader(500)
+	}))
+	defer upstream.Close()
+	a.Apps.Client.BaseURL = upstream.URL
+	bundle := cloudflareapi.SingleWorkerBundle("index.js", "export default {}")
+	assets := cloudflareapi.WorkerAssets{Artifact: cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("fixture")}}}, Binding: "ASSETS", Config: cloudflareapi.WorkerAssetsConfig{HTMLHandling: "none", NotFoundHandling: "none"}}
+	receipt := buildReceiptFixture("workers", sourcebuild.WorkerArtifactHash(cloudflareapi.WorkerBundleHash(bundle), &assets))
+	receipt.Params.Assets = &sourcebuild.AssetsParams{Directory: "public", Binding: assets.Binding, Config: assets.Config}
+	a.Apps.ResolveBuild = func(string) (sourcebuild.Result, error) { return sourcebuild.Result{Receipt: receipt}, nil }
+	for _, mode := range []string{"missing", "binding", "route", "content"} {
+		data, _ := json.Marshal(assets)
+		var changed *cloudflareapi.WorkerAssets
+		_ = json.Unmarshal(data, &changed)
+		switch mode {
+		case "missing":
+			changed = nil
+		case "binding":
+			changed.Binding = "OTHER"
+		case "route":
+			changed.Config.RunWorkerFirst = true
+		case "content":
+			changed.Artifact.Files[0].Content = []byte("changed")
+		}
+		for _, update := range []bool{false, true} {
+			path := "/api/apps/accounts/legacy/workers"
+			body := map[string]any{"name": "fixture", "confirmName": "fixture", "compatibilityDate": "2026-01-01", "bundle": bundle, "sourceBuildId": receipt.BuildID, "assets": changed}
+			if update {
+				path += "/fixture/update"
+				body = map[string]any{"confirmName": "fixture", "revision": 1, "fingerprint": strings.Repeat("a", 64), "bundle": bundle, "sourceBuildId": receipt.BuildID, "assets": changed}
+			}
+			data, _ := json.Marshal(body)
+			response := call(s, "POST", path, string(data), cookie, csrf, "http://panel.test")
+			var task tasks.Task
+			if response.Code != 202 || json.Unmarshal(response.Body.Bytes(), &task) != nil {
+				t.Fatal(response.Code, response.Body)
+			}
+			task = waitForTask(t, a.Tasks, task.ID)
+			if task.State != "failed" || !strings.Contains(task.Error, "构建来源") {
+				t.Fatal(mode, update, task)
+			}
+		}
+	}
+	if reads != 0 {
+		t.Fatal("invalid source reached cloud")
+	}
+}

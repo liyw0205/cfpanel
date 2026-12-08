@@ -16,6 +16,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 )
 
@@ -72,7 +73,17 @@ func TestWorkerAssetsZIPPreviewRequiresSessionAndCSRF(t *testing.T) {
 }
 
 func TestWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T) {
+	for _, built := range []bool{false, true} {
+		t.Run(fmt.Sprint("source-build-", built), func(t *testing.T) { testWorkerAssetsCreationUpdateAndBackupRecovery(t, built) })
+	}
+}
+
+func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built bool) {
 	a, s, cookie, csrf := testServer(t)
+	expectedRecordSchema, expectedConfigSchema := 8, 21
+	if built {
+		expectedRecordSchema, expectedConfigSchema = 12, 27
+	}
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
 	base := "/api/apps/accounts/legacy/workers"
@@ -126,7 +137,7 @@ func TestWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T) {
 			mutations++
 			data, err := a.Store.Read(recordPath, 64<<10)
 			record, parseErr := apps.ParseRecord(recordPath, data)
-			if err != nil || parseErr != nil || record.Schema != 8 || record.Status != "deploying" || a.Config().SchemaVersion != 21 || strings.Contains(string(data), "private-assets") {
+			if err != nil || parseErr != nil || record.Schema != expectedRecordSchema || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema || strings.Contains(string(data), "private-assets") {
 				t.Error("script deployment preceded protected summary intent", err, parseErr)
 			}
 			reader, err := r.MultipartReader()
@@ -225,6 +236,16 @@ func TestWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T) {
 		return waitForTask(t, a.Tasks, task.ID)
 	}
 	create := map[string]any{"name": name, "confirmName": name, "source": source, "compatibilityDate": "2026-01-01", "bindings": []cloudflareapi.UploadBinding{{Name: "MODE", Type: "plain_text", Value: "production"}}, "assets": assets}
+	if built {
+		bundle := cloudflareapi.SingleWorkerBundle("index.js", source)
+		receipt := buildReceiptFixture("workers", sourcebuild.WorkerArtifactHash(cloudflareapi.WorkerBundleHash(bundle), &assets))
+		receipt.Params.Assets = &sourcebuild.AssetsParams{Directory: "public", Binding: assets.Binding, Config: assets.Config}
+		a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
+			return sourcebuild.Result{Receipt: receipt, Bundle: &bundle, Assets: &assets}, nil
+		}
+		delete(create, "source")
+		create["bundle"], create["sourceBuildId"] = bundle, receipt.BuildID
+	}
 	mode = "upload-fail"
 	if task := submit(base, create); task.State != "failed" || mutations != 0 {
 		t.Fatal("failed asset upload deployed script", task)
@@ -246,7 +267,17 @@ func TestWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T) {
 	}
 	assets.Config.NotFoundHandling = "single-page-application"
 	assets.Artifact.Files[0].Content = []byte("private-assets-fixture-updated")
-	if task := submit(base+"/"+name+"/update", request()); task.State != "succeeded" || mutations != 2 {
+	update := request()
+	if built {
+		bundle := cloudflareapi.SingleWorkerBundle("index.js", source)
+		receipt := buildReceiptFixture("workers", sourcebuild.WorkerArtifactHash(cloudflareapi.WorkerBundleHash(bundle), &assets))
+		receipt.Params.Assets = &sourcebuild.AssetsParams{Directory: "public", Binding: assets.Binding, Config: assets.Config}
+		a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
+			return sourcebuild.Result{Receipt: receipt, Bundle: &bundle, Assets: &assets}, nil
+		}
+		update.Bundle, update.SourceBuildID = &bundle, receipt.BuildID
+	}
+	if task := submit(base+"/"+name+"/update", update); task.State != "succeeded" || mutations != 2 {
 		t.Fatal("asset-only update", task)
 	}
 	codeOnly := request()
@@ -286,11 +317,11 @@ func TestWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T) {
 	}
 	data, err := a.Store.Read(recordPath, 64<<10)
 	record, parseErr := apps.ParseRecord(recordPath, data)
-	if err != nil || parseErr != nil || record.Schema != 8 || record.Status != "unknown" || record.Update.Assets == nil || record.Update.Assets.Config != assets.Config || strings.Contains(string(data), "private-assets") {
+	if err != nil || parseErr != nil || record.Schema != expectedRecordSchema || record.Status != "unknown" || record.Update.Assets == nil || record.Update.Assets.Config != assets.Config || strings.Contains(string(data), "private-assets") {
 		t.Fatal("restore lost asset intent or exposed content", err, parseErr)
 	}
 	cfg := a.Config()
-	cfg.SchemaVersion = 20
+	cfg.SchemaVersion = expectedConfigSchema - 1
 	files["config.json"], _ = json.Marshal(cfg)
 	incompatible, _ := backup.Pack(files, "v0.30.0")
 	if _, err := a.ValidateBackup(incompatible); err == nil {

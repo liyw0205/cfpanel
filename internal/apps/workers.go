@@ -101,10 +101,13 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if record.BuildSource != nil && (record.Schema < 11 || !validBuildSource(record.BuildSource, "workers")) {
 		return Record{}, ErrRecord
 	}
+	if record.BuildSource != nil && record.BuildSource.Receipt.Params.Assets != nil && record.Schema < 12 {
+		return Record{}, ErrRecord
+	}
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 11) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 12) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -561,7 +564,7 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 	if bundle != nil {
 		digest = cloudflareapi.WorkerBundleHash(*bundle)
 	}
-	built, err := m.buildSource(buildID, "workers", digest, "production", "", taskID)
+	built, err := m.buildSource(buildID, "workers", digest, "production", "", taskID, assets)
 	if err != nil {
 		return Record{}, err
 	}
