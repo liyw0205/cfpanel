@@ -13,6 +13,22 @@ export function workerServiceChanges(rows) {
   return rows.filter(row => row.action !== 'keep').map(row => row.action === 'delete' ? { name: row.name, action: 'delete' } : { name: row.name.trim(), action: 'set', service: row.service, ...(row.entrypoint ? { entrypoint: row.entrypoint } : {}) })
 }
 
+export function workerServiceBuildDraft(rows, services, reserved) {
+  const merged = rows.map(row => ({ ...row })), seen = new Set(), occupied = new Set(reserved)
+  if (services.length > 100) throw new Error('服务绑定最多 100 项')
+  for (const item of services) {
+    if (!bindingName.test(item.name) || !validWorkerService(item.service, item.entrypoint ?? '') || seen.has(item.name)) throw new Error('源码服务绑定名称、目标或入口无效，名称不能重复')
+    seen.add(item.name)
+    if (occupied.has(item.name)) throw new Error(`服务绑定 ${item.name} 与变量、资源、静态资源或只读绑定冲突`)
+    const row = merged.find(row => row.name.trim() === item.name)
+    if (row?.existing && !row.editable) throw new Error(`服务绑定 ${item.name} 为只读，不能载入源码配置`)
+    if (row) Object.assign(row, { service: item.service, entrypoint: item.entrypoint || '', action: 'set' })
+    else merged.push({ name: item.name, service: item.service, entrypoint: item.entrypoint || '', action: 'set', existing: false, editable: true })
+  }
+  if (merged.filter(row => row.action !== 'delete').length > 100) throw new Error('合并后的服务绑定超过 100 项')
+  return merged
+}
+
 export function workerServiceHistoryDraft(current, bindings) {
   const rows = workerServiceRows(current), skipped = [], online = new Map(current.map(binding => [binding.name, binding])), historical = new Map(bindings.map(binding => [binding.name, binding]))
   const supported = binding => binding.type === 'service' && validWorkerService(binding.service, binding.entrypoint ?? '') && (binding.environment === undefined || binding.environment === null || binding.environment === '') && Object.keys(binding).every(key => ['name', 'type', 'service', 'entrypoint', 'environment'].includes(key))

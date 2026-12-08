@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { FileArchive, FilePlus, FolderOpen, Hammer, Plus, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
@@ -10,7 +10,7 @@ const SourceBuildDialog = defineAsyncComponent(() => import('./SourceBuildDialog
 import { encodeBytes, guessModuleType, maxBundleSize, maxModules, moduleSize, textContent, validateBundle } from '../workerBundle.mjs'
 
 const props = defineProps<{ modelValue: WorkerBundle; disabled?: boolean; tasks?: Task[]; initialGitHub?: GitHubSelection }>()
-const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean]; changed: [task?: Task, message?: string]; built: [result: SourceBuildResult] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean]; changed: [task?: Task, message?: string]; built: [result: SourceBuildResult, includeServices: boolean] }>()
 const building = ref(!!props.initialGitHub)
 const files = ref<HTMLInputElement>(), folder = ref<HTMLInputElement>(), archive = ref<HTMLInputElement>()
 const loading = ref(false), error = ref(''), selected = ref(props.modelValue.mainModule)
@@ -20,6 +20,7 @@ const selectedModule = computed(() => props.modelValue.modules.find(module => mo
 const content = computed(() => { try { return selectedModule.value ? textContent(selectedModule.value) : '' } catch { return '' } })
 const validation = computed(() => validateBundle(props.modelValue))
 const types = [{ value: 'esm', label: 'ES Module' }, { value: 'commonjs', label: 'CommonJS' }, { value: 'wasm', label: 'Wasm' }, { value: 'text', label: '文本' }, { value: 'data', label: '二进制数据' }]
+watch(() => props.modelValue, bundle => { if (!bundle.modules.some(file => file.name === selected.value)) selected.value = bundle.mainModule })
 function publish(bundle: WorkerBundle) {
   emit('update:modelValue', bundle)
   if (!bundle.modules.some(file => file.name === selected.value)) selected.value = bundle.mainModule
@@ -100,7 +101,7 @@ function add() {
     <label v-if="selectedModule && ['esm', 'commonjs', 'text'].includes(selectedModule.type)">{{ selectedModule.name }}<textarea :value="content" :disabled="blocked" rows="12" class="mono worker-source" spellcheck="false" autocomplete="off" @input="edit"></textarea></label>
     <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
     <p v-else-if="modelValue.modules.length && validation" class="notice" role="status">{{ validation }}</p>
-    <SourceBuildDialog v-if="building" target="workers" :initial-git-hub="initialGitHub" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="result => { if (result.bundle) { publish(result.bundle); emit('built', result) } }"/>
+    <SourceBuildDialog v-if="building" target="workers" :initial-git-hub="initialGitHub" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="(result, includeServices) => emit('built', result, includeServices)"/>
   </div>
 </template>
 

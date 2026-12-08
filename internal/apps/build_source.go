@@ -71,12 +71,20 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.Provider == "workers" && record.BuildSource.Receipt.Params.Assets != nil {
 		record.Schema = max(record.Schema, 12)
 	}
+	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.Services) > 0 {
+		record.Schema = max(record.Schema, 14)
+	}
 	data, err := json.Marshal(record)
 	if err != nil || len(data) > 64<<10 || !validBuildSource(record.BuildSource, record.Provider) {
 		return ErrBuildSource
 	}
 	if record.Provider == "workers" && record.BuildSource.Receipt.Params.Assets != nil && m.BeforeBuildAssets != nil {
 		if err := m.BeforeBuildAssets(); err != nil {
+			return err
+		}
+	}
+	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.Services) > 0 && m.BeforeBuildServices != nil {
+		if err := m.BeforeBuildServices(); err != nil {
 			return err
 		}
 	}

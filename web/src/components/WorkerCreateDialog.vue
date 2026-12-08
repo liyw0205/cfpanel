@@ -3,6 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { Plus, ShieldCheck, Trash2, Upload } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
+import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
@@ -11,6 +12,7 @@ import type { WorkerBundle, WorkerResourceRow, WorkerAssets, WorkerServiceRow } 
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import { workerServiceChanges } from '../workerServices.mjs'
+import { workerSourceDraft } from '../workerSourceDraft.mjs'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { validateBundle } from '../workerBundle.mjs'
 import type { SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
@@ -48,11 +50,16 @@ async function loadFile(event: Event) {
 }
 
 function addBinding() { bindings.value.push({ name: '', type: 'plain_text', value: '' }) }
-function acceptBuild(result: SourceBuildResult) {
-  if (result.assets) assets.value = result.assets
-  buildReceipt.value = result.receipt
-  compatibilityDate.value = result.receipt.params.compatibilityDate
-  flags.value = result.receipt.params.compatibilityFlags.join(', ')
+function acceptBuild(result: SourceBuildResult, includeServices = false) {
+  try {
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, bindings: [...bindings.value, ...resources.value], assetsBinding: assets.value?.binding })
+    bundle.value = draft.bundle
+    services.value = draft.services
+    if (draft.assets) assets.value = draft.assets
+    buildReceipt.value = draft.receipt
+    compatibilityDate.value = draft.receipt.params.compatibilityDate
+    flags.value = (draft.receipt.params.compatibilityFlags || []).join(', ')
+  } catch (cause) { reportError(cause) }
 }
 function close() { if (!busy.value) emit('close') }
 

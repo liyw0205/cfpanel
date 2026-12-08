@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validWorkerService, workerServiceRows, workerServiceChanges } from '../src/workerServices.mjs'
+import { validWorkerService, workerServiceRows, workerServiceChanges, workerServiceBuildDraft } from '../src/workerServices.mjs'
 import { createWorkerHistoryDraft } from '../src/workerHistoryDraft.mjs'
 
 test('service target validation and changes omit keep and deletion values', () => {
@@ -38,4 +38,24 @@ test('history explicitly stages service changes while preserving extensions and 
   assert.ok(!JSON.stringify(draft).includes('must-not-copy'))
   assert.equal(draft.bindings[0].action, 'keep')
   assert.equal(current[0].service, 'new-api')
+})
+
+test('source services merge explicitly without removing unlisted services or mutating drafts', () => {
+  const rows = workerServiceRows([{ name: 'API', type: 'service', service: 'old', serviceEditable: true }, { name: 'KEEP', type: 'service', service: 'keep', serviceEditable: true }])
+  const before = structuredClone(rows)
+  const merged = workerServiceBuildDraft(rows, [{ name: 'API', service: 'api-staging', entrypoint: 'Api' }, { name: 'NEW', service: 'new-api' }], ['KEY'])
+  assert.deepEqual(workerServiceChanges(merged), [{ name: 'API', action: 'set', service: 'api-staging', entrypoint: 'Api' }, { name: 'NEW', action: 'set', service: 'new-api' }])
+  assert.equal(merged.find(row => row.name === 'KEEP').action, 'keep')
+  assert.deepEqual(rows, before)
+})
+
+test('source service merge rejects conflicts and read-only extensions atomically', () => {
+  for (const reserved of [['KEY'], ['RESOURCE'], ['ASSETS'], ['EXTENSION']]) {
+    assert.throws(() => workerServiceBuildDraft([], [{ name: reserved[0], service: 'api' }], reserved), /冲突/)
+  }
+  const rows = [{ name: 'LEGACY', service: 'api', entrypoint: '', action: 'keep', existing: true, editable: false }]
+  assert.throws(() => workerServiceBuildDraft(rows, [{ name: 'ADDED', service: 'api' }, { name: 'LEGACY', service: 'new-api' }], []), /只读/)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].service, 'api')
+  for (const incoming of [[{ name: 'API', service: '../api' }], [{ name: 'API', service: 'api' }, { name: 'API', service: 'other' }]]) assert.throws(() => workerServiceBuildDraft([], incoming, []))
 })

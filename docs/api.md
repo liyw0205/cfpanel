@@ -267,7 +267,7 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 
 新建 `bindings` 可传 `{ "name": "API", "type": "service", "service": "internal-api", "entrypoint": "Api" }`，不得携带 value/resource/jurisdiction。`entrypoint` 可省略或为空，使用默认入口。更新通过 `services` 传 `{ "name": "API", "action": "set", "service": "internal-api", "entrypoint": "Api" }`，解除为 `{ "name": "API", "action": "delete" }`，解除项不得携带目标或入口。名称须为1至64位字母、数字或下划线，不能以数字开头；入口使用相同规则。变量、资源、服务及 Assets 名称不可重复，更新变更合计最多100项。
 
-服务目标在当前账号的完整 Workers 列表中验证，仅读取元数据；解除不删除目标。旧式非空 environment、未知扩展或其他类型拒绝改写，未提交时按 strict inherit 原样保留。`worker.bindings` 返回 service、可选 entrypoint 和 serviceEditable，不返回扩展字段。服务变化纳入创建幂等身份、写前意图和设置摘要；首次写入至少 config32 / Worker13，旧格式备份携带新记录拒绝，未知结果只读核验不重放。目标无效或无法安全编辑为 `422 worker_service_invalid`（任务内失败归应用日志）。不包含 Pages 服务绑定及 Wrangler 自动映射。
+服务目标在当前账号的完整 Workers 列表中验证，仅读取元数据；解除不删除目标。旧式非空 environment、未知扩展或其他类型拒绝改写，未提交时按 strict inherit 原样保留。`worker.bindings` 返回 service、可选 entrypoint 和 serviceEditable，不返回扩展字段。服务变化纳入创建幂等身份、写前意图和设置摘要；首次写入至少 config32 / Worker13，旧格式备份携带新记录拒绝，未知结果只读核验不重放。目标无效或无法安全编辑为 `422 worker_service_invalid`（任务内失败归应用日志）。不包含 Pages 服务绑定；Wrangler 服务默认值通过源码构建接口识别，由前端明确选择后转换为原部署参数。
 
 详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
 
@@ -325,6 +325,8 @@ GraphQL 数据或权限错误及上游 HTTP 403 返回 `worker_analytics_unavail
 
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
 
+Worker 参数可增加 `services: [{ name, service, entrypoint? }]`，最多100项；名称、目标及入口规则与服务部署接口相同，名称不能重复或与 Assets 绑定冲突。识别器将 Wrangler `services` 的 `binding` 转为 `name`；命名环境不继承顶层服务，目标环境必须填写完整 Worker 名称。非数组、非法值、旧式 `environment` 或未知字段列入 `blocked`，不丢弃字段后继续构建。Pages不接受非空服务参数。构建回执保留修正后的服务默认值，服务不是代码/Assets产物摘要的一部分，不要求最终部署绑定与默认值相等，也不表示已部署。前端明确勾选后合并为原新建 `bindings` 或更新 `services`，保留未列出的绑定；冲突时整套草稿不变。
+
 `updates` 返回原 `origin`、`attemptedAt`、成功结果时间 `checkedAt`、`nextCheckAt`、手动最早重试 `retryAfter`、`candidates` 和 `noRelease`。候选为原 ref（原 ref 是完整 SHA 时改查默认分支）及最新正式 Release，各含 `kind/ref/commit/comparison/aheadBy/behindBy`，发布候选另含 `name/body/bodyTruncated/publishedAt`。`comparison` 是 GitHub commit 比较的 `ahead/behind/identical/diverged`，不按版本字符串判断新旧；无法比较的候选含 `error`，不能当作已最新。全局请求失败返回 `error` 并保留上次成功结果及其 `checkedAt`；没有历史结果时省略 `checkedAt`。
 
 上游检查只访问 GitHub 公共 API，不附 Token/Cookie、不跟随重定向、不下载源码或补丁。正式 Release 的 404 表示暂无发布；仓库、ref、基准提交不可读和限流分别保留未知状态。成功缓存六小时，手动至少间隔一分钟，失败至少五分钟；403/429 遵循限流响应头并对所有来源冷却。本机进程最多缓存 128 个来源、两路检查、每小时最多 48 次上游 HTTP 请求，单次检查限 45 秒。浏览器保留最近 24 个来源结果，不包含 Secret、源码或部署权限；结果不是线上版本证明，后续仍通过原构建和部署接口明确提交。检查缓存不改变配置格式或配置备份。
@@ -340,6 +342,8 @@ Worker 参数可增加 `assets: { directory, binding, config: { html_handling, n
 Worker 新建/更新及 Pages `/deploy` 请求可附带 `sourceBuildId`。后端从成功构建任务及缓存读取回执，完整产物摘要和目标类型不匹配、缓存缺失或构建失败时拒绝云端访问；前端不能直接提交来源回执。来源随写前应用记录持久保存为 `record.buildSource`，包含 `receipt`、部署 `taskId`、`environment`、可选 `branch` 和 `recordedAt`；回执包含可信 `origin`。无关联的手动部署保留此前来源。此字段表示最近源码部署尝试，而非当前线上版本或部署成功证明；回滚、失败和外部修改须结合远端部署状态核对。
 
 普通来源首次保存升级 config schema 26 / Worker record 11 / Pages record 17，完整 Worker + Assets 来源使用 config schema 27 / Worker record 12，纳入配置 ZIP 和更新关键文件保护。ZIP 只保存元数据，不含源码、静态资源或构建产物缓存，不自动重建或部署；旧 schema 备份携带新来源时拒绝。非法或陈旧关联为 `409 build_source_changed`；GitHub 上游错误为 `github_source_unavailable`（异步任务错误保留在日志）。
+
+带非空服务默认值的 Worker 构建来源首次保存使用 config schema 33 / Worker record 14；与 Assets 或服务部署变更组合时取较新格式，不降级。空/省略服务继续兼容旧来源记录，Pages record17不变；旧 config32 携带 Worker14 备份拒绝。
 
 `apps.source.build` 任务归应用日志。阶段为 `checking_source_build`、`building_source_container`、`validating_build_artifact`；使用 `POST /api/tasks/{taskId}/cancel` 取消。结果含 `deployed: false`、`sourceBuild` 回执、最多 64 KiB 的 `buildLog`（超限附截断标记），成功增加 `artifactReady: true`。回执记录源码摘要/参数、实际镜像 ID、Wrangler 版本、产物摘要和待核对清单，不在任务 JSON 中保存完整产物。成功/失败/取消日志先遮罩已知 Secret 及 JSON/URL/Base64/hex 常见编码，再裁剪；产物文件名或内容检测到这些值时构建失败，不缓存或部署。任意源码自行变换/外传密钥不能靠遮罩彻底阻止，仍须信任构建代码，不要在源码或命令中填写凭据。
 

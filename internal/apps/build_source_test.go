@@ -97,3 +97,39 @@ func TestCompleteBuildRecordSchemaAndWriteBeforeHook(t *testing.T) {
 		t.Fatal("invalid metadata mutated config", hooks, err)
 	}
 }
+
+func TestSourceServiceDefaultsSchemaAndArtifactIdentity(t *testing.T) {
+	receipt := sourcebuild.Receipt{BuildID: strings.Repeat("a", 24), Params: sourcebuild.Params{SourceID: strings.Repeat("b", 64), Target: "workers", Root: ".", Entry: "index.ts", CompatibilityDate: "2026-01-01", Services: []sourcebuild.ServiceParams{{Name: "API", Service: "api"}}}, Image: "sha256:" + strings.Repeat("c", 64), Wrangler: sourcebuild.WranglerVersion, ArtifactSHA256: strings.Repeat("d", 64), CreatedAt: time.Now().UTC()}
+	hooks := []int{}
+	m := &Manager{ResolveBuild: func(string) (sourcebuild.Result, error) { return sourcebuild.Result{Receipt: receipt}, nil }, BeforeBuildServices: func() error { hooks = append(hooks, 33); return nil }, BeforeBuildSource: func() error { hooks = append(hooks, 26); return nil }}
+	source, err := m.buildSource(receipt.BuildID, "workers", receipt.ArtifactSHA256, "production", "", strings.Repeat("e", 24))
+	if err != nil {
+		t.Fatal("service defaults changed artifact identity", err)
+	}
+	record := Record{Schema: 13, ProfileID: "legacy", AccountID: strings.Repeat("a", 32), Provider: "workers", Name: "fixture", Ownership: "adopted", Status: "ready", Revision: 1, Fingerprint: strings.Repeat("f", 64), BuildSource: source, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	parse := func() error {
+		data, _ := json.Marshal(record)
+		_, err := ParseRecord(RecordPath("legacy", "workers", "fixture"), data)
+		return err
+	}
+	if parse() == nil {
+		t.Fatal("services accepted by old record format")
+	}
+	if err := m.prepareBuildRecord(&record); err != nil || record.Schema != 14 || len(hooks) != 2 || hooks[0] != 33 || parse() != nil {
+		t.Fatal("source service format not protected", record.Schema, hooks, err)
+	}
+	record.Schema = 11
+	record.BuildSource.Receipt.Params.Services = nil
+	if parse() != nil {
+		t.Fatal("old plain source record rejected")
+	}
+	hooks = nil
+	if err := m.prepareBuildRecord(&record); err != nil || record.Schema != 11 || len(hooks) != 1 || hooks[0] != 26 {
+		t.Fatal("empty services upgraded record", err, hooks)
+	}
+	record.BuildSource.Receipt.Params.Services = []sourcebuild.ServiceParams{{Name: "API", Service: "../unsafe"}}
+	hooks = nil
+	if err := m.prepareBuildRecord(&record); !errors.Is(err, ErrBuildSource) || len(hooks) != 0 {
+		t.Fatal("invalid defaults mutated config", err, hooks)
+	}
+}

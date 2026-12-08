@@ -3,12 +3,14 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Plus, RefreshCw, Save, Trash2, Upload } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
+import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import { workerServiceRows, workerServiceChanges } from '../workerServices.mjs'
+import { workerSourceDraft } from '../workerSourceDraft.mjs'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
@@ -80,12 +82,18 @@ function openBundle() {
   sourceMode.value = 'bundle'
 }
 
-function acceptBuild(result: SourceBuildResult) {
-  if (result.assets) assets.value = result.assets
-  buildReceipt.value = result.receipt
-  editCompatibility.value = true
-  compatibilityDate.value = result.receipt.params.compatibilityDate
-  compatibilityFlags.value = result.receipt.params.compatibilityFlags.join(', ')
+function acceptBuild(result: SourceBuildResult, includeServices = false) {
+  try {
+    const extensions = state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'service', 'assets'].includes(binding.type)) || []
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, bindings: [...bindings.value, ...resources.value, ...extensions], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name })
+    bundle.value = draft.bundle
+    services.value = draft.services
+    if (draft.assets) assets.value = draft.assets
+    buildReceipt.value = draft.receipt
+    editCompatibility.value = true
+    compatibilityDate.value = draft.receipt.params.compatibilityDate
+    compatibilityFlags.value = (draft.receipt.params.compatibilityFlags || []).join(', ')
+  } catch (cause) { reportError(cause) }
 }
 
 async function load() {

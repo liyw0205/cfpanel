@@ -89,6 +89,9 @@ func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built, servic
 	if services {
 		expectedRecordSchema, expectedConfigSchema = 13, 32
 	}
+	if built && services {
+		expectedRecordSchema, expectedConfigSchema = 14, 33
+	}
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
 	base := "/api/apps/accounts/legacy/workers"
@@ -251,6 +254,9 @@ func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built, servic
 		bundle := cloudflareapi.SingleWorkerBundle("index.js", source)
 		receipt := buildReceiptFixture("workers", sourcebuild.WorkerArtifactHash(cloudflareapi.WorkerBundleHash(bundle), &assets))
 		receipt.Params.Assets = &sourcebuild.AssetsParams{Directory: "public", Binding: assets.Binding, Config: assets.Config}
+		if services {
+			receipt.Params.Services = []sourcebuild.ServiceParams{{Name: "API", Service: "internal-api"}}
+		}
 		a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
 			return sourcebuild.Result{Receipt: receipt, Bundle: &bundle, Assets: &assets}, nil
 		}
@@ -283,6 +289,9 @@ func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built, servic
 		bundle := cloudflareapi.SingleWorkerBundle("index.js", source)
 		receipt := buildReceiptFixture("workers", sourcebuild.WorkerArtifactHash(cloudflareapi.WorkerBundleHash(bundle), &assets))
 		receipt.Params.Assets = &sourcebuild.AssetsParams{Directory: "public", Binding: assets.Binding, Config: assets.Config}
+		if services {
+			receipt.Params.Services = []sourcebuild.ServiceParams{{Name: "API", Service: "internal-api"}}
+		}
 		a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
 			return sourcebuild.Result{Receipt: receipt, Bundle: &bundle, Assets: &assets}, nil
 		}

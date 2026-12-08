@@ -43,18 +43,19 @@ type Source struct {
 	Origin  *Origin  `json:"origin,omitempty"`
 }
 type Params struct {
-	SourceID           string        `json:"sourceId"`
-	Target             string        `json:"target"`
-	Root               string        `json:"root"`
-	Config             string        `json:"config"`
-	Environment        string        `json:"environment"`
-	Command            string        `json:"command"`
-	Install            bool          `json:"install"`
-	Entry              string        `json:"entry"`
-	Output             string        `json:"output"`
-	CompatibilityDate  string        `json:"compatibilityDate"`
-	CompatibilityFlags []string      `json:"compatibilityFlags"`
-	Assets             *AssetsParams `json:"assets,omitempty"`
+	SourceID           string          `json:"sourceId"`
+	Target             string          `json:"target"`
+	Root               string          `json:"root"`
+	Config             string          `json:"config"`
+	Environment        string          `json:"environment"`
+	Command            string          `json:"command"`
+	Install            bool            `json:"install"`
+	Entry              string          `json:"entry"`
+	Output             string          `json:"output"`
+	CompatibilityDate  string          `json:"compatibilityDate"`
+	CompatibilityFlags []string        `json:"compatibilityFlags"`
+	Assets             *AssetsParams   `json:"assets,omitempty"`
+	Services           []ServiceParams `json:"services,omitempty"`
 }
 type Inspection struct {
 	Params       Params          `json:"params"`
@@ -206,11 +207,18 @@ func inspect(files []File, params Params) (Inspection, error) {
 		if env == nil {
 			return Inspection{}, ErrInput
 		}
+		delete(selected, "services")
 		for key, value := range env {
 			selected[key] = value
 		}
 	}
 	result.Name = stringValue(selected["name"])
+	result.Params.Services = nil
+	if params.Target == "workers" {
+		if value, exists := selected["services"]; exists {
+			result.Params.Services, result.Blocked = inspectServices(value)
+		}
+	}
 	result.Params.Entry = stringValue(selected["main"])
 	result.Params.Command = stringValue(object(selected["build"])["command"])
 	result.Params.Output = stringValue(selected["pages_build_output_dir"])
@@ -246,13 +254,19 @@ func inspect(files []File, params Params) (Inspection, error) {
 		result.Review = append(result.Review, "build.cwd：请在项目根目录和构建命令中明确配置")
 	}
 	known := map[string]bool{"$schema": true, "name": true, "main": true, "compatibility_date": true, "compatibility_flags": true, "build": true, "pages_build_output_dir": true, "env": true, "tsconfig": true, "rules": true, "minify": true, "define": true, "alias": true, "no_bundle": true, "find_additional_modules": true, "base_dir": true, "upload_source_maps": true, "keep_names": true, "assets": params.Target == "workers"}
+	known["services"] = params.Target == "workers"
 	for key := range selected {
 		if !known[key] {
 			result.Review = append(result.Review, key+"：未自动应用到部署配置，请在部署前单独核对")
 		}
 	}
 	if params.Target == "workers" && selected["assets"] != nil {
-		result.Params.Assets, result.Blocked = inspectAssets(selected["assets"])
+		assets, blocked := inspectAssets(selected["assets"])
+		result.Params.Assets = assets
+		result.Blocked = append(result.Blocked, blocked...)
+		if !validServices(result.Params.Services, assets) {
+			result.Blocked = append(result.Blocked, "services 与 assets 绑定名称冲突")
+		}
 	}
 	if params.Target == "workers" && selected["pages_build_output_dir"] != nil {
 		result.Blocked = append(result.Blocked, "这是 Pages 配置，请从 Pages 产物入口构建")
@@ -273,6 +287,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 }
 
 func validateParams(params Params) error {
+	if len(params.Services) > 0 && params.Target != "workers" || !validServices(params.Services, params.Assets) {
+		return ErrInput
+	}
 	if params.Assets != nil && (params.Target != "workers" || !validAssetsParams(params.Assets)) {
 		return ErrInput
 	}
