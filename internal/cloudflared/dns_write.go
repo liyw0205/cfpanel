@@ -55,6 +55,8 @@ type DNSRecordWriteRequest struct {
 	Search              string         `json:"search,omitempty"`
 	Type                string         `json:"filterType,omitempty"`
 	Confirm             bool           `json:"confirm,omitempty"`
+	ExpectedPreview     string         `json:"-"`
+	BeforeWrite         func() error   `json:"-"`
 }
 
 type DNSPendingWrite struct {
@@ -677,6 +679,29 @@ func (a *Account) MutateDNSRecord(ctx context.Context, run *tasks.Run, taskID, a
 	if operation == "create" || operation == "update" {
 		if err := a.checkDNSRecordConflicts(ctx, credential.Token, accountID, zone, desired, current.ID); err != nil {
 			return nil, err
+		}
+	}
+	if request.ExpectedPreview != "" {
+		preview, err := a.previewHostnameDNS(ctx, credential, accountID, desired.Name, zone.ID)
+		if err != nil {
+			return nil, err
+		}
+		if preview.Fingerprint != request.ExpectedPreview {
+			return nil, ErrDNSWriteConflict
+		}
+	}
+	if request.BeforeWrite != nil {
+		if err := request.BeforeWrite(); err != nil {
+			return nil, err
+		}
+	}
+	if request.ExpectedPreview != "" {
+		current, _, err := a.readDNSToken()
+		if err != nil {
+			return nil, err
+		}
+		if current.Token != credential.Token || current.Revision != credential.Revision || current.Source != credential.Source {
+			return nil, ErrDNSRevision
 		}
 	}
 	intent := dnsWriteIntent{ID: taskID, AccountID: accountID, ZoneID: zone.ID, ZoneName: zone.Name, Operation: operation, RecordID: recordID, Name: desired.Name, RecordType: desired.Type, ExpectedFingerprint: request.ExpectedFingerprint, CreatedAt: time.Now().UTC(), State: "needs_review"}

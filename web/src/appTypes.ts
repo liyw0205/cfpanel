@@ -1,3 +1,5 @@
+import type { DNSPendingWrite, DNSRecord, DNSZone } from './types'
+
 export type ServiceTokenStatus = { configured: boolean; saved: boolean; enabled: boolean; source: 'global' | 'override' | 'missing'; revision: number; effectiveRevision: number }
 export type AppAccount = {
   id: string
@@ -61,6 +63,7 @@ export type PagesConfigDraft = {
 export type PagesSnapshot = { project?: PagesProject; record?: WorkerRecord; deployment?: PagesDeployment; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type PagesDomain = { id: string; domainId: string; name: string; status: string; zoneId?: string; createdAt: string; certificateAuthority?: string; validationStatus?: string; validationMethod?: string; verificationStatus?: string; txtName?: string; txtValue?: string; fingerprint: string }
 export type PagesDomainsSnapshot = { items: PagesDomain[]; record?: WorkerRecord; checkedAt: string; cacheMiss: boolean; stale: boolean }
+export type PagesDNSPreview = { hostname: string; target: string; projectId: string; projectFingerprint: string; domainFingerprint: string; revision: number; dns: { zones: DNSZone[]; zone?: DNSZone; records: DNSRecord[]; pending: DNSPendingWrite[]; fingerprint: string }; createAllowed: boolean; deletable: string[]; fingerprint: string; checkedAt: string }
 export type PagesDeleteSnapshot = { preview?: { project: PagesProject; domains: PagesDomain[]; fingerprint: string }; record?: WorkerRecord; outcome?: 'absent' | 'present' | 'replaced'; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type PagesHistorySnapshot = { items: PagesDeployment[]; page: number; environment: string; hasNext: boolean; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type PagesLogsSnapshot = { data: { ts: string; line: string }[]; total: number; deploymentId: string; deployment?: PagesDeployment; includes_container_logs: boolean; truncated: boolean; checkedAt: string; cacheMiss: boolean; stale: boolean }

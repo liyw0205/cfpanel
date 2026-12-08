@@ -304,6 +304,22 @@ URI 请求示例：
 
 首次域名变更升级 config schema 13 / Pages record 9，独立 `record.pagesDomainIntent` 保存 action、projectId、hostname、fingerprint、accepted、taskId、startedAt，保留既有部署意图和状态。不确定时 `partial` + `verifyRequired: true`，阻止部署、配置编辑、接管、解除本机管理及其他域名写入。刷新仅在同一项目和已接受的域名身份匹配时结束添加/重新验证保护；解绑通过完整列表证明不存在。未接受的同名添加不自动认领，须明确 acknowledge；项目被同名重建时不自动核验或接受。任务 kind 为 `apps.pages.domains.refresh/attach/detach/retry/acknowledge`，归应用日志；备份恢复不重放。
 
+### Pages 域名 DNS
+
+以下接口均需登录与 CSRF，返回 `202 Task`，kind 为 `apps.pages.domains.dns.{action}`，归应用日志。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/dns/preview` | `hostname`、可选 `zoneId`；自动核对已管理项目及已有域名关联，结果含 `preview` |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/dns/create` | `hostname`、`zoneId`、`revision`、完整预览 `fingerprint`、等于 hostname 的 `confirmHostname`、布尔值 `proxied`；后端派生实际项目 CNAME 目标，TTL=1，无同名记录才可创建 |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/dns/delete` | 同上并需 `recordId`；只删除预览允许且仍指向当前项目的所选 CNAME |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/dns/verify` | `hostname`、`zoneId`、`intentId`；核对该域名待核验 DNS 操作，不重放 |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/dns/dismiss` | 同上并需等于 hostname 的 `confirmHostname`；只解除本地保护，不表示原操作成功 |
+
+预览含 `hostname`、`target`、`projectId`、`projectFingerprint`、`domainFingerprint`、`revision`、`fingerprint`、`checkedAt`、`createAllowed`、可删除 ID 数组 `deletable`，以及 `dns: { zones, zone?, records, pending, fingerprint }`。Zone 和同名记录完整分页，不完整、重复、超过限制或预览大于 512 KiB 均失败，不返回可写指纹。匹配区域按域名具体程度排序，关联指定区域不可替换；没有区域只允许显示外部配置目标。
+
+Pages 身份与 DNS 分别使用相应服务的有效 Token，遵循全局范围和独立覆盖；浏览器不能指定 Token 或 CNAME 内容。写前再次核对预览、身份与 Token，变化返回冲突且不保存 intent、不写远端；不是 Cloudflare 原子条件写入。复用既有 DNS 持久 intent 和 ZIP 备份恢复，未知结果 `needsReview: true`，不会按同名记录自动认领丢失响应的创建。DNS 变更不解除 Pages 关联，原 Pages 解绑和删除仍保留 DNS。
+
 ### Pages 环境配置
 
 使用 `/api/apps/accounts/{id}/pages/{name}` 前缀，沿用管理 Token、CSRF 和任务互斥。

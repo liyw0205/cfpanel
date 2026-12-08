@@ -11,6 +11,10 @@ import (
 )
 
 func (s *Server) pagesDomainsAPI(w http.ResponseWriter, r *http.Request, parts []string) {
+	if len(parts) >= 6 && parts[5] == "dns" {
+		s.pagesDNSAPI(w, r, parts)
+		return
+	}
 	id, name := parts[1], parts[3]
 	if len(parts) == 5 && r.Method == http.MethodGet {
 		result, err := s.App.Apps.CachedPagesDomains(id, name)

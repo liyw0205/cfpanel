@@ -110,6 +110,18 @@ test('Pages domain registration is distinct from DNS and certificate activation'
   }
 });
 
+test('Pages DNS feedback distinguishes verified writes from unresolved results and local dismissal', () => {
+  const prefix = 'apps.pages.domains.dns.';
+  for (const action of ['preview', 'create', 'delete', 'verify', 'dismiss']) assert.equal(taskCategory(prefix + action), 'applications');
+  const unresolved = createTaskFeedbackTracker().accept(task('succeeded', prefix + 'verify', 'unknown', { result: { needsReview: true, verified: false } }));
+  assert.equal(unresolved.kind, 'alert');
+  assert.match(unresolved.message, /仍需人工核验/);
+  assert.doesNotMatch(unresolved.message, /成功/);
+  assert.match(createTaskFeedbackTracker().accept(task('succeeded', prefix + 'dismiss')).message, /本地.*未重复写入/);
+  assert.match(createTaskFeedbackTracker().accept(task('succeeded', prefix + 'delete')).message, /Pages 关联保留/);
+  assert.match(createTaskFeedbackTracker().accept(task('succeeded', prefix + 'create')).message, /域名激活以 Cloudflare 状态为准/);
+});
+
 test('DNS warnings stay visible even when the tunnel refresh succeeds', () => {
   const result = createTaskFeedbackTracker().accept(task('succeeded', 'cloudflare.refresh', 'dns-warning', { result: { dnsError: 'DNS query timed out or could not reach Cloudflare' } }));
   assert.equal(result.kind, 'alert');
