@@ -17,6 +17,7 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'apps.source.build': '源码独立构建',
   'apps.resources.create': '新建云端资源', 'apps.resources.resolve': '核验云端资源',
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
   'apps.token.set': '设置独立 Token', 'apps.token.clear': '清除独立 Token', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
@@ -54,6 +55,7 @@ export const taskNames: Record<string, string> = {
   'backup.create': '创建配置备份', 'backup.upload': '导入配置备份', 'backup.restore': '恢复配置备份',
 }
 const successMessages: Record<string, string> = {
+  'apps.source.build': '源码构建与产物校验成功，尚未部署',
   'cloudflare.api-token.set': '全局 Token 设置保存成功', 'cloudflare.api-token.clear': '全局 Token 清除成功，单独配置保留',
   'apps.token.set': '独立 Token 设置保存成功', 'apps.token.clear': '独立 Token 清除成功', 'apps.account.bind': '账号身份绑定成功', 'apps.refresh': '应用列表刷新成功',
   'apps.worker.create': 'Worker 创建并核验成功', 'apps.worker.refresh': 'Worker 配置读取成功', 'apps.worker.adopt': 'Worker 接管成功',

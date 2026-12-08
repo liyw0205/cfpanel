@@ -123,7 +123,7 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
       <div class="tunnel-modes" role="group" aria-label="部署环境"><button type="button" :class="{ selected: environment === 'preview' }" :aria-pressed="environment === 'preview'" :disabled="busy" @click="environment = 'preview'">预览</button><button type="button" :class="{ selected: environment === 'production' }" :aria-pressed="environment === 'production'" :disabled="busy" @click="environment = 'production'">生产</button></div>
       <label v-if="environment === 'preview'">预览分支<input v-model="branch" required maxlength="128" :disabled="busy" autocomplete="off" spellcheck="false"/></label>
       <p v-else class="meta">生产分支：{{ project.productionBranch }}</p>
-      <PagesArtifactInput v-model="artifact" :disabled="busy" @busy="inputBusy = $event"/>
+      <PagesArtifactInput v-model="artifact" :tasks="tasks" :disabled="busy" @busy="inputBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
       <p v-if="artifact.files.length && !artifactSafe" class="notice" role="status">此产物不包含 Functions，不能覆盖当前项目。</p>
       <label>输入完整名称确认部署<input v-model="confirmName" :disabled="busy" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
       <button class="primary" :disabled="busy || !canDeploy || !artifactSafe || !!validatePagesFiles(artifact.files) || confirmName !== projectName || environment === 'preview' && (!branch || branch === project.productionBranch)"><Upload :size="18"/>{{ environment === 'production' ? '部署到生产' : '部署到预览' }}</button>

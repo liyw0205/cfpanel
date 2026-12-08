@@ -176,7 +176,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <button type="button" role="tab" :aria-selected="mode === 'compatibility'" :class="{ selected: mode === 'compatibility' }" @click="mode = 'compatibility'">兼容配置</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
-      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :disabled="busy" @busy="bundleBusy = $event"/>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { editCompatibility = true; compatibilityDate = receipt.params.compatibilityDate; compatibilityFlags = receipt.params.compatibilityFlags.join(', ') }"/>
       <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>{{ state.moduleName }}<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>

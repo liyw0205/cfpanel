@@ -25,6 +25,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/panelupdate"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 	"github.com/liyw0205/cfpanel/internal/tunnel"
 )
@@ -90,6 +91,12 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, sourcebuild.ErrInput), errors.Is(err, sourcebuild.ErrArchive):
+		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, sourcebuild.ErrMissing):
+		status, code, message = 404, "build_cache_missing", err.Error()
+	case errors.Is(err, sourcebuild.ErrUnavailable):
+		status, code, message = 422, "build_executor_unavailable", err.Error()
 	case errors.Is(err, apps.ErrInput), errors.Is(err, cloudflareapi.ErrTokenFile), errors.Is(err, cloudflareapi.ErrPagesInput):
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, apps.ErrRecord):

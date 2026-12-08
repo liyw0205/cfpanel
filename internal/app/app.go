@@ -15,6 +15,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/config"
 	"github.com/liyw0205/cfpanel/internal/panelupdate"
 	"github.com/liyw0205/cfpanel/internal/service"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
 	"github.com/liyw0205/cfpanel/internal/store"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 	"github.com/liyw0205/cfpanel/internal/tunnel"
@@ -28,6 +29,7 @@ type App struct {
 	Cloudflared          *cloudflared.Manager
 	Accounts             *cloudflared.AccountRegistry
 	Apps                 *apps.Manager
+	SourceBuild          *sourcebuild.Manager
 	Cloudflare           *cloudflared.Account
 	Tunnels              *tunnel.Manager
 	Updater              *panelupdate.Manager
@@ -105,6 +107,7 @@ func Open(dir, version string) (a *App, err error) {
 	}
 	a.Cloudflare = a.Accounts.Legacy()
 	a.Apps = apps.New(s, a.Accounts)
+	a.SourceBuild = sourcebuild.New(s)
 	a.Apps.BeforeWrite = a.UpgradeAppsSchema
 	a.Apps.BeforeTokenWrite = func() error { return a.upgradeSchema(20) }
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites

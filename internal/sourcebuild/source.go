@@ -1,0 +1,318 @@
+package sourcebuild
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/pelletier/go-toml/v2"
+	"github.com/tidwall/jsonc"
+)
+
+const MaxArchive = 16 << 20
+const MaxSource = 32 << 20
+const MaxFiles = 2000
+
+var ErrInput = errors.New("源码或构建参数无效，请检查 ZIP、相对路径、Wrangler 配置和构建命令")
+var ErrArchive = errors.New("源码 ZIP 无效：最多 16 MiB，展开 32 MiB/2,000 文件；不能包含链接、node_modules、.git 或实际 .env/.dev.vars 文件")
+var idPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var envPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+type File struct {
+	Name string
+	Data []byte
+}
+type Source struct {
+	ID      string   `json:"sourceId"`
+	Files   int      `json:"files"`
+	Bytes   int      `json:"bytes"`
+	Roots   []string `json:"roots"`
+	Configs []string `json:"configs"`
+}
+type Params struct {
+	SourceID           string   `json:"sourceId"`
+	Target             string   `json:"target"`
+	Root               string   `json:"root"`
+	Config             string   `json:"config"`
+	Environment        string   `json:"environment"`
+	Command            string   `json:"command"`
+	Install            bool     `json:"install"`
+	Entry              string   `json:"entry"`
+	Output             string   `json:"output"`
+	CompatibilityDate  string   `json:"compatibilityDate"`
+	CompatibilityFlags []string `json:"compatibilityFlags"`
+}
+type Inspection struct {
+	Params       Params          `json:"params"`
+	Name         string          `json:"name"`
+	Environments []string        `json:"environments"`
+	Review       []string        `json:"review"`
+	Blocked      []string        `json:"blocked"`
+	ConfigJSON   json.RawMessage `json:"-"`
+}
+
+func validPath(value string, root bool) bool {
+	if root && (value == "" || value == ".") {
+		return true
+	}
+	if value == "" || len(value) > 240 || !utf8.ValidString(value) || path.Clean(value) != value || strings.HasPrefix(value, "/") || strings.ContainsAny(value, "\\:\x00\r\n\t") {
+		return false
+	}
+	for _, part := range strings.Split(value, "/") {
+		if part == "." || part == ".." || part == "" {
+			return false
+		}
+	}
+	for _, char := range value {
+		if char < 32 || char == 127 {
+			return false
+		}
+	}
+	return true
+}
+
+func archiveFiles(data []byte) ([]File, error) {
+	if len(data) == 0 || len(data) > MaxArchive {
+		return nil, ErrArchive
+	}
+	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil || len(r.File) > MaxFiles*2 {
+		return nil, ErrArchive
+	}
+	files, total, seen := []File{}, 0, map[string]bool{}
+	for _, item := range r.File {
+		name := strings.TrimSuffix(item.Name, "/")
+		if !validPath(name, false) || seen[name] || item.Flags&1 != 0 || !item.Mode().IsRegular() && !item.FileInfo().IsDir() {
+			return nil, ErrArchive
+		}
+		seen[name] = true
+		for _, part := range strings.Split(name, "/") {
+			if part == "node_modules" || part == ".git" || part == ".env" || strings.HasPrefix(part, ".env.") && part != ".env.example" && part != ".env.sample" || part == ".dev.vars" || strings.HasPrefix(part, ".dev.vars.") || strings.HasPrefix(part, ".cfpanel-") {
+				return nil, ErrArchive
+			}
+		}
+		if item.FileInfo().IsDir() {
+			continue
+		}
+		if len(files) >= MaxFiles || item.UncompressedSize64 > uint64(MaxSource-total) {
+			return nil, ErrArchive
+		}
+		reader, err := item.Open()
+		if err != nil {
+			return nil, ErrArchive
+		}
+		content, err := io.ReadAll(io.LimitReader(reader, int64(MaxSource-total)+1))
+		closeErr := reader.Close()
+		if err != nil || closeErr != nil || len(content) > MaxSource-total {
+			return nil, ErrArchive
+		}
+		total += len(content)
+		files = append(files, File{name, content})
+	}
+	if len(files) == 0 {
+		return nil, ErrArchive
+	}
+	for _, file := range files {
+		for parent := path.Dir(file.Name); parent != "."; parent = path.Dir(parent) {
+			if seen[parent] && slices.ContainsFunc(files, func(f File) bool { return f.Name == parent }) {
+				return nil, ErrArchive
+			}
+		}
+	}
+	slices.SortFunc(files, func(a, b File) int { return strings.Compare(a.Name, b.Name) })
+	return files, nil
+}
+
+func describe(data []byte, files []File) Source {
+	result := Source{ID: fmt.Sprintf("%x", sha256.Sum256(data)), Files: len(files), Roots: []string{"."}, Configs: []string{}}
+	for _, file := range files {
+		result.Bytes += len(file.Data)
+		base := path.Base(file.Name)
+		if base == "package.json" || configName(base) {
+			result.Roots = append(result.Roots, path.Dir(file.Name))
+		}
+		if configName(base) {
+			result.Configs = append(result.Configs, file.Name)
+		}
+	}
+	slices.Sort(result.Roots)
+	result.Roots = slices.Compact(result.Roots)
+	return result
+}
+func configName(name string) bool {
+	return name == "wrangler.toml" || name == "wrangler.json" || name == "wrangler.jsonc"
+}
+func object(value any) map[string]any { result, _ := value.(map[string]any); return result }
+func stringValue(value any) string    { result, _ := value.(string); return result }
+
+func inspect(files []File, params Params) (Inspection, error) {
+	if !idPattern.MatchString(params.SourceID) || params.Target != "workers" && params.Target != "pages" || !validPath(params.Root, true) || params.Config != "" && (!validPath(params.Config, false) || !configName(path.Base(params.Config))) || params.Environment != "" && !envPattern.MatchString(params.Environment) {
+		return Inspection{}, ErrInput
+	}
+	if params.Root == "" {
+		params.Root = "."
+	}
+	lookup := map[string][]byte{}
+	for _, file := range files {
+		lookup[file.Name] = file.Data
+	}
+	if params.Root != "." && !slices.ContainsFunc(files, func(file File) bool { return strings.HasPrefix(file.Name, params.Root+"/") }) {
+		return Inspection{}, ErrInput
+	}
+	config := map[string]any{}
+	if params.Config != "" {
+		data, ok := lookup[path.Join(params.Root, params.Config)]
+		if !ok || len(data) > 256<<10 {
+			return Inspection{}, ErrInput
+		}
+		if path.Ext(params.Config) == ".toml" {
+			if toml.Unmarshal(data, &config) != nil {
+				return Inspection{}, ErrInput
+			}
+		} else if json.Unmarshal(jsonc.ToJSON(data), &config) != nil {
+			return Inspection{}, ErrInput
+		}
+		if config == nil {
+			return Inspection{}, ErrInput
+		}
+	}
+	result := Inspection{Params: params, Environments: []string{}, Review: []string{}, Blocked: []string{}}
+	for env := range object(config["env"]) {
+		result.Environments = append(result.Environments, env)
+	}
+	slices.Sort(result.Environments)
+	selected := map[string]any{}
+	for key, value := range config {
+		if key != "env" {
+			selected[key] = value
+		}
+	}
+	if params.Environment != "" {
+		env := object(object(config["env"])[params.Environment])
+		if env == nil {
+			return Inspection{}, ErrInput
+		}
+		for key, value := range env {
+			selected[key] = value
+		}
+	}
+	result.Name = stringValue(selected["name"])
+	result.Params.Entry = stringValue(selected["main"])
+	result.Params.Command = stringValue(object(selected["build"])["command"])
+	result.Params.Output = stringValue(selected["pages_build_output_dir"])
+	result.Params.CompatibilityDate = stringValue(selected["compatibility_date"])
+	if values, ok := selected["compatibility_flags"].([]any); ok {
+		for _, value := range values {
+			text, ok := value.(string)
+			if !ok {
+				return Inspection{}, ErrInput
+			}
+			result.Params.CompatibilityFlags = append(result.Params.CompatibilityFlags, text)
+		}
+	}
+	result.Params.Install = lookup[path.Join(params.Root, "package-lock.json")] != nil
+	if data := lookup[path.Join(params.Root, "package.json")]; data != nil {
+		var manifest struct {
+			Scripts map[string]string `json:"scripts"`
+		}
+		if len(data) > 256<<10 || json.Unmarshal(data, &manifest) != nil {
+			return Inspection{}, ErrInput
+		}
+		if result.Params.Command == "" && manifest.Scripts["build"] != "" {
+			result.Params.Command = "npm run build"
+		}
+	}
+	if params.Target == "pages" && result.Params.Output == "" {
+		result.Params.Output = "dist"
+	}
+	if result.Params.CompatibilityDate == "" {
+		result.Params.CompatibilityDate = time.Now().UTC().Format("2006-01-02")
+	}
+	if object(selected["build"])["cwd"] != nil {
+		result.Review = append(result.Review, "build.cwd：请在项目根目录和构建命令中明确配置")
+	}
+	known := map[string]bool{"$schema": true, "name": true, "main": true, "compatibility_date": true, "compatibility_flags": true, "build": true, "pages_build_output_dir": true, "env": true, "tsconfig": true, "rules": true, "minify": true, "define": true, "alias": true, "no_bundle": true, "find_additional_modules": true, "base_dir": true, "upload_source_maps": true, "keep_names": true}
+	for key := range selected {
+		if !known[key] {
+			result.Review = append(result.Review, key+"：未自动应用到部署配置，请在部署前单独核对")
+		}
+	}
+	if params.Target == "workers" && selected["assets"] != nil {
+		result.Blocked = append(result.Blocked, "Worker + Assets 源码暂未支持完整构建，请分别上传已构建代码和静态资源")
+	}
+	if params.Target == "workers" && selected["pages_build_output_dir"] != nil {
+		result.Blocked = append(result.Blocked, "这是 Pages 配置，请从 Pages 产物入口构建")
+	}
+	if params.Target == "pages" && (slices.ContainsFunc(files, func(file File) bool {
+		return strings.HasPrefix(file.Name, path.Join(params.Root, "functions")+"/") || strings.HasPrefix(file.Name, path.Join(params.Root, result.Params.Output, "_worker.js"))
+	})) {
+		result.Review = append(result.Review, "Pages Functions：构建兼容日期和标记须与目标部署环境配置一致")
+	}
+	slices.Sort(result.Review)
+	// Wrangler still reads every unrecognised field. Only the already-run custom build is removed.
+	delete(config, "build")
+	for _, env := range object(config["env"]) {
+		delete(object(env), "build")
+	}
+	result.ConfigJSON, _ = json.Marshal(config)
+	return result, nil
+}
+
+func validateParams(params Params) error {
+	if secretField.MatchString(params.Command) {
+		return fmt.Errorf("%w：不支持在构建命令中填写 Token、密码或 Secret", ErrInput)
+	}
+	if !validPath(params.Entry, false) && params.Target == "workers" || params.Target == "pages" && !validPath(params.Output, false) || len(params.Command) > 2048 || strings.ContainsRune(params.Command, 0) || len(params.CompatibilityFlags) > 32 {
+		return ErrInput
+	}
+	if _, err := time.Parse("2006-01-02", params.CompatibilityDate); err != nil {
+		return ErrInput
+	}
+	for _, flag := range params.CompatibilityFlags {
+		if !envPattern.MatchString(flag) {
+			return ErrInput
+		}
+	}
+	return nil
+}
+
+func sourceTar(files []File, params Params, config json.RawMessage) ([]byte, error) {
+	var out bytes.Buffer
+	w := tar.NewWriter(&out)
+	for _, file := range files {
+		if err := w.WriteHeader(&tar.Header{Name: "source/" + file.Name, Mode: 0600, Size: int64(len(file.Data)), Typeflag: tar.TypeReg}); err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(file.Data); err != nil {
+			return nil, err
+		}
+	}
+	request, err := json.Marshal(struct {
+		Params Params          `json:"params"`
+		Config json.RawMessage `json:"config"`
+	}{params, config})
+	if err != nil {
+		return nil, err
+	}
+	if err := w.WriteHeader(&tar.Header{Name: "request.json", Mode: 0600, Size: int64(len(request)), Typeflag: tar.TypeReg}); err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(request); err != nil {
+		return nil, err
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}

@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { FileArchive, FilePlus, FolderOpen, Plus, Trash2 } from '@lucide/vue'
+import { computed, defineAsyncComponent, ref } from 'vue'
+import { FileArchive, FilePlus, FolderOpen, Hammer, Plus, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { presentError } from '../errors'
 import type { WorkerBundle, WorkerModule } from '../appTypes'
+import type { Task } from '../types'
+import type { SourceBuildReceipt } from '../sourceBuildTypes'
+const SourceBuildDialog = defineAsyncComponent(() => import('./SourceBuildDialog.vue'))
 import { encodeBytes, guessModuleType, maxBundleSize, maxModules, moduleSize, textContent, validateBundle } from '../workerBundle.mjs'
 
-const props = defineProps<{ modelValue: WorkerBundle; disabled?: boolean }>()
-const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean] }>()
+const props = defineProps<{ modelValue: WorkerBundle; disabled?: boolean; tasks?: Task[] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean]; changed: [task?: Task, message?: string]; built: [receipt: SourceBuildReceipt] }>()
+const building = ref(false)
 const files = ref<HTMLInputElement>(), folder = ref<HTMLInputElement>(), archive = ref<HTMLInputElement>()
 const loading = ref(false), error = ref(''), selected = ref(props.modelValue.mainModule)
 const blocked = computed(() => props.disabled || loading.value)
@@ -81,6 +85,7 @@ function add() {
       <button type="button" class="quiet" :disabled="blocked" @click="files?.click()"><FilePlus :size="17"/>添加文件</button>
       <button type="button" class="quiet" :disabled="blocked" @click="folder?.click()"><FolderOpen :size="17"/>选择产物目录</button>
       <button type="button" class="quiet" :disabled="blocked" @click="archive?.click()"><FileArchive :size="17"/>选择产物 ZIP</button>
+      <button type="button" class="quiet" :disabled="blocked" @click="building = true"><Hammer :size="17"/>源码构建</button>
       <button type="button" class="icon-button quiet" title="新增模块" aria-label="新增模块" :disabled="blocked || modelValue.modules.length >= maxModules" @click="add"><Plus :size="18"/></button>
     </div>
     <label>入口模块<select :value="modelValue.mainModule" :disabled="blocked" @change="publish({ ...modelValue, mainModule: ($event.target as HTMLSelectElement).value })"><option value="">选择入口</option><option v-for="module in modelValue.modules.filter(file => file.type === 'esm')" :key="module.name" :value="module.name">{{ module.name }}</option></select></label>
@@ -95,6 +100,7 @@ function add() {
     <label v-if="selectedModule && ['esm', 'commonjs', 'text'].includes(selectedModule.type)">{{ selectedModule.name }}<textarea :value="content" :disabled="blocked" rows="12" class="mono worker-source" spellcheck="false" autocomplete="off" @input="edit"></textarea></label>
     <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
     <p v-else-if="modelValue.modules.length && validation" class="notice" role="status">{{ validation }}</p>
+    <SourceBuildDialog v-if="building" target="workers" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="result => { if (result.bundle) { publish(result.bundle); emit('built', result.receipt) } }"/>
   </div>
 </template>
 

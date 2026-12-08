@@ -104,7 +104,7 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; as
       </div>
       <label>再次输入名称确认<input v-model="confirmName" required maxlength="63" autocomplete="off" spellcheck="false"/></label>
       <div class="tunnel-modes" role="tablist" aria-label="Worker 代码来源"><button type="button" role="tab" :aria-selected="sourceMode === 'source'" :class="{ selected: sourceMode === 'source' }" @click="sourceMode = 'source'">单文件代码</button><button type="button" role="tab" :aria-selected="sourceMode === 'bundle'" :class="{ selected: sourceMode === 'bundle' }" @click="sourceMode = 'bundle'">多模块产物</button></div>
-      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :disabled="busy" @busy="bundleBusy = $event"/>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { compatibilityDate = receipt.params.compatibilityDate; flags = receipt.params.compatibilityFlags.join(', ') }"/>
       <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>Module JavaScript<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>

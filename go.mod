@@ -5,6 +5,8 @@ go 1.26.11
 require (
 	github.com/gofrs/flock v0.13.2
 	github.com/miekg/dns v1.1.74
+	github.com/pelletier/go-toml/v2 v2.4.3
+	github.com/tidwall/jsonc v0.3.4
 	github.com/zeebo/blake3 v0.2.4
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0

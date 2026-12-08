@@ -1,0 +1,155 @@
+package server
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/liyw0205/cfpanel/internal/backup"
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+)
+
+type sourceBuildFixture struct {
+	target, mode string
+	calls        int
+}
+
+func (f *sourceBuildFixture) Status(context.Context) sourcebuild.ExecutorStatus {
+	return sourcebuild.ExecutorStatus{Ready: f.mode != "unavailable", Image: "sha256:" + strings.Repeat("a", 64), Wrangler: sourcebuild.WranglerVersion}
+}
+func (f *sourceBuildFixture) Build(ctx context.Context, id, image string, data []byte, phase func(string) error) ([]byte, string, error) {
+	f.calls++
+	if err := phase("building_source_container"); err != nil {
+		return nil, "", err
+	}
+	if f.mode == "failed" {
+		return nil, "compiler fixture failed", errors.New("fixture compile failure")
+	}
+	var value any
+	if f.target == "workers" {
+		bundle := cloudflareapi.SingleWorkerBundle("index.js", "export default {fetch(){return new Response('compiled')}}")
+		value = sourcebuild.Result{Bundle: &bundle}
+	} else {
+		artifact := cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("<h1>compiled</h1>")}, {Name: "_worker.js/index.js", Content: []byte("export default {fetch(){return new Response('functions')}}")}, {Name: "_routes.json", Content: []byte(`{"version":1,"include":["/*"],"exclude":[]}`)}}}
+		value = sourcebuild.Result{Artifact: &artifact}
+	}
+	if f.mode == "invalid" {
+		value = sourcebuild.Result{}
+	}
+	result, _ := json.Marshal(value)
+	return result, "fixture compile log", nil
+}
+func TestSourceBuildAPIImportInspectBuildAndReadArtifact(t *testing.T) {
+	a, s, cookie, csrf := testServer(t)
+	fixture := &sourceBuildFixture{target: "workers"}
+	a.SourceBuild.Executor = fixture
+	var archive bytes.Buffer
+	writer := zip.NewWriter(&archive)
+	for name, content := range map[string]string{"repo/wrangler.toml": "main = 'src/index.ts'\ncompatibility_date = '2026-01-01'\n[vars]\nNAME = 'example'\n", "repo/src/index.ts": "export default {}"} {
+		file, _ := writer.Create(name)
+		_, _ = io.WriteString(file, content)
+	}
+	_ = writer.Close()
+	var upload bytes.Buffer
+	form := multipart.NewWriter(&upload)
+	file, _ := form.CreateFormFile("file", "source.zip")
+	_, _ = file.Write(archive.Bytes())
+	_ = form.Close()
+	request := httptest.NewRequest(http.MethodPost, "http://panel.test/api/apps/source-build/import", &upload)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	request.Header.Set("Origin", "http://panel.test")
+	request.Header.Set("X-CSRF-Token", csrf)
+	request.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	s.ServeHTTP(response, request)
+	if response.Code != 200 {
+		t.Fatal(response.Code, response.Body)
+	}
+	var source sourcebuild.Source
+	if json.Unmarshal(response.Body.Bytes(), &source) != nil || source.Files != 2 {
+		t.Fatal("source not imported")
+	}
+	params := sourcebuild.Params{SourceID: source.ID, Target: "workers", Root: "repo", Config: "wrangler.toml"}
+	data, _ := json.Marshal(params)
+	response = call(s, "POST", "/api/apps/source-build/inspect", string(data), cookie, csrf, "http://panel.test")
+	var inspection sourcebuild.Inspection
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inspection) != nil || inspection.Params.Entry != "src/index.ts" || len(inspection.Review) != 1 || fixture.calls != 0 {
+		t.Fatal("inspection ran source or omitted warning", response.Body)
+	}
+	params = inspection.Params
+	for _, target := range []string{"workers", "pages"} {
+		fixture.target, params.Target = target, target
+		params.Output = "dist"
+		data, _ = json.Marshal(params)
+		response = call(s, "POST", "/api/apps/source-build/build", string(data), cookie, csrf, "http://panel.test")
+		if response.Code != 202 {
+			t.Fatal(response.Code, response.Body)
+		}
+		var task tasks.Task
+		_ = json.Unmarshal(response.Body.Bytes(), &task)
+		task = waitForTask(t, a.Tasks, task.ID)
+		if task.State != "succeeded" || task.Kind != "apps.source.build" || task.Result["artifactReady"] != true || task.Result["deployed"] != false {
+			t.Fatal("build did not complete without deployment", task)
+		}
+		response = call(s, "GET", "/api/apps/source-build/results/"+task.ID, "", cookie, csrf, "http://panel.test")
+		var result sourcebuild.Result
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Receipt.Params.SourceID != source.ID || result.Receipt.ArtifactSHA256 == "" || target == "workers" && result.Bundle == nil || target == "pages" && result.Artifact == nil {
+			t.Fatal("validated artifact unavailable", response.Body)
+		}
+	}
+	for _, mode := range []string{"invalid", "failed", "unavailable"} {
+		fixture.mode = mode
+		data, _ = json.Marshal(params)
+		response = call(s, "POST", "/api/apps/source-build/build", string(data), cookie, csrf, "http://panel.test")
+		var task tasks.Task
+		_ = json.Unmarshal(response.Body.Bytes(), &task)
+		task = waitForTask(t, a.Tasks, task.ID)
+		if task.State != "failed" || task.Result["artifactReady"] == true {
+			t.Fatal("failed build was marked ready", task)
+		}
+		response = call(s, "GET", "/api/apps/source-build/results/"+task.ID, "", cookie, csrf, "http://panel.test")
+		if response.Code != 404 {
+			t.Fatal("failed artifact downloadable", response.Code)
+		}
+	}
+	if a.Cloudflare.Status().CertificatePresent {
+		t.Fatal("build changed authorization")
+	}
+	if entries, err := os.ReadDir(a.Store.Path("applications")); err == nil && len(entries) != 0 {
+		t.Fatal("source build created application record")
+	}
+	files, err := backup.Collect(a.Store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range files {
+		if strings.HasPrefix(name, "source-build/") {
+			t.Fatal("source cache included in config backup")
+		}
+	}
+}
+
+func TestSourceBuildRequiresPanelAuthAndCSRF(t *testing.T) {
+	_, s, cookie, _ := testServer(t)
+	for _, endpoint := range []string{"/api/apps/source-build/status", "/api/apps/source-build/results/" + strings.Repeat("a", 24)} {
+		if response := call(s, "GET", endpoint, "", nil, "", ""); response.Code != 401 {
+			t.Fatal("unauthenticated access", response.Code)
+		}
+	}
+	for _, endpoint := range []string{"import", "inspect", "build"} {
+		if response := call(s, "POST", "/api/apps/source-build/"+endpoint, "{}", cookie, "", "http://panel.test"); response.Code != 403 {
+			t.Fatal("missing CSRF accepted", endpoint, response.Code)
+		}
+	}
+}
