@@ -48,6 +48,7 @@ type Record struct {
 	AccessIntent *WorkerAccessIntent `json:"accessIntent,omitempty"`
 	DeleteIntent *WorkerDeleteIntent `json:"deleteIntent,omitempty"`
 	Update       *WorkerUpdateState  `json:"update,omitempty"`
+	Pages        *PagesIntent        `json:"pages,omitempty"`
 	CreatedAt    time.Time           `json:"createdAt"`
 	UpdatedAt    time.Time           `json:"updatedAt"`
 }
@@ -82,6 +83,12 @@ func IsRecordPath(path string) bool {
 func ParseRecord(path string, data []byte) (Record, error) {
 	var record Record
 	if len(data) > 64<<10 || json.Unmarshal(data, &record) != nil {
+		return Record{}, ErrRecord
+	}
+	if record.Provider == "pages" {
+		return parsePagesRecord(path, record)
+	}
+	if record.Pages != nil {
 		return Record{}, ErrRecord
 	}
 	status := record.Status

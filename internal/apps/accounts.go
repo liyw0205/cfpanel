@@ -59,6 +59,7 @@ type Manager struct {
 	BeforeWorkerAccess    func() error
 	BeforeWorkerDelete    func() error
 	BeforeWorkerHistory   func() error
+	BeforePagesWrite      func() error
 	mu                    sync.Mutex
 	cache                 map[string]Snapshot
 	workers               map[string]WorkerSnapshot
@@ -66,6 +67,7 @@ type Manager struct {
 	zones                 map[string]WorkerZonesSnapshot
 	access                map[string]WorkerAccessSnapshot
 	deletions             map[string]WorkerDeleteSnapshot
+	pages                 map[string]PagesSnapshot
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {
@@ -198,6 +200,7 @@ func (m *Manager) Configure(ctx context.Context, id, accountID, token, provider 
 		if global {
 			m.cache = map[string]Snapshot{}
 			m.workers = map[string]WorkerSnapshot{}
+			m.pages = nil
 		} else {
 			m.clearCacheLocked(id)
 		}
@@ -239,6 +242,7 @@ func (m *Manager) ClearGlobal(revision int64) error {
 	}
 	m.cache = map[string]Snapshot{}
 	m.workers = map[string]WorkerSnapshot{}
+	m.pages = nil
 	return nil
 }
 
@@ -319,6 +323,11 @@ func (m *Manager) clearCacheLocked(id string) {
 	m.clearWorkersLocked(id)
 	delete(m.cache, id+":workers")
 	delete(m.cache, id+":pages")
+	for key := range m.pages {
+		if strings.HasPrefix(key, id+":") {
+			delete(m.pages, key)
+		}
+	}
 }
 
 func (m *Manager) Invalidate() {
@@ -329,6 +338,7 @@ func (m *Manager) Invalidate() {
 	m.domains = nil
 	m.zones = nil
 	m.access = nil
+	m.pages = nil
 }
 
 func (m *Manager) Cached(id, provider string) (Snapshot, error) {
@@ -349,10 +359,14 @@ func (m *Manager) Cached(id, provider string) (Snapshot, error) {
 		item = Snapshot{Items: []cloudflareapi.Application{}, CacheMiss: true, Stale: true}
 	}
 	item.Stale = time.Since(item.CheckedAt) > time.Minute
-	if provider == "workers" {
-		item.Records, err = m.records(id)
-		if err != nil {
-			return Snapshot{}, err
+	all, err := m.records(id)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	item.Records = nil
+	for _, record := range all {
+		if record.Provider == provider {
+			item.Records = append(item.Records, record)
 		}
 	}
 	return item, nil

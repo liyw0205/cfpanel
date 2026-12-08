@@ -1,0 +1,479 @@
+package apps
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/tasks"
+)
+
+var (
+	ErrPagesDrift   = errors.New("Pages 项目配置已经变化，请刷新后重新确认")
+	ErrPagesPending = errors.New("此 Pages 操作仍待核验，请刷新详情或明确接受当前远端状态，不要重复提交")
+	ErrPagesExists  = errors.New("此账号已存在同名 Pages 项目，请打开现有项目")
+)
+
+type PagesIntent struct {
+	Kind             string    `json:"kind"`
+	ProjectID        string    `json:"projectId,omitempty"`
+	ProductionBranch string    `json:"productionBranch"`
+	Branch           string    `json:"branch,omitempty"`
+	Environment      string    `json:"environment,omitempty"`
+	ArtifactSHA256   string    `json:"artifactSha256,omitempty"`
+	Marker           string    `json:"marker,omitempty"`
+	DeploymentID     string    `json:"deploymentId,omitempty"`
+	Submitted        bool      `json:"submitted,omitempty"`
+	Accepted         bool      `json:"accepted,omitempty"`
+	StartedAt        time.Time `json:"startedAt"`
+}
+
+func parsePagesRecord(file string, record Record) (Record, error) {
+	if record.Schema != 8 || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
+		return Record{}, ErrRecord
+	}
+	intent := record.Pages
+	if intent == nil || !cloudflareapi.ValidPagesBranch(intent.ProductionBranch) || intent.ProjectID != "" && !cloudflareapi.ValidPagesID(intent.ProjectID) || intent.StartedAt.IsZero() {
+		return Record{}, ErrRecord
+	}
+	if (intent.Kind == "adopt" || intent.Accepted || record.Status == "ready") && !cloudflareapi.ValidPagesID(intent.ProjectID) {
+		return Record{}, ErrRecord
+	}
+	if intent.Kind != "adopt" && intent.Kind != "create" && intent.Kind != "deploy" {
+		return Record{}, ErrRecord
+	}
+	if intent.Kind == "deploy" {
+		if !cloudflareapi.ValidPagesID(intent.ProjectID) || !cloudflareapi.ValidPagesBranch(intent.Branch) || intent.Environment != "production" && intent.Environment != "preview" || (intent.Branch == intent.ProductionBranch) != (intent.Environment == "production") || !ValidFingerprint(intent.ArtifactSHA256) || !strings.HasPrefix(intent.Marker, "CFPanel ") || len(intent.Marker) != len("CFPanel ")+24 || !taskIDPattern.MatchString(strings.TrimPrefix(intent.Marker, "CFPanel ")) || intent.DeploymentID != "" && !cloudflareapi.ValidPagesID(intent.DeploymentID) || intent.Accepted && (!intent.Submitted || intent.DeploymentID == "") {
+			return Record{}, ErrRecord
+		}
+	} else if intent.Branch != "" || intent.Environment != "" || intent.Marker != "" || intent.DeploymentID != "" || intent.ArtifactSHA256 != "" {
+		return Record{}, ErrRecord
+	}
+	return record, nil
+}
+
+func (m *Manager) pagesRecord(id, name string) (*Record, error) {
+	file := RecordPath(id, "pages", name)
+	data, err := m.Store.Read(file, 64<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, ErrRecord
+	}
+	record, err := ParseRecord(file, data)
+	if err != nil {
+		return nil, err
+	}
+	profile, ok := m.Accounts.Profile(id)
+	if !ok || profile.AccountID != record.AccountID {
+		return nil, ErrRecord
+	}
+	return &record, nil
+}
+
+type PagesSnapshot struct {
+	Project     *cloudflareapi.PagesProject    `json:"project,omitempty"`
+	Record      *Record                        `json:"record,omitempty"`
+	Deployment  *cloudflareapi.PagesDeployment `json:"deployment,omitempty"`
+	CheckedAt   time.Time                      `json:"checkedAt"`
+	CacheMiss   bool                           `json:"cacheMiss"`
+	Stale       bool                           `json:"stale"`
+	fingerprint string
+}
+
+func (m *Manager) CachedPages(id, name string) (PagesSnapshot, error) {
+	if !cloudflareapi.ValidPagesName(name) {
+		return PagesSnapshot{}, ErrInput
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	profile, credential, _, _, err := m.resolve(id)
+	if err != nil {
+		return PagesSnapshot{}, err
+	}
+	if credential.Token == "" || profile.AccountID == "" {
+		return PagesSnapshot{}, ErrTokenRequired
+	}
+	record, err := m.pagesRecord(id, name)
+	if err != nil {
+		return PagesSnapshot{}, err
+	}
+	snapshot, ok := m.pages[id+":"+name]
+	if !ok || snapshot.fingerprint != tokenFingerprint(credential) {
+		return PagesSnapshot{Record: record, CacheMiss: true, Stale: true}, nil
+	}
+	snapshot.Record, snapshot.Stale = record, time.Since(snapshot.CheckedAt) > time.Minute
+	return snapshot, nil
+}
+
+func (m *Manager) savePages(record *Record, credential Credential, first bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Accounts.WithProfile(record.ProfileID, func() error {
+		profile, current, _, _, err := m.resolve(record.ProfileID)
+		if err != nil {
+			return err
+		}
+		if profile.AccountID != record.AccountID || tokenFingerprint(current) != tokenFingerprint(credential) {
+			return ErrRevision
+		}
+		previous, err := m.pagesRecord(record.ProfileID, record.Name)
+		if err != nil {
+			return err
+		}
+		if first && previous != nil || !first && (previous == nil || previous.Revision != record.Revision) {
+			return ErrRevision
+		}
+		if m.BeforePagesWrite != nil {
+			if err := m.BeforePagesWrite(); err != nil {
+				return err
+			}
+		}
+		next := *record
+		if !first {
+			next.Revision++
+		}
+		next.UpdatedAt = time.Now().UTC()
+		data, err := json.Marshal(next)
+		if err != nil {
+			return ErrRecord
+		}
+		if _, err := ParseRecord(RecordPath(next.ProfileID, "pages", next.Name), data); err != nil {
+			return err
+		}
+		if err := m.Store.WriteJSON(RecordPath(next.ProfileID, "pages", next.Name), next); err != nil {
+			return ErrRecord
+		}
+		*record = next
+		delete(m.cache, record.ProfileID+":pages")
+		delete(m.pages, record.ProfileID+":"+record.Name)
+		return nil
+	})
+}
+
+func (m *Manager) pagesUnknown(record *Record, credential Credential, cause error) error {
+	record.Status = "unknown"
+	if err := m.savePages(record, credential, false); err != nil {
+		cause = errors.Join(cause, err)
+	}
+	return tasks.Partial(cause, map[string]any{"profileId": record.ProfileID, "name": record.Name, "status": "unknown", "verifyRequired": true, "deploymentId": record.Pages.DeploymentID})
+}
+
+func (m *Manager) CreatePages(ctx context.Context, id, name, branch string, run *tasks.Run) (Record, error) {
+	if !cloudflareapi.ValidPagesName(name) || !cloudflareapi.ValidPagesBranch(branch) {
+		return Record{}, ErrInput
+	}
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return Record{}, err
+	}
+	items, err := m.Client.ListApplications(ctx, credential.Token, profile.AccountID, "pages")
+	if err != nil {
+		return Record{}, err
+	}
+	for _, item := range items {
+		if item.Name == name {
+			return Record{}, ErrPagesExists
+		}
+	}
+	previous, err := m.pagesRecord(id, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if previous != nil && previous.Status != "failed" {
+		return Record{}, ErrPagesPending
+	}
+	now := time.Now().UTC()
+	record := Record{Schema: 8, ProfileID: id, AccountID: profile.AccountID, Provider: "pages", Name: name, Ownership: "created", Status: "deploying", TaskID: run.ID(), Revision: 1, Fingerprint: strings.Repeat("0", 64), Pages: &PagesIntent{Kind: "create", ProductionBranch: branch, Submitted: true, StartedAt: now}, CreatedAt: now, UpdatedAt: now}
+	if previous != nil {
+		record.Revision, record.CreatedAt = previous.Revision, previous.CreatedAt
+	}
+	if err := run.Phase("creating_pages_project", false); err != nil {
+		return Record{}, err
+	}
+	if err := m.savePages(&record, credential, previous == nil); err != nil {
+		return Record{}, err
+	}
+	projectID, err := m.Client.CreatePagesProject(ctx, credential.Token, profile.AccountID, name, branch)
+	if err != nil {
+		if isDefiniteWorkerRejection(err) {
+			record.Status = "failed"
+			return record, errors.Join(err, m.savePages(&record, credential, false))
+		}
+		return record, m.pagesUnknown(&record, credential, err)
+	}
+	record.Pages.ProjectID, record.Pages.Accepted = projectID, true
+	if err := m.savePages(&record, credential, false); err != nil {
+		return record, m.pagesUnknown(&record, credential, err)
+	}
+	if err := run.Phase("verifying_pages_project", false); err != nil {
+		return record, m.pagesUnknown(&record, credential, err)
+	}
+	snapshot, err := m.RefreshPages(ctx, id, name)
+	if err != nil {
+		return record, m.pagesUnknown(&record, credential, err)
+	}
+	if snapshot.Record == nil || snapshot.Record.Status != "ready" {
+		return record, m.pagesUnknown(&record, credential, ErrPagesDrift)
+	}
+	return *snapshot.Record, nil
+}
+
+func (m *Manager) AdoptPages(ctx context.Context, id, name, fingerprint string, acknowledge bool, revision int64) (Record, error) {
+	if !ValidFingerprint(fingerprint) {
+		return Record{}, ErrInput
+	}
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return Record{}, err
+	}
+	project, err := m.Client.ReadPagesProject(ctx, credential.Token, profile.AccountID, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if project.Fingerprint != fingerprint {
+		return Record{}, ErrPagesDrift
+	}
+	previous, err := m.pagesRecord(id, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if previous != nil && (previous.Revision != revision || !acknowledge) {
+		return Record{}, ErrPagesPending
+	}
+	now := time.Now().UTC()
+	record := Record{Schema: 8, ProfileID: id, AccountID: profile.AccountID, Provider: "pages", Name: name, Ownership: "adopted", Status: "ready", Revision: 1, Fingerprint: fingerprint, Pages: &PagesIntent{Kind: "adopt", ProjectID: project.ID, ProductionBranch: project.ProductionBranch, StartedAt: now}, CreatedAt: now, UpdatedAt: now}
+	if previous != nil {
+		record.Revision, record.CreatedAt, record.Ownership = previous.Revision, previous.CreatedAt, previous.Ownership
+	}
+	err = m.savePages(&record, credential, previous == nil)
+	return record, err
+}
+
+func matchesPagesDeployment(intent *PagesIntent, deployment cloudflareapi.PagesDeployment) bool {
+	return deployment.Trigger.Metadata.CommitMessage == intent.Marker && deployment.Trigger.Metadata.CommitHash == intent.ArtifactSHA256[:40] && deployment.Trigger.Metadata.Branch == intent.Branch && deployment.Environment == intent.Environment
+}
+
+func (m *Manager) RefreshPages(ctx context.Context, id, name string) (PagesSnapshot, error) {
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return PagesSnapshot{}, err
+	}
+	project, err := m.Client.ReadPagesProject(ctx, credential.Token, profile.AccountID, name)
+	if err != nil {
+		return PagesSnapshot{}, err
+	}
+	record, err := m.pagesRecord(id, name)
+	if err != nil {
+		return PagesSnapshot{}, err
+	}
+	var deployment *cloudflareapi.PagesDeployment
+	if record != nil {
+		intent := record.Pages
+		pending := record.Status == "unknown" || record.Status == "deploying"
+		if intent.Kind == "create" && pending && intent.Accepted && intent.ProjectID == project.ID && intent.ProductionBranch == project.ProductionBranch && project.Source == "direct_upload" {
+			record.Status, record.TaskID, record.Fingerprint = "ready", "", project.Fingerprint
+			if err := m.savePages(record, credential, false); err != nil {
+				return PagesSnapshot{}, err
+			}
+		} else if intent.Kind == "deploy" && intent.ProjectID == project.ID {
+			if intent.DeploymentID == "" && pending && intent.Submitted {
+				found, err := m.Client.FindPagesDeployment(ctx, credential.Token, profile.AccountID, name, intent.Marker, intent.StartedAt)
+				if err != nil {
+					return PagesSnapshot{}, err
+				}
+				if found != nil && matchesPagesDeployment(intent, *found) {
+					intent.DeploymentID = found.ID
+				}
+			}
+			if intent.DeploymentID != "" {
+				result, err := m.Client.ReadPagesDeployment(ctx, credential.Token, profile.AccountID, name, intent.DeploymentID)
+				if err != nil {
+					return PagesSnapshot{}, err
+				}
+				if !matchesPagesDeployment(intent, result) {
+					return PagesSnapshot{}, ErrPagesDrift
+				}
+				deployment = &result
+				if pending {
+					intent.Accepted = true
+					if cloudflareapi.PagesDeploymentTerminal(result) {
+						if result.LatestStage.Name == "deploy" && result.LatestStage.Status == "success" {
+							record.Status = "ready"
+						} else {
+							record.Status = "failed"
+						}
+						record.TaskID, record.Fingerprint = "", project.Fingerprint
+					}
+					if err := m.savePages(record, credential, false); err != nil {
+						return PagesSnapshot{}, err
+					}
+				}
+			}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	currentProfile, current, _, _, err := m.resolve(id)
+	if err != nil {
+		return PagesSnapshot{}, err
+	}
+	if currentProfile.AccountID != profile.AccountID || tokenFingerprint(current) != tokenFingerprint(credential) {
+		return PagesSnapshot{}, ErrRevision
+	}
+	record, err = m.pagesRecord(id, name)
+	if err != nil {
+		return PagesSnapshot{}, err
+	}
+	snapshot := PagesSnapshot{Project: &project, Record: record, Deployment: deployment, CheckedAt: time.Now().UTC(), fingerprint: tokenFingerprint(credential)}
+	if m.pages == nil {
+		m.pages = map[string]PagesSnapshot{}
+	}
+	m.pages[id+":"+name] = snapshot
+	return snapshot, nil
+}
+
+func (m *Manager) DeployPages(ctx context.Context, id, name, branch, environment, fingerprint string, revision int64, artifact cloudflareapi.PagesArtifact, run *tasks.Run) (Record, error) {
+	if !cloudflareapi.ValidPagesBranch(branch) || environment != "production" && environment != "preview" || !ValidFingerprint(fingerprint) || cloudflareapi.ValidatePagesArtifact(artifact) != nil {
+		return Record{}, cloudflareapi.ErrPagesArtifact
+	}
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return Record{}, err
+	}
+	record, err := m.pagesRecord(id, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if record == nil || record.Revision != revision {
+		return Record{}, ErrRevision
+	}
+	if record.Status != "ready" && record.Status != "failed" {
+		return Record{}, ErrPagesPending
+	}
+	project, err := m.Client.ReadPagesProject(ctx, credential.Token, profile.AccountID, name)
+	if err != nil {
+		return Record{}, err
+	}
+	if project.Source != "direct_upload" {
+		return Record{}, cloudflareapi.ErrPagesSource
+	}
+	if !project.FunctionsKnown || project.HasFunctions {
+		return Record{}, cloudflareapi.ErrPagesFunctions
+	}
+	if project.Fingerprint != fingerprint || record.Pages.ProjectID != project.ID || (branch == project.ProductionBranch) != (environment == "production") {
+		return Record{}, ErrPagesDrift
+	}
+	now := time.Now().UTC()
+	record.Pages = &PagesIntent{Kind: "deploy", ProjectID: project.ID, ProductionBranch: project.ProductionBranch, Branch: branch, Environment: environment, ArtifactSHA256: cloudflareapi.PagesArtifactHash(artifact), Marker: "CFPanel " + run.ID(), StartedAt: now}
+	record.Status, record.TaskID = "deploying", run.ID()
+	if err := run.Phase("uploading_pages_assets", false); err != nil {
+		return Record{}, err
+	}
+	if err := m.savePages(record, credential, false); err != nil {
+		return Record{}, err
+	}
+	manifest, err := m.Client.UploadPagesAssets(ctx, credential.Token, profile.AccountID, name, artifact, func(done, total int) error { run.Progress(int64(done), int64(total)); return ctx.Err() })
+	if err != nil {
+		record.Status = "failed"
+		return *record, errors.Join(err, m.savePages(record, credential, false))
+	}
+	// Recheck after the potentially slow asset upload. No config is rewritten by this path.
+	current, err := m.Client.ReadPagesProject(ctx, credential.Token, profile.AccountID, name)
+	if err != nil || current.Fingerprint != fingerprint {
+		if err == nil {
+			err = ErrPagesDrift
+		}
+		record.Status = "failed"
+		return *record, errors.Join(err, m.savePages(record, credential, false))
+	}
+	if err := run.Phase("creating_pages_deployment", false); err != nil {
+		return *record, err
+	}
+	record.Pages.Submitted = true
+	if err := m.savePages(record, credential, false); err != nil {
+		return *record, err
+	}
+	deployment, err := m.Client.CreatePagesDeployment(ctx, credential.Token, profile.AccountID, name, branch, record.Pages.Marker, record.Pages.ArtifactSHA256, manifest, artifact)
+	if err != nil {
+		if isDefiniteWorkerRejection(err) {
+			record.Status = "failed"
+			return *record, errors.Join(err, m.savePages(record, credential, false))
+		}
+		return *record, m.pagesUnknown(record, credential, err)
+	}
+	record.Pages.DeploymentID, record.Pages.Accepted = deployment.ID, true
+	if err := m.savePages(record, credential, false); err != nil {
+		return *record, m.pagesUnknown(record, credential, err)
+	}
+	if err := run.Phase("verifying_pages_deployment", false); err != nil {
+		return *record, m.pagesUnknown(record, credential, err)
+	}
+	for attempt := 0; attempt < 20; attempt++ {
+		snapshot, err := m.RefreshPages(ctx, id, name)
+		if err != nil {
+			return *record, m.pagesUnknown(record, credential, err)
+		}
+		if snapshot.Record == nil {
+			return *record, ErrRecord
+		}
+		*record = *snapshot.Record
+		if record.Status == "ready" {
+			return *record, nil
+		}
+		if record.Status == "failed" {
+			return *record, cloudflareapi.ErrPagesFailed
+		}
+		select {
+		case <-ctx.Done():
+			return *record, m.pagesUnknown(record, credential, ctx.Err())
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return *record, m.pagesUnknown(record, credential, ErrPagesPending)
+}
+
+func (m *Manager) ForgetPages(ctx context.Context, id, name string, revision int64) error {
+	_, credential, err := m.workerCredential(id)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Accounts.WithProfile(id, func() error {
+		_, current, _, _, err := m.resolve(id)
+		if err != nil {
+			return err
+		}
+		if tokenFingerprint(current) != tokenFingerprint(credential) {
+			return ErrRevision
+		}
+		record, err := m.pagesRecord(id, name)
+		if err != nil {
+			return err
+		}
+		if record == nil || record.Revision != revision {
+			return ErrRevision
+		}
+		if record.Status != "ready" && record.Status != "failed" {
+			return ErrPagesPending
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		file := RecordPath(id, "pages", name)
+		if err := m.Store.Remove(file); err != nil {
+			return ErrRecord
+		}
+		_ = m.Store.Remove(path.Dir(file))
+		delete(m.pages, id+":"+name)
+		delete(m.cache, id+":pages")
+		return nil
+	})
+}

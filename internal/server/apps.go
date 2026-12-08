@@ -13,6 +13,18 @@ import (
 func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/apps/"), "/"), "/")
 	manager := s.App.Apps
+	if len(parts) == 2 && parts[0] == "pages-artifact" && parts[1] == "preview" && r.Method == http.MethodPost {
+		s.pagesArtifactPreview(w, r)
+		return
+	}
+	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "pages" && r.Method == http.MethodPost {
+		s.createPagesAPI(w, r, parts[1])
+		return
+	}
+	if len(parts) >= 4 && parts[0] == "accounts" && parts[2] == "pages" {
+		s.pagesAPI(w, r, parts)
+		return
+	}
 	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "resources" && r.Method == http.MethodGet {
 		kind, jurisdiction := r.URL.Query().Get("type"), r.URL.Query().Get("jurisdiction")
 		if !cloudflareapi.ValidResourceScope(kind, jurisdiction) {

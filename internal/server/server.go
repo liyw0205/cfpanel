@@ -90,10 +90,14 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
-	case errors.Is(err, apps.ErrInput), errors.Is(err, cloudflareapi.ErrTokenFile):
+	case errors.Is(err, apps.ErrInput), errors.Is(err, cloudflareapi.ErrTokenFile), errors.Is(err, cloudflareapi.ErrPagesInput):
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, apps.ErrRecord):
 		status, code, message = 422, "application_state", err.Error()
+	case errors.Is(err, apps.ErrPagesDrift), errors.Is(err, apps.ErrPagesPending), errors.Is(err, apps.ErrPagesExists):
+		status, code, message = 409, "pages_conflict", err.Error()
+	case errors.Is(err, cloudflareapi.ErrPagesArtifact), errors.Is(err, cloudflareapi.ErrPagesSource), errors.Is(err, cloudflareapi.ErrPagesFunctions):
+		status, code, message = 422, "pages_artifact_invalid", err.Error()
 	case errors.Is(err, apps.ErrWorkerHistory):
 		status, code, message = 422, "worker_history", err.Error()
 	case errors.Is(err, apps.ErrAccountInUse):

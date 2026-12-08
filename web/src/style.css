@@ -156,6 +156,12 @@ button.danger { color: var(--danger); border-color: var(--danger); }
 .table-scroll { overflow-x: auto; }
 .application-table { min-width: 640px; }
 .application-table th { white-space: nowrap; }
+.pages-environment-table { min-width: 720px; table-layout: fixed; }
+.pages-environment-table th:nth-child(1) { width: 96px; }
+.pages-environment-table th:nth-child(2) { width: 124px; }
+.pages-environment-table th:nth-child(3) { width: 220px; }
+.pages-environment-table th:nth-child(4) { width: 280px; }
+.pages-environment-table td { vertical-align: top; overflow-wrap: anywhere; }
 .worker-detail-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .worker-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; margin: 16px 0 24px; }
 .worker-detail-grid > div { min-width: 0; }

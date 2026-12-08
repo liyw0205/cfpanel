@@ -6,9 +6,35 @@ for incorporated code are preserved in LICENSE.
 Runtime/build dependencies are pinned in go.mod/go.sum and web/package-lock.json.
 They retain their upstream licenses: Go and golang.org/x packages (BSD-3-Clause),
 gofrs/flock and miekg/dns (BSD-3-Clause), Vue, Vite and vue-tsc (MIT), TypeScript
-(Apache-2.0), and @lucide/vue (ISC).
+(Apache-2.0), and @lucide/vue (ISC). The Pages asset hashing dependency
+zeebo/blake3 v0.2.4 is released under CC0-1.0; its CPU detection dependency
+klauspost/cpuid/v2 v2.0.12 uses the MIT license reproduced below.
 cloudflared is downloaded only on explicit request and remains a separate
 Cloudflare binary, licensed by its own upstream (Apache-2.0).
+
+## klauspost/cpuid MIT Notice
+
+The MIT License (MIT)
+
+Copyright (c) 2015 Klaus Post
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 ## Go Authors BSD-3-Clause Notice
 

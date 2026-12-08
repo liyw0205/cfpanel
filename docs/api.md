@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.21.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.22.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -166,7 +166,7 @@ URI 请求示例：
 | `PUT /api/apps/accounts/{id}/token` | `accountId`、`token`、`provider`（workers/pages）、当前应用单独配置 `revision`；返回 `202 Task` |
 | `DELETE /api/apps/accounts/{id}/token` | `{ "confirm": true, "revision": 1 }`；清除应用覆盖并回退全局，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/bind` | `accountId`、`provider`（dns/workers/pages）；使用有效应用 Token 或全局 Token 验证并固定身份，返回 `202 Task` |
-| `GET /api/apps/accounts/{id}/applications?provider=workers` | provider 为 workers/pages；返回本地缓存 `{ "items": [...], "records": [...], "checkedAt": "...", "stale": false, "cacheMiss": false }`，Workers 的 `records` 包含本机管理记录，即使远端缓存为空也返回；不触发云端请求 |
+| `GET /api/apps/accounts/{id}/applications?provider=workers` | provider 为 workers/pages；返回本地缓存 `{ "items": [...], "records": [...], "checkedAt": "...", "stale": false, "cacheMiss": false }`，`records` 包含所选平台的本机管理记录，即使远端缓存为空也返回；不触发云端请求 |
 | `POST /api/apps/accounts/{id}/refresh` | `{ "provider": "workers", "automatic": false }`；读取所选平台的完整列表并更新缓存，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建 ES Module Worker，支持用下述 `bundle` 替代 `source`，可使用 `plain_text`、`secret_text` 绑定，返回 `202 Task` |
 | `POST /api/apps/worker-bundle/preview` | 已登录且通过 CSRF 的单文件 multipart，字段 `file`，最多 20 MiB ZIP；只在内存解析并返回 `WorkerBundle`，不保存文件或访问 Cloudflare |
@@ -230,7 +230,27 @@ URI 请求示例：
 
 删除 `preview` 包含 `name`、`tag`、`etag`、`modifiedAt`、`hasAssets`、`fingerprint`、`domains`、`routes`、`namespaces`、`preserved`、可选 `dev` 和 `blockers`。只有已管理、核验完成且没有其他未决操作的 Worker 可提交。关联域名/路由、依赖、自有 Durable Object、多环境、未支持的绑定及未完整读取的保护范围都会阻止删除。KV/D1/R2 保留；删除不建立源码或 Secret 备份。结果不确定返回 `partial`、`verifyRequired: true` 并保存 `record.deleteIntent`（tag/etag/fingerprint/taskId/createdAt）；其他修改和解除本机管理被锁定。只读核验不会按名称删除新建的同名 Worker。成功删除并完整列表核验返回 `deleted: true`、`verified: true`；刷新/接受状态返回 `remoteChanged: false`，结果中 `deleted: true` 仅表示已确认远端不存在且本机记录已清理。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览与接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定操作至少为 schema 8 / record 5，路由/访问开关操作至少为 schema 9 / record 6，远端删除操作至少为 schema 10 / record 7；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除和 Pages 写入尚未开放。
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览与接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定操作至少为 schema 8 / record 5，路由/访问开关操作至少为 schema 9 / record 6，远端删除操作至少为 schema 10 / record 7；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除尚未开放。
+
+### Pages Direct Upload
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `POST /api/apps/pages-artifact/preview?root=dist` | multipart 字段 `file` 为 ZIP，最多 64 MiB；root 可省略，为 ZIP 内产物目录，返回 `200 PagesArtifact`，仅解析，不请求 Cloudflare |
+| `POST /api/apps/accounts/{id}/pages` | `name`、相同的 `confirmName`、`productionBranch`；创建 Direct Upload 空项目，返回 `202 Task` |
+| `GET /api/apps/accounts/{id}/pages/{name}` | 本地缓存 `{ project?, record?, deployment?, checkedAt, cacheMiss, stale }`，不请求 Cloudflare |
+| `POST /api/apps/accounts/{id}/pages/{name}/refresh` | `{ "automatic": false }`；读取项目并核验已有待确认部署，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/pages/{name}/adopt` | `confirmName`、最新项目 `fingerprint`、`revision`（首次为 0）、`acknowledge`（接受已有记录时为 true）；仅保存本机记录，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/pages/{name}/forget` | `confirmName`、当前记录 `revision`；只解除 ready/failed 本机管理记录，返回 `202 Task`，不删除远端 |
+| `POST /api/apps/accounts/{id}/pages/{name}/deploy` | `confirmName`、项目 `fingerprint`、记录 `revision`、`branch`、`environment`（production/preview）、`artifact`；返回 `202 Task` |
+
+`PagesArtifact` 为 `{ "files": [{ "name": "index.html", "content": "PGgxPkhlbGxvPC9oMT4=" }] }`，content 是原始字节的标准 base64。最多 20,000 个文件、每个 25 MiB、原始总量 64 MiB，部署 JSON 请求上限 100 MiB。路径为产物根目录内的相对路径；禁止重复、越界、符号链接、文件目录冲突、依赖及源码入口。`_headers`/`_redirects` 单独提交，不进入资产 manifest。ZIP 的 root 只选择该子树，不执行源码或编译。上传请求有两分钟读取期限。
+
+项目摘要包含 `id`、`name`、`productionBranch`、`domains`、`source`、`hasFunctions`、`functionsKnown`、`fingerprint` 和 production/preview 的 `environments`。环境返回兼容日期/标记、变量名称/类型和资源数量，不返回变量值。`project.deployment` 是当前生产部署，顶层 `deployment` 是最近面板部署的核验结果；部署字段包括 `id`、`environment`、`url`、`created_on`、`latest_stage`。指纹覆盖身份、完整环境配置与当前部署 ID，阶段轮询不改变指纹。
+
+仅已管理、核验完成、无 Functions 的 Direct Upload 项目可部署；Git 集成或函数状态不明时拒绝。生产部署的 branch 必须等于 productionBranch，预览必须不同。上传前后复核指纹，不提交 deployment_configs，保留两环境设置。远端 deploy 阶段 success 才视为成功，返回 `deploymentVerified: true`；build success 不算完成。
+
+所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 记录使用 record 8、首次写入升级 config schema 12；配置备份包含记录但不含静态产物。Pages 变量编辑、域名变更、远端删除及编译 Functions 尚未开放。
 
 ## 隧道
 
