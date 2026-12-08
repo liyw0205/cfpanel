@@ -13,6 +13,10 @@ import (
 func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/apps/"), "/"), "/")
 	manager := s.App.Apps
+	if len(parts) == 2 && parts[0] == "worker-assets" && parts[1] == "preview" && r.Method == http.MethodPost {
+		s.workerAssetsPreview(w, r)
+		return
+	}
 	if len(parts) == 2 && parts[0] == "pages-artifact" && parts[1] == "preview" && r.Method == http.MethodPost {
 		s.pagesArtifactPreview(w, r)
 		return

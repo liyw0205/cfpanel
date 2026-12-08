@@ -7,8 +7,9 @@ import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
-import type { WorkerBundle, WorkerResourceRow } from '../appTypes'
+import type { WorkerBundle, WorkerResourceRow, WorkerAssets } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
+import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { validateBundle } from '../workerBundle.mjs'
 
 type BindingInput = { name: string; type: 'plain_text' | 'secret_text'; value: string }
@@ -22,9 +23,10 @@ const pending = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source'), bundleBusy = ref(false)
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] })
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
+const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
 const sourceValid = computed(() => sourceMode.value === 'source' ? !!source.value.trim() : !validateBundle(bundle.value))
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value || assetsBusy.value)
 let finishedTask = ''
 let requestKey = '', requestBody = ''
 
@@ -41,7 +43,7 @@ function addBinding() { bindings.value.push({ name: '', type: 'plain_text', valu
 function close() { if (!busy.value) emit('close') }
 
 async function submit() {
-  if (busy.value || !resourcesValid.value) return
+  if (busy.value || !resourcesValid.value || !assetsValid.value) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -50,6 +52,7 @@ async function submit() {
     compatibilityDate: compatibilityDate.value,
     compatibilityFlags: flags.value.split(',').map(value => value.trim()).filter(Boolean),
     bindings: [...bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })), ...resources.value.map(row=>({name:row.name.trim(),type:row.type,resource:row.resource,jurisdiction:row.jurisdiction}))],
+    ...(assets.value ? { assets: assets.value } : {}),
   }
   try {
     if ('source' in body && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
@@ -88,7 +91,7 @@ watch(task, result => {
   if (result && !activeTaskStates.includes(result.state)) finish(result)
 })
 
-onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; requestBody = '' })
+onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; assets.value = undefined; requestBody = '' })
 </script>
 
 <template>
@@ -106,6 +109,7 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; re
       <label>Module JavaScript<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
       </template>
       <label>兼容标记<input v-model="flags" placeholder="nodejs_compat" autocomplete="off" spellcheck="false"/></label>
+      <WorkerAssetsInput v-model="assets" :disabled="busy" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="addBinding"><Plus :size="17"/>添加</button></div>
       <div v-for="(binding, index) in bindings" :key="index" class="worker-binding-editor">
         <label>名称<input v-model="binding.name" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" autocomplete="off" spellcheck="false"/></label>
@@ -115,7 +119,7 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; re
       </div>
       <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
       <WorkerResourceBindings v-model="resources" :account-id="accountId" :disabled="busy" @valid="resourcesValid = $event"/>
-      <div class="form-actions"><button class="primary" :disabled="busy || !resourcesValid || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
+      <div class="form-actions"><button class="primary" :disabled="busy || !resourcesValid || !assetsValid || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
     </fieldset></form>
   </EditorDialog>
 </template>

@@ -33,9 +33,17 @@ type WorkerUpdateState struct {
 	ResolvedBy         string                               `json:"resolvedBy,omitempty"`
 	StartedAt          time.Time                            `json:"startedAt"`
 	Resources          []cloudflareapi.WorkerResourceChange `json:"resources,omitempty"`
+	Assets             *cloudflareapi.WorkerAssetsSummary   `json:"assets,omitempty"`
+}
+
+func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
+	return summary != nil && ValidFingerprint(summary.SHA256) && cloudflareapi.ValidWorkerAssetsSettings(summary.Binding, summary.Config)
 }
 
 func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if update.Assets != nil && (!validWorkerAssetsSummary(update.Assets) || !update.NeedsAcceptance) {
+		return false
+	}
 	if len(update.Resources) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{Resources: update.Resources}) != nil {
 		return false
 	}
@@ -167,6 +175,22 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := m.saveWorkerSnapshot(record, credential, state, run.ID()); err != nil {
 		return *record, err
 	}
+	assetsJWT := ""
+	if request.Assets != nil {
+		assetsJWT, err = m.Client.UploadWorkerAssets(ctx, credential.Token, profile.AccountID, name, *request.Assets, func(done, total int) error {
+			return run.Phase("uploading_worker_assets", true)
+		})
+		if err != nil {
+			return *record, err
+		}
+		latest, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
+		if err != nil {
+			return *record, err
+		}
+		if latest.Fingerprint != state.Fingerprint {
+			return *record, cloudflareapi.ErrWorkerUpdateChanged
+		}
+	}
 	if err := run.Phase("updating_worker", false); err != nil {
 		return *record, err
 	}
@@ -174,16 +198,20 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if len(request.Resources) > 0 {
 		record.Schema = max(record.Schema, 5)
 	}
+	if request.Assets != nil {
+		record.Schema = 8
+	}
 	record.Update = &WorkerUpdateState{
 		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256, BundleSHA256: state.BundleSHA256},
 		ModuleName: plan.MainModule, SourceSHA256: plan.SourceSHA256, SettingsSHA256: plan.SettingsSHA256, BundleSHA256: plan.BundleSHA256,
 		HadAssets: state.Worker.HasAssets, NeedsAcceptance: plan.NeedsAcceptance, StartedAt: time.Now().UTC(),
 		Resources: request.Resources,
+		Assets:    plan.Assets,
 	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
 		return *record, err
 	}
-	if err := m.Client.UploadWorkerUpdate(ctx, credential.Token, profile.AccountID, name, plan); err != nil {
+	if err := m.Client.UploadWorkerUpdate(ctx, credential.Token, profile.AccountID, name, plan, assetsJWT); err != nil {
 		if isDefiniteWorkerRejection(err) {
 			record.Status, record.TaskID, record.Update.ResolvedBy = "ready", "", "rejected"
 			return *record, errors.Join(err, m.saveWorkerOutcome(record, credential))
@@ -213,6 +241,9 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 		return nil, err
 	}
 	if state.ModuleName != update.ModuleName || state.VersionID == update.Before.VersionID || update.HadAssets && !state.Worker.HasAssets || !cloudflareapi.WorkerUpdateMatches(state, update.SourceSHA256, update.SettingsSHA256) {
+		return nil, cloudflareapi.ErrWorkerUpdateChanged
+	}
+	if update.Assets != nil && !state.Worker.HasAssets {
 		return nil, cloudflareapi.ErrWorkerUpdateChanged
 	}
 	if update.BundleSHA256 != "" && state.BundleSHA256 != update.BundleSHA256 || update.BundleSHA256 == "" && len(state.Bundle.Modules) != 1 {

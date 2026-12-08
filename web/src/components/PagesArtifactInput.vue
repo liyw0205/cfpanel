@@ -5,16 +5,17 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import { encodeBytes, moduleSize } from '../workerBundle.mjs'
 import { maxPagesSize, maxPagesFiles, pagesFileKind, validatePagesFiles } from '../pagesArtifact.mjs'
+import { validateWorkerAssetFiles } from '../workerAssets.mjs'
 import type { PagesArtifact } from '../appTypes'
 
-const props = defineProps<{ modelValue: PagesArtifact; disabled?: boolean }>()
+const props = defineProps<{ modelValue: PagesArtifact; disabled?: boolean; kind?: 'pages' | 'workers' }>()
 const emit = defineEmits<{ 'update:modelValue': [artifact: PagesArtifact]; busy: [busy: boolean] }>()
 const folder = ref<HTMLInputElement>(), archive = ref<HTMLInputElement>(), files = ref<HTMLInputElement>()
 const root = ref(''), error = ref(''), loading = ref(false)
 const blocked = computed(() => props.disabled || loading.value)
 const total = computed(() => props.modelValue.files.reduce((sum, file) => sum + moduleSize(file.content), 0))
 function publish(artifact: PagesArtifact) {
-  const invalid = validatePagesFiles(artifact.files)
+  const invalid = props.kind === 'workers' ? validateWorkerAssetFiles(artifact.files) : validatePagesFiles(artifact.files)
   if (invalid) throw new Error(invalid)
   emit('update:modelValue', artifact)
 }
@@ -39,7 +40,7 @@ async function readArchive(event: Event) {
   try {
     if (chosen.size > maxPagesSize) throw new Error('ZIP 不能超过 64 MiB')
     const body = new FormData(); body.append('file', chosen)
-    publish(await api<PagesArtifact>(`apps/pages-artifact/preview?root=${encodeURIComponent(root.value.trim())}`, 'POST', body))
+    publish(await api<PagesArtifact>(`apps/${props.kind === 'workers' ? 'worker-assets' : 'pages-artifact'}/preview?root=${encodeURIComponent(root.value.trim())}`, 'POST', body))
   } catch (cause) { error.value = presentError(cause) }
   finally { loading.value = false; emit('busy', false) }
 }

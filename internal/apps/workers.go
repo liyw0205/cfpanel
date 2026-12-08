@@ -57,12 +57,13 @@ type Record struct {
 }
 
 type WorkerIntent struct {
-	UploadAccepted     bool                  `json:"uploadAccepted,omitempty"`
-	SourceSHA256       string                `json:"sourceSha256"`
-	BundleSHA256       string                `json:"bundleSha256,omitempty"`
-	CompatibilityDate  string                `json:"compatibilityDate"`
-	CompatibilityFlags []string              `json:"compatibilityFlags,omitempty"`
-	Bindings           []WorkerBindingIntent `json:"bindings,omitempty"`
+	UploadAccepted     bool                               `json:"uploadAccepted,omitempty"`
+	SourceSHA256       string                             `json:"sourceSha256"`
+	BundleSHA256       string                             `json:"bundleSha256,omitempty"`
+	CompatibilityDate  string                             `json:"compatibilityDate"`
+	CompatibilityFlags []string                           `json:"compatibilityFlags,omitempty"`
+	Bindings           []WorkerBindingIntent              `json:"bindings,omitempty"`
+	Assets             *cloudflareapi.WorkerAssetsSummary `json:"assets,omitempty"`
 }
 
 type WorkerBindingIntent struct {
@@ -98,14 +99,30 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 7) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 8) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
+		if len(record.Intent.Bindings) > 100 && (record.Intent.Assets == nil || record.Intent.Assets.Binding == "") {
+			return Record{}, ErrRecord
+		}
+		if record.Intent.Assets != nil && (record.Schema < 8 || !validWorkerAssetsSummary(record.Intent.Assets)) {
+			return Record{}, ErrRecord
+		}
+		assetBindings := 0
 		for _, binding := range record.Intent.Bindings {
+			if binding.Type == "assets" && (record.Schema < 8 || record.Intent.Assets == nil || binding.Name != record.Intent.Assets.Binding) {
+				return Record{}, ErrRecord
+			}
+			if binding.Type == "assets" {
+				assetBindings++
+			}
 			if cloudflareapi.IsWorkerResource(binding.Type) && record.Schema < 5 {
 				return Record{}, ErrRecord
 			}
+		}
+		if record.Intent.Assets != nil && record.Intent.Assets.Binding != "" && assetBindings != 1 {
+			return Record{}, ErrRecord
 		}
 		if record.Intent.BundleSHA256 != "" && (record.Schema < 4 || !ValidFingerprint(record.Intent.BundleSHA256)) {
 			return Record{}, ErrRecord
@@ -136,6 +153,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && len(record.Update.Resources) > 0 && record.Schema < 5 {
+		return Record{}, ErrRecord
+	}
+	if record.Update != nil && record.Update.Assets != nil && record.Schema < 8 {
 		return Record{}, ErrRecord
 	}
 	record.Status = status
@@ -474,23 +494,47 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 }
 
 func (m *Manager) CreateWorker(ctx context.Context, id, name, source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, taskID string, run *tasks.Run) (Record, error) {
-	return m.createWorker(ctx, id, name, source, compatibilityDate, flags, bindings, nil, taskID, run)
+	return m.createWorker(ctx, id, name, source, compatibilityDate, flags, bindings, nil, nil, taskID, run)
 }
 
 func (m *Manager) CreateWorkerBundle(ctx context.Context, id, name string, bundle cloudflareapi.WorkerBundle, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, taskID string, run *tasks.Run) (Record, error) {
 	if err := cloudflareapi.ValidateWorkerBundle(bundle); err != nil {
 		return Record{}, err
 	}
-	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, taskID, run)
+	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, nil, taskID, run)
 }
 
-func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, bundle *cloudflareapi.WorkerBundle, taskID string, run *tasks.Run) (Record, error) {
+func (m *Manager) CreateWorkerBundleWithAssets(ctx context.Context, id, name string, bundle cloudflareapi.WorkerBundle, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, assets cloudflareapi.WorkerAssets, taskID string, run *tasks.Run) (Record, error) {
+	if cloudflareapi.ValidateWorkerBundle(bundle) != nil || cloudflareapi.ValidateWorkerAssets(assets) != nil {
+		return Record{}, ErrInput
+	}
+	for _, binding := range bindings {
+		if binding.Name == assets.Binding {
+			return Record{}, cloudflareapi.ErrWorkerAssets
+		}
+	}
+	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, &assets, taskID, run)
+}
+
+func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, bundle *cloudflareapi.WorkerBundle, assets *cloudflareapi.WorkerAssets, taskID string, run *tasks.Run) (Record, error) {
 	if cloudflareapi.ValidateWorkerUpload(name, source, compatibilityDate, flags, bindings) != nil || !taskIDPattern.MatchString(taskID) {
 		return Record{}, ErrInput
 	}
 	profile, credential, err := m.workerCredential(id)
 	if err != nil {
 		return Record{}, err
+	}
+	if assets != nil {
+		previous, err := m.record(id, name)
+		if err != nil {
+			return Record{}, err
+		}
+		if previous != nil && previous.Status != "failed" {
+			if previous.Status == "ready" {
+				return *previous, ErrWorkerExists
+			}
+			return *previous, ErrWorkerPending
+		}
 	}
 	items, err := m.Client.ListApplications(ctx, credential.Token, profile.AccountID, "workers")
 	if err != nil {
@@ -503,6 +547,24 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 	}
 	if err := m.Client.VerifyWorkerResources(ctx, credential.Token, profile.AccountID, bindings); err != nil {
 		return Record{}, err
+	}
+	assetsJWT := ""
+	if assets != nil {
+		assetsJWT, err = m.Client.UploadWorkerAssets(ctx, credential.Token, profile.AccountID, name, *assets, func(done, total int) error {
+			return run.Phase("uploading_worker_assets", true)
+		})
+		if err != nil {
+			return Record{}, err
+		}
+		items, err = m.Client.ListApplications(ctx, credential.Token, profile.AccountID, "workers")
+		if err != nil {
+			return Record{}, err
+		}
+		for _, item := range items {
+			if item.Name == name {
+				return Record{}, ErrWorkerExists
+			}
+		}
 	}
 	hasResources := false
 	for _, binding := range bindings {
@@ -558,6 +620,18 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 		if hasResources {
 			saved.Schema = 5
 		}
+		if assets != nil {
+			summary := cloudflareapi.SummarizeWorkerAssets(*assets)
+			saved.Schema, saved.Intent.Assets = 8, &summary
+			if assets.Binding != "" {
+				saved.Intent.Bindings = append(saved.Intent.Bindings, WorkerBindingIntent{Name: assets.Binding, Type: "assets"})
+			}
+			if m.BeforeWorkerAssets != nil {
+				if err := m.BeforeWorkerAssets(); err != nil {
+					return err
+				}
+			}
+		}
 		if previous != nil {
 			saved.CreatedAt, saved.Revision = previous.CreatedAt, previous.Revision+1
 		}
@@ -569,7 +643,9 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 	}
 	err = func() error {
 		var uploadErr error
-		if bundle != nil {
+		if assets != nil {
+			uploadErr = m.Client.CreateWorkerBundleWithAssets(ctx, credential.Token, profile.AccountID, name, *bundle, compatibilityDate, flags, bindings, assets, assetsJWT)
+		} else if bundle != nil {
 			uploadErr = m.Client.CreateWorkerBundle(ctx, credential.Token, profile.AccountID, name, *bundle, compatibilityDate, flags, bindings)
 		} else {
 			uploadErr = m.Client.CreateWorker(ctx, credential.Token, profile.AccountID, name, source, compatibilityDate, flags, bindings)
@@ -664,6 +740,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 8 && m.BeforeWorkerAssets != nil {
+			if err := m.BeforeWorkerAssets(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -693,6 +774,9 @@ func (m *Manager) markWorkerOutcomeUnknown(record *Record, credential Credential
 
 func intentVerifiable(intent *WorkerIntent) bool {
 	if intent == nil {
+		return false
+	}
+	if intent.Assets != nil && !intent.UploadAccepted {
 		return false
 	}
 	for _, binding := range intent.Bindings {
@@ -739,7 +823,7 @@ func makeWorkerIntent(source, compatibilityDate string, flags []string, bindings
 }
 
 func validIntentBindings(bindings []WorkerBindingIntent) bool {
-	if len(bindings) > 100 {
+	if len(bindings) > 101 {
 		return false
 	}
 	seen := make(map[string]bool, len(bindings))
@@ -748,6 +832,12 @@ func validIntentBindings(bindings []WorkerBindingIntent) bool {
 			return false
 		}
 		seen[binding.Name] = true
+		if binding.Type == "assets" {
+			if binding.ValueSHA256 != "" || binding.Resource != "" || binding.Jurisdiction != "" {
+				return false
+			}
+			continue
+		}
 		if cloudflareapi.IsWorkerResource(binding.Type) {
 			if binding.ValueSHA256 != "" || !cloudflareapi.ValidResourceReference(binding.Type, binding.Resource, binding.Jurisdiction) {
 				return false
@@ -766,6 +856,9 @@ func validIntentBindings(bindings []WorkerBindingIntent) bool {
 
 func workerMatchesIntent(worker cloudflareapi.Worker, intent *WorkerIntent) bool {
 	if intent == nil || worker.Name == "" || worker.CompatibilityDate != intent.CompatibilityDate || len(worker.CompatibilityFlags) != len(intent.CompatibilityFlags) || len(worker.Bindings) != len(intent.Bindings) {
+		return false
+	}
+	if intent.Assets != nil && !worker.HasAssets {
 		return false
 	}
 	flags := make(map[string]bool, len(intent.CompatibilityFlags))

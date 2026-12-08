@@ -235,6 +235,30 @@ URI 请求示例：
 
 全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览与接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定操作至少为 schema 8 / record 5，路由/访问开关操作至少为 schema 9 / record 6，远端删除操作至少为 schema 10 / record 7；兼容读取旧记录。备份恢复只改变本地状态。资源新建/删除尚未开放。
 
+### Workers 静态资源
+
+新建 `/api/apps/accounts/{id}/workers` 和更新 `/{name}/update` 可附加 `assets`：
+
+```json
+{
+  "assets": {
+    "artifact": { "files": [{ "name": "index.html", "content": "aGVsbG8=" }] },
+    "binding": "ASSETS",
+    "config": {
+      "html_handling": "auto-trailing-slash",
+      "not_found_handling": "single-page-application",
+      "run_worker_first": false
+    }
+  }
+}
+```
+
+资源可与 source/bundle、bindings/resources 一起提交；更新仅传 assets 可保留代码和其他配置。省略 assets 发送 keep_assets，保留已有资产。binding 可为空，不能与变量/资源同名；已有 assets 绑定不能隐式改名或移除。html_handling 支持 `auto-trailing-slash`、`force-trailing-slash`、`drop-trailing-slash`、`none`；not_found_handling 支持 `none`、`404-page`、`single-page-application`；run_worker_first 为布尔值。
+
+`POST /api/apps/worker-assets/preview?root=dist` 接收已登录且通过 CSRF 的 multipart 单字段 `file`，解析 ZIP 并返回 `{ "files": [...] }`，不访问 Cloudflare或保存内容。资源使用相对路径及标准 base64，最多 20,000 文件、25 MiB/文件、64 MiB 总原始字节与 ZIP；拒绝源码、依赖、凭据、服务端 Worker/Functions 及当前未解析的 `_headers`/`_redirects`，不能误公开这些文件。
+
+资源清单使用官方 Workers 哈希协议；session、缺失文件上传及完成 JWT 只在内存使用。最终脚本 PUT 前再次核对身份并持久化摘要，失败不自动重放。正常成功结果含 `assetsAccepted: true`，还需代码/完整设置及线上版本回读；该标记表示本次资产关联请求已接受，不等同公网逐文件验证。缺少最终响应时，即使资源标记存在也不自动认定成功，须明确接受远端状态。配置升级 schema21 / Worker record8，ZIP 仅保存资产摘要和设置，不含文件或 JWT。
+
 ### Pages Direct Upload
 
 | 方法与路径 | 请求与响应 |

@@ -31,7 +31,7 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 		return
 	}
 	var body apps.WorkerUpdateRequest
-	if !decodeLimit(w, r, &body, 100<<20) {
+	if !decodeLimit(w, r, &body, 200<<20) {
 		return
 	}
 	if body.ConfirmName != name || body.Revision < 1 || !apps.ValidFingerprint(body.Fingerprint) || cloudflareapi.ValidateWorkerUpdate(body.WorkerUpdateInput) != nil {
@@ -46,7 +46,7 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 	}
 	params := map[string]any{"name": name, "requestSha256": fmt.Sprintf("%x", sha256.Sum256(serialized))}
 	s.startTask(w, r, "apps.worker.update", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		record, err := s.App.Apps.UpdateWorker(ctx, id, name, body, run)
 		if err != nil {
@@ -56,6 +56,6 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 			}
 			return map[string]any{"profileId": id, "name": name}, err
 		}
-		return map[string]any{"profileId": id, "name": name, "revision": record.Revision, "versionId": record.Update.ResultVersionID, "deploymentId": record.Update.ResultDeploymentID, "snapshotId": run.ID(), "settingsVerified": true, "sourceVerified": true}, nil
+		return map[string]any{"profileId": id, "name": name, "revision": record.Revision, "versionId": record.Update.ResultVersionID, "deploymentId": record.Update.ResultDeploymentID, "snapshotId": run.ID(), "settingsVerified": true, "sourceVerified": true, "assetsAccepted": body.Assets != nil}, nil
 	})
 }

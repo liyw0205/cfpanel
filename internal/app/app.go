@@ -116,6 +116,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeWorkerAccess = func() error { return a.upgradeSchema(9) }
 	a.Apps.BeforeWorkerDelete = func() error { return a.upgradeSchema(10) }
 	a.Apps.BeforeWorkerHistory = func() error { return a.upgradeSchema(11) }
+	a.Apps.BeforeWorkerAssets = func() error { return a.upgradeSchema(21) }
 	a.Apps.BeforePagesWrite = func() error { return a.upgradeSchema(12) }
 	a.Apps.BeforePagesDomainWrite = func() error { return a.upgradeSchema(13) }
 	a.Apps.BeforePagesConfigWrite = func() error { return a.upgradeSchema(14) }

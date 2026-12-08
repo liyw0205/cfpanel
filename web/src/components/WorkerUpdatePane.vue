@@ -5,9 +5,10 @@ import { api } from '../api'
 import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail } from '../appTypes'
+import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
+import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
 
 type BindingRow = { name: string; type: 'plain_text' | 'secret_text'; action: 'keep' | 'set' | 'delete'; value: string; existing: boolean }
@@ -17,17 +18,18 @@ const state = ref<WorkerEditor>(), source = ref(''), bindings = ref<BindingRow[]
 const historyVersion = ref('')
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
-const mode = ref<'source' | 'bindings' | 'resources'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
+const mode = ref<'source' | 'bindings' | 'resources' | 'assets'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
+const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
 const resourceChanges = computed(()=>resources.value.filter(row=>row.action!=='keep'))
 const fileInput = ref<HTMLInputElement>()
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value))
+const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
-const changed = computed(() => codeChanged.value || changes.value.length > 0 || resourceChanges.value.length > 0)
+const changed = computed(() => codeChanged.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
-const resourceCount = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket'].includes(binding.type)).length || 0)
+const resourceCount = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'assets'].includes(binding.type)).length || 0)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
 let finishedTask = '', requestKey = '', requestBody = ''
 let originalBundle = ''
@@ -60,6 +62,7 @@ async function load() {
       .map(binding => ({ name: binding.name, type: binding.type as BindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
     resources.value = result.worker.bindings.filter(binding=>['kv_namespace','d1','r2_bucket'].includes(binding.type)).map(binding=>({name:binding.name,type:binding.type,resource:binding.resource || '',jurisdiction:binding.jurisdiction || '',action:'keep',existing:true,editable:!!binding.resourceEditable}))
     confirmName.value = ''
+    assets.value = undefined; assetsValid.value = true
     requestBody = ''; requestKey = ''
   } catch (cause) { state.value = undefined; error.value = presentError(cause) }
   finally { loading.value = false }
@@ -78,11 +81,12 @@ function showInvalid(event: Event) {
   const element = event.target as HTMLElement
   if (element.closest('.worker-update-binding')) mode.value = 'bindings'
   else if (element.closest('.worker-resource-bindings')) mode.value = 'resources'
+  else if (element.closest('.worker-assets-input')) mode.value = 'assets'
   else if (element.classList.contains('worker-source')) mode.value = 'source'
 }
 
 async function submit() {
-  if (busy.value || !resourcesValid.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
+  if (busy.value || !resourcesValid.value || !assetsValid.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -92,6 +96,7 @@ async function submit() {
       ? { name: binding.name, action: 'delete' }
       : { name: binding.name.trim(), action: 'set', type: binding.type, value: binding.value }),
     resources: resourceChanges.value.map(row=>row.action==='delete' ? {name:row.name,type:row.type,action:'delete'} : {name:row.name.trim(),type:row.type,action:'set',resource:row.resource,jurisdiction:row.jurisdiction}),
+    ...(assets.value ? { assets: assets.value } : {}),
   }
   try {
     if ('source' in body && new TextEncoder().encode(body.source).length > 16 * 1024 * 1024) throw new Error('JavaScript 文件不能超过 16 MiB')
@@ -125,6 +130,7 @@ function finish(result: Task) {
     source.value = ''
     bindings.value = []
     resources.value = []
+    assets.value = undefined
     resourcesValid.value = true
   }
 }
@@ -132,7 +138,7 @@ function finish(result: Task) {
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) finish(result) })
 watch(busy, value => emit('busy', value), { immediate: true })
 onMounted(load)
-onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; bindings.value = []; requestBody = ''; emit('busy', false) })
+onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; requestBody = ''; emit('busy', false) })
 </script>
 
 <template>
@@ -147,6 +153,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <button type="button" role="tab" :aria-selected="mode === 'source'" :class="{ selected: mode === 'source' }" @click="mode = 'source'">代码</button>
       <button type="button" role="tab" :aria-selected="mode === 'bindings'" :class="{ selected: mode === 'bindings' }" @click="mode = 'bindings'">环境变量与 Secret</button>
       <button type="button" role="tab" :aria-selected="mode === 'resources'" :class="{ selected: mode === 'resources' }" @click="mode = 'resources'">资源绑定</button>
+      <button type="button" role="tab" :aria-selected="mode === 'assets'" :class="{ selected: mode === 'assets' }" @click="mode = 'assets'">静态资源</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
       <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :disabled="busy" @busy="bundleBusy = $event"/>
@@ -169,10 +176,11 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <p v-if="resourceCount" class="meta">{{ resourceCount }} 项其他绑定保持原配置</p>
     </div>
     <WorkerResourceBindings v-show="mode === 'resources'" v-model="resources" :account-id="accountId" :disabled="busy" @valid="resourcesValid = $event"/>
+    <WorkerAssetsInput v-show="mode === 'assets'" v-model="assets" :disabled="busy" :existing="state.worker.hasAssets" :existing-binding="state.worker.bindings.find(binding => binding.type === 'assets')?.name" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
     <p v-if="removed.length" class="notice">将删除：{{ removed.join('、') }}</p>
-    <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · 兼容日期 {{ state.worker.compatibilityDate }}</p>
+    <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · 兼容日期 {{ state.worker.compatibilityDate }}</p>
     <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !assetsValid || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
   </fieldset></form>
 </template>
 

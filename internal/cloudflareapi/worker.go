@@ -91,6 +91,10 @@ func (c *Client) CreateWorker(ctx context.Context, token, accountID, name, sourc
 }
 
 func (c *Client) CreateWorkerBundle(ctx context.Context, token, accountID, name string, bundle WorkerBundle, compatibilityDate string, flags []string, bindings []UploadBinding) error {
+	return c.CreateWorkerBundleWithAssets(ctx, token, accountID, name, bundle, compatibilityDate, flags, bindings, nil, "")
+}
+
+func (c *Client) CreateWorkerBundleWithAssets(ctx context.Context, token, accountID, name string, bundle WorkerBundle, compatibilityDate string, flags []string, bindings []UploadBinding, assets *WorkerAssets, assetsJWT string) error {
 	endpoint, err := workerEndpoint(accountID, name)
 	if err != nil || token == "" {
 		return errors.New("invalid Worker deployment input")
@@ -106,12 +110,27 @@ func (c *Client) CreateWorkerBundle(ctx context.Context, token, accountID, name 
 		// The upload protocol accepts secret_text bindings in the same atomic deployment.
 		metadataBindings = append(metadataBindings, uploadBindingMetadata(binding))
 	}
-	metadata := struct {
-		MainModule         string              `json:"main_module"`
-		CompatibilityDate  string              `json:"compatibility_date"`
-		CompatibilityFlags []string            `json:"compatibility_flags,omitempty"`
-		Bindings           []map[string]string `json:"bindings,omitempty"`
-	}{MainModule: bundle.MainModule, CompatibilityDate: compatibilityDate, CompatibilityFlags: flags, Bindings: metadataBindings}
+	metadata := map[string]any{"main_module": bundle.MainModule, "compatibility_date": compatibilityDate}
+	if len(flags) > 0 {
+		metadata["compatibility_flags"] = flags
+	}
+	if assets != nil {
+		if ValidateWorkerAssets(*assets) != nil || !validAssetsJWT(assetsJWT) {
+			return ErrWorkerAssets
+		}
+		for _, binding := range bindings {
+			if binding.Name == assets.Binding {
+				return ErrWorkerAssets
+			}
+		}
+		if assets.Binding != "" {
+			metadataBindings = append(metadataBindings, map[string]string{"name": assets.Binding, "type": "assets"})
+		}
+		metadata["assets"] = workerAssetsMetadata(*assets, assetsJWT)
+	}
+	if len(metadataBindings) > 0 {
+		metadata["bindings"] = metadataBindings
+	}
 	return c.uploadWorkerBundle(ctx, token, endpoint, metadata, bundle, http.Header{"If-None-Match": {"*"}})
 }
 

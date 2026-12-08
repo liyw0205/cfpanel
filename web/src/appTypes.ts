@@ -44,6 +44,7 @@ export type WorkerHistoryDetail = {
 }
 
 export type PagesArtifact = { files: { name: string; content: string }[] }
+export type WorkerAssets = { artifact: PagesArtifact; binding: string; config: { html_handling: string; not_found_handling: string; run_worker_first: boolean } }
 export type PagesDeployment = { id: string; environment: string; url: string; created_on: string; uses_functions?: boolean; latest_stage: { name: string; status: string }; deployment_trigger?: { type?: string; metadata?: { branch?: string; commit_hash?: string; commit_message?: string } } }
 export type PagesBuildSettings = { command: string; root: string; output: string; caching?: boolean; editable: boolean; repository?: string }
 export type PagesProject = {

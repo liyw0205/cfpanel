@@ -35,6 +35,7 @@ type WorkerUpdateInput struct {
 	Bundle    *WorkerBundle          `json:"bundle,omitempty"`
 	Bindings  []WorkerBindingChange  `json:"bindings"`
 	Resources []WorkerResourceChange `json:"resources,omitempty"`
+	Assets    *WorkerAssets          `json:"assets,omitempty"`
 }
 
 type WorkerEditState struct {
@@ -57,12 +58,13 @@ type WorkerUpdatePlan struct {
 	NeedsAcceptance bool
 	BundleSHA256    string
 	MainModule      string
+	Assets          *WorkerAssetsSummary
 	bundle          WorkerBundle
 	metadata        map[string]json.RawMessage
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 || len(input.Bindings)+len(input.Resources) > 100 {
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && input.Assets == nil || len(input.Bindings)+len(input.Resources) > 100 {
 		return errors.New("请填写要更新的代码或变量")
 	}
 	if input.Bundle != nil && (input.Source != nil || ValidateWorkerBundle(*input.Bundle) != nil) {
@@ -72,6 +74,14 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 		return errors.New("JavaScript 必须是非空 UTF-8 文本，且不超过 16 MiB")
 	}
 	seen := map[string]bool{}
+	if input.Assets != nil {
+		if err := ValidateWorkerAssets(*input.Assets); err != nil {
+			return err
+		}
+		if input.Assets.Binding != "" {
+			seen[input.Assets.Binding] = true
+		}
+	}
 	for _, change := range input.Bindings {
 		if !ValidWorkerBindingName(change.Name) || seen[change.Name] {
 			return errors.New("变量名称无效或重复")
@@ -341,6 +351,20 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		return WorkerUpdatePlan{}, err
 	}
 	plan := WorkerUpdatePlan{bundle: bundle, metadata: metadata, MainModule: bundle.MainModule, BundleSHA256: WorkerBundleHash(bundle)}
+	if input.Assets != nil {
+		summary := SummarizeWorkerAssets(*input.Assets)
+		plan.Assets, plan.NeedsAcceptance = &summary, true
+		for name, raw := range bindings {
+			var item struct{ Type string }
+			_ = json.Unmarshal(raw, &item)
+			if item.Type == "assets" && name != summary.Binding || name == summary.Binding && item.Type != "assets" {
+				return WorkerUpdatePlan{}, ErrWorkerAssets
+			}
+		}
+		if summary.Binding != "" && bindings[summary.Binding] == nil {
+			bindings[summary.Binding], _ = json.Marshal(map[string]string{"name": summary.Binding, "type": "assets"})
+		}
+	}
 	uploadBindings := []map[string]string{}
 	expectedBindings := map[string]json.RawMessage{}
 	names := make([]string, 0, len(bindings)+len(changes))
@@ -359,7 +383,10 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	}
 	slices.Sort(names)
 	for _, name := range names {
-		if change, ok := resourceChanges[name]; ok {
+		if plan.Assets != nil && name == plan.Assets.Binding {
+			uploadBindings = append(uploadBindings, map[string]string{"name": name, "type": "assets"})
+			expectedBindings[name] = bindings[name]
+		} else if change, ok := resourceChanges[name]; ok {
 			if change.Action == "delete" {
 				continue
 			}
@@ -409,13 +436,25 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	return plan, nil
 }
 
-func (c *Client) UploadWorkerUpdate(ctx context.Context, token, accountID, name string, plan WorkerUpdatePlan) error {
+func (c *Client) UploadWorkerUpdate(ctx context.Context, token, accountID, name string, plan WorkerUpdatePlan, assetsJWT ...string) error {
 	endpoint, err := workerEndpoint(accountID, name)
 	if err != nil || token == "" || len(plan.metadata) == 0 {
 		return ErrWorkerUpdateUnsupported
 	}
+	metadata := plan.metadata
+	if plan.Assets != nil {
+		if len(assetsJWT) != 1 || !validAssetsJWT(assetsJWT[0]) {
+			return ErrWorkerAssets
+		}
+		metadata = make(map[string]json.RawMessage, len(plan.metadata))
+		for key, value := range plan.metadata {
+			metadata[key] = value
+		}
+		delete(metadata, "keep_assets")
+		metadata["assets"], _ = json.Marshal(map[string]any{"jwt": assetsJWT[0], "config": plan.Assets.Config})
+	}
 	// Strict inheritance makes missing bindings a rejection rather than a silent deletion.
-	return c.uploadWorkerBundle(ctx, token, endpoint+"?bindings_inherit=strict", plan.metadata, plan.bundle, nil)
+	return c.uploadWorkerBundle(ctx, token, endpoint+"?bindings_inherit=strict", metadata, plan.bundle, nil)
 }
 
 func WorkerUpdateMatches(state WorkerEditState, sourceSHA256, settingsSHA256 string) bool {

@@ -26,8 +26,9 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		CompatibilityDate  string                        `json:"compatibilityDate"`
 		CompatibilityFlags []string                      `json:"compatibilityFlags"`
 		Bindings           []cloudflareapi.UploadBinding `json:"bindings"`
+		Assets             *cloudflareapi.WorkerAssets   `json:"assets,omitempty"`
 	}
-	if !decodeLimit(w, r, &body, 100<<20) {
+	if !decodeLimit(w, r, &body, 200<<20) {
 		return
 	}
 	if body.Bundle != nil {
@@ -41,6 +42,18 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		fail(w, 400, "invalid_input", "请确认 Worker 名称，并检查 JavaScript、兼容日期和绑定配置")
 		return
 	}
+	if body.Assets != nil {
+		if cloudflareapi.ValidateWorkerAssets(*body.Assets) != nil {
+			fail(w, http.StatusBadRequest, "invalid_input", cloudflareapi.ErrWorkerAssets.Error())
+			return
+		}
+		for _, binding := range body.Bindings {
+			if binding.Name == body.Assets.Binding {
+				fail(w, http.StatusBadRequest, "invalid_input", "静态资源绑定名称与变量或资源绑定重复")
+				return
+			}
+		}
+	}
 	sourceHash := sha256.Sum256([]byte(body.Source))
 	bindingsForLog := make([]map[string]string, 0, len(body.Bindings))
 	for _, binding := range body.Bindings {
@@ -51,15 +64,25 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 	if body.Bundle != nil {
 		params["bundleSha256"] = cloudflareapi.WorkerBundleHash(*body.Bundle)
 	}
+	if body.Assets != nil {
+		params["assets"] = cloudflareapi.SummarizeWorkerAssets(*body.Assets)
+	}
 	s.startTask(w, r, "apps.worker.create", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancel()
 		if err := run.Phase("checking_worker_name", true); err != nil {
 			return nil, err
 		}
 		var record apps.Record
 		var err error
-		if body.Bundle != nil {
+		if body.Assets != nil {
+			bundle := body.Bundle
+			if bundle == nil {
+				value := cloudflareapi.SingleWorkerBundle("index.js", body.Source)
+				bundle = &value
+			}
+			record, err = s.App.Apps.CreateWorkerBundleWithAssets(ctx, id, body.Name, *bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, *body.Assets, run.ID(), run)
+		} else if body.Bundle != nil {
 			record, err = s.App.Apps.CreateWorkerBundle(ctx, id, body.Name, *body.Bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
 		} else {
 			record, err = s.App.Apps.CreateWorker(ctx, id, body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
@@ -71,7 +94,7 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 			}
 			return map[string]any{"profileId": id, "name": body.Name}, err
 		}
-		return map[string]any{"profileId": id, "name": body.Name, "ownership": record.Ownership, "revision": record.Revision, "workerListed": true, "settingsVerified": true, "sourceVerified": true}, nil
+		return map[string]any{"profileId": id, "name": body.Name, "ownership": record.Ownership, "revision": record.Revision, "workerListed": true, "settingsVerified": true, "sourceVerified": true, "assetsAccepted": body.Assets != nil}, nil
 	})
 }
 

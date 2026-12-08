@@ -18,3 +18,19 @@ func (s *Server) workerBundlePreview(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, http.StatusOK, bundle)
 }
+
+func (s *Server) workerAssetsPreview(w http.ResponseWriter, r *http.Request) {
+	data, ok := singleFileUpload(w, r, cloudflareapi.MaxPagesArtifactSize, "Worker 资源 ZIP")
+	if !ok {
+		return
+	}
+	artifact, err := cloudflareapi.ParsePagesArchive(data, r.URL.Query().Get("root"))
+	if err == nil {
+		err = cloudflareapi.ValidateWorkerAssetFiles(artifact)
+	}
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid_input", cloudflareapi.ErrWorkerAssets.Error())
+		return
+	}
+	respond(w, http.StatusOK, artifact)
+}

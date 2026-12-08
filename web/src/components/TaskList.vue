@@ -82,6 +82,7 @@ const states: Record<string, string> = { queued: '排队中', running: '进行�
 Object.assign(states, { rolled_back: '已回滚' })
 const phases: Record<string, string> = { queued: '排队', preparing: '准备', downloading: '下载', verifying: '校验', switching: '替换', authorizing: '发起授权', waiting_user: '等待浏览器授权', verifying_authorization: '验证授权', saving_authorization: '保存授权', clearing_local_authorization: '清除本机证书', reading_remote_tunnels: '读取远端隧道' }
 Object.assign(phases, { checking_worker_name: '检查 Worker 名称', uploading_worker: '上传 Worker 与配置', verifying_worker: '核验代码与配置', reading_worker_settings: '读取 Worker 配置', adopting_worker: '接管 Worker', releasing_worker_reference: '解除本机管理' })
+Object.assign(phases, { uploading_worker_assets: '上传 Worker 静态资源' })
 Object.assign(phases, { checking_worker_update: '检查线上版本与配置', saving_worker_snapshot: '保存修改前的源码与配置快照', updating_worker: '更新 Worker 代码与变量', verifying_worker_update: '核验更新后的版本与配置' })
 Object.assign(phases, { reading_worker_domains: '读取 Worker 域名', reading_worker_zones: '读取可用区域', checking_worker_domain: '检查域名与区域', writing_worker_domain: '提交域名变更', verifying_worker_domain: '核验域名结果', acknowledging_worker_domains: '确认当前域名状态' })
 Object.assign(phases, { reading_worker_access: '读取路由或访问设置', checking_worker_access: '核对入口身份与状态', writing_worker_access: '提交入口变更', verifying_worker_access: '核验入口变更', acknowledging_worker_access: '确认当前入口状态' })
