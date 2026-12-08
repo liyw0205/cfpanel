@@ -12,6 +12,7 @@ import WorkerAccessPane from './WorkerAccessPane.vue'
 import WorkerUpdatePane from './WorkerUpdatePane.vue'
 import WorkerDeletePane from './WorkerDeletePane.vue'
 import WorkerHistoryPane from './WorkerHistoryPane.vue'
+import WorkerDeploymentsPane from './WorkerDeploymentsPane.vue'
 
 const props = defineProps<{
   accountId: string
@@ -22,11 +23,12 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
 
 const snapshot = ref<WorkerSnapshot>()
-const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history'>('configuration')
+const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history' | 'deployments'>('configuration')
 const domainBusy = ref(false)
 const accessBusy = ref(false)
 const updateBusy = ref(false)
 const deleteBusy = ref(false)
+const deploymentsBusy = ref(false)
 const editorOpen = ref(false)
 const historyBusy = ref(false), historySource = ref(''), editorGeneration = ref(0)
 const deleted = ref(false)
@@ -40,8 +42,9 @@ const pending = ref(false)
 const error = ref('')
 const handled = ref('')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value || historyBusy.value)
-const canEdit = computed(() => !deleted.value && snapshot.value?.record?.status === 'ready' && !snapshot.value.record.domainIntent && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value || historyBusy.value || deploymentsBusy.value)
+const rollbackPending = computed(() => snapshot.value?.record?.rollback?.status === 'unknown')
+const canEdit = computed(() => !deleted.value && !rollbackPending.value && snapshot.value?.record?.status === 'ready' && !snapshot.value.record.domainIntent && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
 function handleDeleted() { deleted.value = true; editorOpen.value = false; snapshot.value = undefined }
 
 function loadHistoryCode(id: string) {
@@ -55,6 +58,7 @@ const drifted = computed(() => snapshot.value?.worker && snapshot.value.record?.
 const recordLabel = computed(() => {
   const record = snapshot.value?.record
   if (!record) return '尚未接管'
+  if (rollbackPending.value) return '回滚结果待核验'
   if (record.deleteIntent) return '删除结果待核验'
   if (record.status === 'unknown') return '部署结果待核验'
   if (record.status === 'deploying') return 'Worker 正在部署'
@@ -115,6 +119,7 @@ watch(task, result => {
 onMounted(async () => {
   await load()
   if (snapshot.value?.record?.deleteIntent) tab.value = 'deletion'
+  else if (rollbackPending.value) tab.value = 'deployments'
   else await start('refresh')
 })
 </script>
@@ -123,17 +128,19 @@ onMounted(async () => {
   <EditorDialog :title="`Worker：${workerName}`" :busy="busy" wide @close="emit('close')">
     <div class="tunnel-modes" role="tablist" aria-label="Worker 详情">
       <button role="tab" :aria-selected="tab === 'configuration'" :class="{ selected: tab === 'configuration' }" :disabled="busy || deleted" @click="tab = 'configuration'">配置</button>
-      <button role="tab" :aria-selected="tab === 'update'" :class="{ selected: tab === 'update' }" :disabled="busy || snapshot?.record?.status !== 'ready' || !!snapshot?.record?.domainIntent || !!snapshot?.record?.accessIntent || !!snapshot?.record?.deleteIntent" @click="editorOpen = true; tab = 'update'">代码与配置</button>
+      <button role="tab" :aria-selected="tab === 'update'" :class="{ selected: tab === 'update' }" :disabled="busy || !canEdit" @click="editorOpen = true; tab = 'update'">代码与配置</button>
       <button role="tab" :aria-selected="tab === 'domains'" :class="{ selected: tab === 'domains' }" :disabled="busy || deleted" @click="tab = 'domains'">域名</button>
       <button role="tab" :aria-selected="tab === 'routes'" :class="{ selected: tab === 'routes' }" :disabled="busy || deleted" @click="tab = 'routes'">路由</button>
       <button role="tab" :aria-selected="tab === 'workers-dev'" :class="{ selected: tab === 'workers-dev' }" :disabled="busy || deleted" @click="tab = 'workers-dev'">workers.dev</button>
       <button role="tab" :aria-selected="tab === 'history'" :class="{ selected: tab === 'history' }" :disabled="busy" @click="tab = 'history'">历史</button>
+      <button role="tab" :aria-selected="tab === 'deployments'" :class="{ selected: tab === 'deployments' }" :disabled="busy || deleted" @click="tab = 'deployments'">云端部署</button>
       <button role="tab" :aria-selected="tab === 'deletion'" :class="{ selected: tab === 'deletion' }" :disabled="busy" @click="tab = 'deletion'"><Trash2 :size="16"/>删除</button>
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAccessPane v-if="tab === 'routes' || tab === 'workers-dev'" :key="tab" :mode="tab" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="accessBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; historySource = ''; tab = 'configuration'; load()"/></div>
     <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode"/>
+    <WorkerDeploymentsPane v-if="tab === 'deployments'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deploymentsBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <p v-if="deleted" class="notice" role="status">Worker 已删除，数据资源保留。删除前快照仍可在历史中查看和下载。</p>
     <WorkerDeletePane v-if="tab === 'deletion'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deleteBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load" @deleted="handleDeleted"/>
     <template v-if="tab === 'configuration'">
@@ -166,7 +173,7 @@ onMounted(async () => {
       <p v-else class="notice">{{ snapshot.record.ownership === 'created' ? '由 CFPanel 创建。' : '已由 CFPanel 接管。' }}{{ drifted ? '当前配置与记录不同，后续修改前应先核对差异。' : '' }}</p>
     </template>
     <div v-if="snapshot?.record" class="worker-adopt-form">
-      <button v-if="!release" class="quiet" type="button" :disabled="busy || !!snapshot.record.accessIntent || !!snapshot.record.domainIntent || !!snapshot.record.deleteIntent" @click="release = true"><Unlink :size="18"/>解除本机管理</button>
+      <button v-if="!release" class="quiet" type="button" :disabled="busy || rollbackPending || !!snapshot.record.accessIntent || !!snapshot.record.domainIntent || !!snapshot.record.deleteIntent" @click="release = true"><Unlink :size="18"/>解除本机管理</button>
       <form v-else class="form-stack" @submit.prevent="start('forget')">
         <p>仅移除本机管理记录，保留远端 Worker 和绑定资源。待核验的部署须先接管，或经远端完整列表确认不存在。</p>
         <label>输入完整名称确认解除<input v-model="releaseName" :disabled="busy" :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>

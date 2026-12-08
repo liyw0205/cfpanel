@@ -60,7 +60,7 @@ func ValidOrigin(raw string) bool {
 }
 
 func (c Config) Validate() error {
-	if c.SchemaVersion < 1 || c.SchemaVersion > 23 || c.Revision < 1 {
+	if c.SchemaVersion < 1 || c.SchemaVersion > 24 || c.Revision < 1 {
 		return errors.New("unsupported configuration schema or revision")
 	}
 	if net.ParseIP(c.Server.Bind) == nil || c.Server.Port < 1 || c.Server.Port > 65535 {

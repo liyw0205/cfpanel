@@ -199,6 +199,9 @@ func (m *Manager) DeleteWorker(ctx context.Context, id, name string, request Wor
 	if record == nil || record.Status != "ready" {
 		return result, ErrWorkerUnmanaged
 	}
+	if rollbackPending(record) {
+		return result, ErrRollbackPending
+	}
 	if record.DeleteIntent != nil {
 		return result, ErrDeletePending
 	}

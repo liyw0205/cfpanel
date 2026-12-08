@@ -31,6 +31,7 @@ export const taskNames: Record<string, string> = {
   'apps.worker.delete': '删除远端 Worker', 'apps.worker.deletion.continue': '继续 Worker 删除', 'apps.worker.deletion.refresh': '核对 Worker 删除状态', 'apps.worker.deletion.acknowledge': '接受 Worker 删除状态',
   'apps.pages.delete': '删除远端 Pages', 'apps.pages.deletion.refresh': '核对 Pages 删除状态', 'apps.pages.deletion.acknowledge': '接受 Pages 删除状态',
   'apps.worker.update': '更新 Worker 代码与变量',
+  'apps.worker.deployments.refresh': '刷新 Worker 云端部署', 'apps.worker.deployments.rollback': '回滚 Worker 版本', 'apps.worker.deployments.acknowledge': '接受 Worker 当前部署',
   'apps.worker.domains.refresh': '刷新 Worker 域名', 'apps.worker.zones.refresh': '刷新 Worker 区域',
   'apps.worker.domains.attach': '绑定 Worker 域名', 'apps.worker.domains.detach': '解除 Worker 域名', 'apps.worker.domains.acknowledge': '确认 Worker 域名状态',
   'apps.worker.routes.refresh': '刷新 Worker 路由', 'apps.worker.routes.create': '添加 Worker 路由', 'apps.worker.routes.update': '修改 Worker 路由', 'apps.worker.routes.delete': '删除 Worker 路由', 'apps.worker.routes.acknowledge': '确认 Worker 路由状态',
@@ -64,6 +65,7 @@ const successMessages: Record<string, string> = {
   'apps.worker.delete': 'Worker 删除并核验成功，快照与 KV/D1/R2 数据保留', 'apps.worker.deletion.continue': 'Worker 剩余删除步骤完成并核验成功，快照与数据资源保留', 'apps.worker.deletion.refresh': 'Worker 删除范围与状态读取成功', 'apps.worker.deletion.acknowledge': '当前状态接受成功，未重复删除',
   'apps.pages.delete': 'Pages 删除并核验成功，KV/D1/R2 数据保留', 'apps.pages.deletion.refresh': 'Pages 删除范围与状态读取成功', 'apps.pages.deletion.acknowledge': '当前 Pages 状态接受成功，未重复删除',
   'apps.worker.update': 'Worker 更新并核验成功',
+  'apps.worker.deployments.refresh': 'Worker 云端部署读取成功', 'apps.worker.deployments.rollback': 'Worker 版本回滚并核验成功', 'apps.worker.deployments.acknowledge': '当前部署接受成功，未重复回滚',
   'apps.worker.domains.refresh': 'Worker 域名刷新成功', 'apps.worker.zones.refresh': '可用区域刷新成功',
   'apps.worker.domains.attach': '域名绑定并核验成功', 'apps.worker.domains.detach': '域名解除成功，关联证书可能仍保留', 'apps.worker.domains.acknowledge': '当前域名状态确认成功',
   'apps.worker.routes.refresh': '路由刷新成功', 'apps.worker.routes.create': '路由添加并核验成功', 'apps.worker.routes.update': '路由修改并核验成功', 'apps.worker.routes.delete': '路由删除并核验成功', 'apps.worker.routes.acknowledge': '当前路由状态确认成功',
@@ -82,6 +84,7 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.result?.requiresSecretsConfirmation === true) return { kind: 'alert', message: '普通回滚已被拒绝，Secret 与目标版本不兼容。请在云端部署中核对后再次确认，未自动强制回滚。' }
   if (task.result?.associationsUnverified === true) return { kind: 'alert', message: '已接受 Worker 不存在的状态，未核验的关联需另行处理；未重复删除，详情见应用日志。' }
   if (task.result?.verifyRequired === true && task.result?.snapshotId && task.kind.startsWith('apps.worker.delet')) return { kind: 'alert', message: 'Worker 删除流程尚未完成，删除前快照已保存；请在删除页只读刷新或确认继续，详情见应用日志。' }
   if (task.result?.verifyRequired === true && task.result?.pagesVerified === true) return { kind: 'alert', message: 'Pages 域名操作已完成，DNS 尚未完成；请在域名页核验或明确继续，详情见应用日志。' }

@@ -66,6 +66,9 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 			if record.Provider == "workers" && record.Schema >= 9 && cfg.SchemaVersion < 23 {
 				return nil, backup.ErrInvalid
 			}
+			if record.Provider == "workers" && record.Schema >= 10 && cfg.SchemaVersion < 24 {
+				return nil, backup.ErrInvalid
+			}
 			if err != nil || cfg.SchemaVersion < 4 || record.Schema >= 2 && cfg.SchemaVersion < 5 || record.Schema >= 3 && cfg.SchemaVersion < 6 || record.Schema >= 4 && cfg.SchemaVersion < 7 || record.Schema >= 5 && cfg.SchemaVersion < 8 || record.Schema >= 6 && cfg.SchemaVersion < 9 || record.Schema >= 7 && cfg.SchemaVersion < 10 || record.Provider == "pages" && cfg.SchemaVersion < 12 || record.Schema >= 9 && cfg.SchemaVersion < 13 || record.Schema >= 10 && cfg.SchemaVersion < 14 || record.Schema >= 11 && cfg.SchemaVersion < 15 || record.Schema >= 12 && cfg.SchemaVersion < 16 || record.Schema >= 13 && cfg.SchemaVersion < 17 || record.Schema >= 14 && cfg.SchemaVersion < 18 || record.Schema >= 15 && cfg.SchemaVersion < 19 || record.AccountID != profileIdentities[record.ProfileID] {
 				return nil, backup.ErrInvalid
 			}

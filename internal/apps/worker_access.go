@@ -198,6 +198,9 @@ func (m *Manager) ChangeWorkerAccess(ctx context.Context, id, name, scope, actio
 	if record == nil || record.Status != "ready" {
 		return result, ErrWorkerUnmanaged
 	}
+	if rollbackPending(record) {
+		return result, ErrRollbackPending
+	}
 	if record.DomainIntent != nil {
 		return result, ErrDomainPending
 	}

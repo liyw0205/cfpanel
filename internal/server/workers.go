@@ -120,6 +120,10 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, parts []strin
 		s.workerHistoryAPI(w, r, parts)
 		return
 	}
+	if len(parts) >= 5 && parts[4] == "deployments" {
+		s.workerDeploymentsAPI(w, r, parts)
+		return
+	}
 	if len(parts) == 5 && (parts[4] == "edit" || parts[4] == "update") {
 		s.workerUpdateAPI(w, r, id, name, parts[4])
 		return

@@ -118,6 +118,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "worker_conflict", err.Error()
 	case errors.Is(err, apps.ErrDeletePending), errors.Is(err, cloudflareapi.ErrWorkerDeleteBlocked):
 		status, code, message = 409, "worker_delete_conflict", err.Error()
+	case errors.Is(err, apps.ErrRollbackPending), errors.Is(err, cloudflareapi.ErrWorkerDeploymentChanged), errors.Is(err, cloudflareapi.ErrWorkerRollbackSecrets):
+		status, code, message = 409, "worker_rollback_conflict", err.Error()
 	case errors.Is(err, apps.ErrAccessPending), errors.Is(err, cloudflareapi.ErrRouteConflict):
 		status, code, message = 409, "worker_access_conflict", err.Error()
 	case errors.Is(err, apps.ErrDomainPending), errors.Is(err, apps.ErrWorkerUnmanaged), errors.Is(err, cloudflareapi.ErrDomainConflict):

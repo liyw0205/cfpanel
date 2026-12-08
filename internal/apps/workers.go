@@ -33,27 +33,28 @@ var (
 func ValidFingerprint(value string) bool { return recordIDPattern.MatchString(value) }
 
 type Record struct {
-	Schema            int                 `json:"schema"`
-	ProfileID         string              `json:"profileId"`
-	AccountID         string              `json:"accountId"`
-	Provider          string              `json:"provider"`
-	Name              string              `json:"name"`
-	Ownership         string              `json:"ownership"`
-	Status            string              `json:"status,omitempty"`
-	TaskID            string              `json:"taskId,omitempty"`
-	Revision          int64               `json:"revision"`
-	Fingerprint       string              `json:"fingerprint"`
-	Intent            *WorkerIntent       `json:"intent,omitempty"`
-	DomainIntent      *WorkerDomainIntent `json:"domainIntent,omitempty"`
-	AccessIntent      *WorkerAccessIntent `json:"accessIntent,omitempty"`
-	DeleteIntent      *WorkerDeleteIntent `json:"deleteIntent,omitempty"`
-	Update            *WorkerUpdateState  `json:"update,omitempty"`
-	Pages             *PagesIntent        `json:"pages,omitempty"`
-	PagesDomainIntent *PagesDomainIntent  `json:"pagesDomainIntent,omitempty"`
-	PagesConfigIntent *PagesConfigIntent  `json:"pagesConfigIntent,omitempty"`
-	PagesDeleteIntent *PagesDeleteIntent  `json:"pagesDeleteIntent,omitempty"`
-	CreatedAt         time.Time           `json:"createdAt"`
-	UpdatedAt         time.Time           `json:"updatedAt"`
+	Schema            int                  `json:"schema"`
+	ProfileID         string               `json:"profileId"`
+	AccountID         string               `json:"accountId"`
+	Provider          string               `json:"provider"`
+	Name              string               `json:"name"`
+	Ownership         string               `json:"ownership"`
+	Status            string               `json:"status,omitempty"`
+	TaskID            string               `json:"taskId,omitempty"`
+	Revision          int64                `json:"revision"`
+	Fingerprint       string               `json:"fingerprint"`
+	Intent            *WorkerIntent        `json:"intent,omitempty"`
+	DomainIntent      *WorkerDomainIntent  `json:"domainIntent,omitempty"`
+	AccessIntent      *WorkerAccessIntent  `json:"accessIntent,omitempty"`
+	DeleteIntent      *WorkerDeleteIntent  `json:"deleteIntent,omitempty"`
+	Update            *WorkerUpdateState   `json:"update,omitempty"`
+	Rollback          *WorkerRollbackState `json:"rollback,omitempty"`
+	Pages             *PagesIntent         `json:"pages,omitempty"`
+	PagesDomainIntent *PagesDomainIntent   `json:"pagesDomainIntent,omitempty"`
+	PagesConfigIntent *PagesConfigIntent   `json:"pagesConfigIntent,omitempty"`
+	PagesDeleteIntent *PagesDeleteIntent   `json:"pagesDeleteIntent,omitempty"`
+	CreatedAt         time.Time            `json:"createdAt"`
+	UpdatedAt         time.Time            `json:"updatedAt"`
 }
 
 type WorkerIntent struct {
@@ -99,7 +100,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 9) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 10) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -159,6 +160,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && record.Update.Assets != nil && record.Schema < 8 {
+		return Record{}, ErrRecord
+	}
+	if record.Rollback != nil && (record.Schema < 10 || !validWorkerRollback(record.Rollback) || rollbackPending(&record) && (status != "ready" || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil)) {
 		return Record{}, ErrRecord
 	}
 	record.Status = status
@@ -275,6 +279,9 @@ func (m *Manager) ForgetWorker(ctx context.Context, id, name string, revision in
 	}
 	if record == nil || record.Revision != revision {
 		return ErrRevision
+	}
+	if rollbackPending(record) {
+		return ErrRollbackPending
 	}
 	if record.DomainIntent != nil {
 		return ErrDomainPending
@@ -439,6 +446,9 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 	if previous != nil && previous.DeleteIntent != nil {
 		return Record{}, ErrDeletePending
 	}
+	if rollbackPending(previous) {
+		return Record{}, ErrRollbackPending
+	}
 	snapshot, err := m.RefreshWorker(ctx, id, name)
 	if err != nil {
 		return Record{}, err
@@ -463,6 +473,9 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 		}
 		if previous != nil && previous.DeleteIntent != nil {
 			return ErrDeletePending
+		}
+		if rollbackPending(previous) {
+			return ErrRollbackPending
 		}
 		if previous != nil && previous.Status == "ready" {
 			if previous.AccessIntent != nil {
@@ -750,6 +763,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 		}
 		if record.Schema >= 9 && m.BeforeWorkerDeletePlan != nil {
 			if err := m.BeforeWorkerDeletePlan(); err != nil {
+				return err
+			}
+		}
+		if record.Schema >= 10 && m.BeforeWorkerRollback != nil {
+			if err := m.BeforeWorkerRollback(); err != nil {
 				return err
 			}
 		}

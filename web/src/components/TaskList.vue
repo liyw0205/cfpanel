@@ -85,6 +85,7 @@ Object.assign(phases, { checking_worker_name: '检查 Worker 名称', uploading_
 Object.assign(phases, { uploading_worker_assets: '上传 Worker 静态资源' })
 Object.assign(phases, { reading_worker_deletion: '读取 Worker 删除范围与状态', checking_worker_deletion: '核对 Worker 删除范围', saving_worker_deletion_snapshot: '保存删除前源码与配置快照', detaching_worker_domain: '解除 Worker 域名', detaching_worker_route: '解除 Worker 路由', deleting_worker: '删除 Worker', verifying_worker_deletion: '核验 Worker 删除结果', acknowledging_worker_deletion: '接受当前 Worker 删除状态' })
 Object.assign(phases, { checking_worker_update: '检查线上版本与配置', saving_worker_snapshot: '保存修改前的源码与配置快照', updating_worker: '更新 Worker 代码与变量', verifying_worker_update: '核验更新后的版本与配置' })
+Object.assign(phases, { reading_worker_deployments: '读取 Worker 云端部署', checking_worker_rollback: '检查回滚版本和当前部署', deploying_worker_version: '提交版本回滚', verifying_worker_rollback: '只读核验回滚部署', acknowledging_worker_rollback: '接受当前部署，不重试回滚' })
 Object.assign(phases, { reading_worker_domains: '读取 Worker 域名', reading_worker_zones: '读取可用区域', checking_worker_domain: '检查域名与区域', writing_worker_domain: '提交域名变更', verifying_worker_domain: '核验域名结果', acknowledging_worker_domains: '确认当前域名状态' })
 Object.assign(phases, { reading_worker_access: '读取路由或访问设置', checking_worker_access: '核对入口身份与状态', writing_worker_access: '提交入口变更', verifying_worker_access: '核验入口变更', acknowledging_worker_access: '确认当前入口状态' })
 Object.assign(phases, { restarting: '重启并恢复隧道', rollback: '正在回滚' })

@@ -16,7 +16,7 @@ import (
 )
 
 var ErrWorkerUpdateUnsupported = errors.New("当前 Worker 的代码或配置暂不能完整保留，未提交更新")
-var ErrWorkerVersionConflict = errors.New("Worker 有未部署版本、流量分配或版本变化，请先在 Cloudflare 确认当前部署")
+var ErrWorkerVersionConflict = errors.New("当前部署与最新上传版本不一致，可能存在未部署版本、回滚或流量分配；为避免继承错误配置，暂不支持编辑，请先确认当前部署")
 var ErrWorkerUpdateChanged = errors.New("Worker 代码或配置已经变化，请重新读取后确认更新")
 var workerVersionIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
