@@ -45,3 +45,39 @@ test('Pages editor protects unknown variables, duplicates and UTF-8 limits', () 
   draft.variables[1].value = '测'.repeat(5462)
   assert.match(validatePagesConfigDraft(draft), /16 KiB/)
 })
+
+test('Pages resource drafts emit only explicit bindings and preserve environment state', () => {
+  const source = { ...env, resources: [
+    { name: 'KV', type: 'kv_namespace', resource: 'b'.repeat(32), resourceEditable: true },
+    { name: 'BUCKET', type: 'r2_bucket', resource: 'old-bucket', jurisdiction: 'eu', resourceEditable: true },
+    { name: 'EXT', type: 'd1', resource: 'opaque', resourceEditable: false },
+  ] }
+  const draft = createPagesConfigDraft(source), other = createPagesConfigDraft(source)
+  draft.resources[0].action = 'delete'
+  draft.resources[1].action = 'set'
+  draft.resources[1].resource = 'new-bucket'
+  draft.resources[1].jurisdiction = ''
+  assert.deepEqual(pagesConfigChange(draft, 'production').resources, [
+    { name: 'KV', type: 'kv_namespace', action: 'delete' },
+    { name: 'BUCKET', type: 'r2_bucket', action: 'set', resource: 'new-bucket' },
+  ])
+  assert.equal(validatePagesConfigDraft(draft), '')
+  assert.equal(other.resources[0].action, 'keep')
+  assert.equal(source.resources[1].jurisdiction, 'eu')
+  draft.resources[2].action = 'delete'
+  assert.match(validatePagesConfigDraft(draft), /不可编辑/)
+})
+
+test('Pages resource names share the variable namespace and changes are bounded', () => {
+  const draft = createPagesConfigDraft(env)
+  const row = { name: 'KEEP', type: 'kv_namespace', resource: 'b'.repeat(32), jurisdiction: '', action: 'set', existing: false, editable: true }
+  draft.resources.push(row)
+  assert.match(validatePagesConfigDraft(draft), /重复/)
+  row.name = 'ADDED'
+  row.jurisdiction = 'eu'
+  assert.match(validatePagesConfigDraft(draft), /有效资源/)
+  row.jurisdiction = ''
+  assert.equal(validatePagesConfigDraft(draft), '')
+  draft.resources = Array.from({ length: 101 }, (_, index) => ({ ...row, name: `KV_${index}` }))
+  assert.match(validatePagesConfigDraft(draft), /100/)
+})

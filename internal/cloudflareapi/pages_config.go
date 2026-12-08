@@ -20,15 +20,16 @@ type PagesVariableChange struct {
 }
 
 type PagesConfigChange struct {
-	Environment        string                `json:"environment"`
-	Variables          []PagesVariableChange `json:"variables"`
-	CompatibilityDate  *string               `json:"compatibilityDate,omitempty"`
-	CompatibilityFlags *[]string             `json:"compatibilityFlags,omitempty"`
-	AlwaysUseLatest    *bool                 `json:"alwaysUseLatest,omitempty"`
+	Environment        string                 `json:"environment"`
+	Variables          []PagesVariableChange  `json:"variables"`
+	Resources          []WorkerResourceChange `json:"resources,omitempty"`
+	CompatibilityDate  *string                `json:"compatibilityDate,omitempty"`
+	CompatibilityFlags *[]string              `json:"compatibilityFlags,omitempty"`
+	AlwaysUseLatest    *bool                  `json:"alwaysUseLatest,omitempty"`
 }
 
 func ValidatePagesConfig(change PagesConfigChange) error {
-	if change.Environment != "production" && change.Environment != "preview" || len(change.Variables) > 100 || len(change.Variables) == 0 && change.CompatibilityDate == nil && change.CompatibilityFlags == nil && change.AlwaysUseLatest == nil {
+	if change.Environment != "production" && change.Environment != "preview" || len(change.Variables)+len(change.Resources) > 100 || len(change.Variables) == 0 && len(change.Resources) == 0 && change.CompatibilityDate == nil && change.CompatibilityFlags == nil && change.AlwaysUseLatest == nil {
 		return ErrPagesConfig
 	}
 	seen, size := map[string]bool{}, 0
@@ -45,6 +46,12 @@ func ValidatePagesConfig(change PagesConfigChange) error {
 		} else if item.Value != nil || item.Type != "" {
 			return ErrPagesConfig
 		}
+	}
+	for _, item := range change.Resources {
+		if !ValidWorkerBindingName(item.Name) || seen[item.Name] || !IsWorkerResource(item.Type) || item.Action != "set" && item.Action != "delete" || item.Action == "set" && !ValidResourceReference(item.Type, item.Resource, item.Jurisdiction) || item.Action == "delete" && (item.Resource != "" || item.Jurisdiction != "") {
+			return ErrPagesConfig
+		}
+		seen[item.Name] = true
 	}
 	if size > 128<<10 {
 		return ErrPagesConfig
@@ -87,11 +94,26 @@ func pagesConfigDocument(project PagesProject) (map[string]any, error) {
 }
 
 // Secret ciphertext/masks are not evidence of a submitted plaintext value.
-func pagesConfigDigest(document map[string]any) string {
+func pagesConfigDigest(document map[string]any, resources bool) string {
 	for _, config := range document["configs"].(map[string]any) {
 		env, ok := config.(map[string]any)
 		if !ok {
 			continue
+		}
+		if resources {
+			for _, key := range []string{"kv_namespaces", "d1_databases", "r2_buckets"} {
+				bindings, ok := env[key].(map[string]any)
+				if ok && len(bindings) == 0 {
+					delete(env, key)
+				}
+				if key == "r2_buckets" {
+					for _, raw := range bindings {
+						if fields, ok := raw.(map[string]any); ok && (fields["jurisdiction"] == nil || fields["jurisdiction"] == "" || fields["jurisdiction"] == "default") {
+							delete(fields, "jurisdiction")
+						}
+					}
+				}
+			}
 		}
 		vars, _ := env["env_vars"].(map[string]any)
 		if env["always_use_latest_compatibility_date"] == true {
@@ -109,12 +131,12 @@ func pagesConfigDigest(document map[string]any) string {
 	return workerDigest(document)
 }
 
-func PagesConfigFingerprint(project PagesProject) string {
+func PagesConfigFingerprint(project PagesProject, resources ...bool) string {
 	document, err := pagesConfigDocument(project)
 	if err != nil {
 		return ""
 	}
-	return pagesConfigDigest(document)
+	return pagesConfigDigest(document, len(resources) > 0 && resources[0])
 }
 
 func PagesConfigView(project PagesProject) PagesProject {
@@ -144,9 +166,11 @@ func PagesConfigView(project PagesProject) PagesProject {
 }
 
 type PagesConfigPlan struct {
-	Fingerprint string
-	SecretWrite bool
-	body        map[string]any
+	Fingerprint   string
+	SecretWrite   bool
+	ResourceWrite bool
+	Resources     []UploadBinding
+	body          map[string]any
 }
 
 func PlanPagesConfig(project PagesProject, change PagesConfigChange) (PagesConfigPlan, error) {
@@ -167,7 +191,7 @@ func PlanPagesConfig(project PagesProject, change PagesConfigChange) (PagesConfi
 			return PagesConfigPlan{}, ErrPagesConfig
 		}
 	}
-	if env.WranglerManaged && (change.CompatibilityDate != nil || change.CompatibilityFlags != nil || change.AlwaysUseLatest != nil) {
+	if env.WranglerManaged && (len(change.Resources) > 0 || change.CompatibilityDate != nil || change.CompatibilityFlags != nil || change.AlwaysUseLatest != nil) {
 		return PagesConfigPlan{}, ErrPagesConfig
 	}
 	patch, variables := map[string]any{}, map[string]any{}
@@ -185,15 +209,8 @@ func PlanPagesConfig(project PagesProject, change PagesConfigChange) (PagesConfi
 		if exists && !previous.Editable || !exists && item.Action == "delete" || env.WranglerManaged && item.Action == "set" && item.Type != "secret_text" {
 			return PagesConfigPlan{}, ErrPagesConfig
 		}
-		if !exists {
-			for key, raw := range config {
-				if key == "env_vars" {
-					continue
-				}
-				if bindings, ok := raw.(map[string]any); ok && bindings[item.Name] != nil {
-					return PagesConfigPlan{}, ErrPagesConfig
-				}
-			}
+		if pagesBindingConflict(config, "env_vars", item.Name) {
+			return PagesConfigPlan{}, ErrPagesConfig
 		}
 		if item.Action == "delete" {
 			variables[item.Name] = nil
@@ -207,6 +224,38 @@ func PlanPagesConfig(project PagesProject, change PagesConfigChange) (PagesConfi
 	if len(variables) > 0 {
 		patch["env_vars"], config["env_vars"] = variables, vars
 	}
+	resources := map[string]WorkerBinding{}
+	for _, item := range env.Resources {
+		resources[item.Name] = item
+	}
+	for _, item := range change.Resources {
+		key := pagesResourceKey(item.Type)
+		previous, exists := resources[item.Name]
+		if exists && (!previous.ResourceEditable || previous.Type != item.Type) || !exists && item.Action == "delete" || pagesBindingConflict(config, key, item.Name) {
+			return PagesConfigPlan{}, ErrPagesConfig
+		}
+		bindings, ok := config[key].(map[string]any)
+		if !ok {
+			if config[key] != nil {
+				return PagesConfigPlan{}, ErrPagesConfig
+			}
+			bindings = map[string]any{}
+		}
+		changes, _ := patch[key].(map[string]any)
+		if changes == nil {
+			changes = map[string]any{}
+		}
+		if item.Action == "delete" {
+			changes[item.Name] = nil
+			delete(bindings, item.Name)
+		} else {
+			fields := pagesResourceFields(item)
+			changes[item.Name], bindings[item.Name] = fields, pagesResourceFields(item)
+			plan.Resources = append(plan.Resources, UploadBinding{Name: item.Name, Type: item.Type, Resource: item.Resource, Jurisdiction: item.Jurisdiction})
+		}
+		patch[key], config[key] = changes, bindings
+	}
+	plan.ResourceWrite = len(change.Resources) > 0
 	if change.CompatibilityDate != nil {
 		patch["compatibility_date"], config["compatibility_date"] = *change.CompatibilityDate, *change.CompatibilityDate
 	}
@@ -220,7 +269,7 @@ func PlanPagesConfig(project PagesProject, change PagesConfigChange) (PagesConfi
 		patch["wrangler_config_hash"] = value
 	}
 	plan.body = map[string]any{"deployment_configs": map[string]any{change.Environment: patch}}
-	plan.Fingerprint = pagesConfigDigest(document)
+	plan.Fingerprint = pagesConfigDigest(document, plan.ResourceWrite)
 	return plan, nil
 }
 

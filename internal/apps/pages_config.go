@@ -21,13 +21,14 @@ func (m *Manager) CachedPagesConfig(id, name string) (PagesSnapshot, error) {
 }
 
 type PagesConfigIntent struct {
-	ProjectID   string    `json:"projectId"`
-	Environment string    `json:"environment"`
-	Fingerprint string    `json:"fingerprint"`
-	SecretWrite bool      `json:"secretWrite"`
-	Accepted    bool      `json:"accepted"`
-	TaskID      string    `json:"taskId"`
-	StartedAt   time.Time `json:"startedAt"`
+	ProjectID     string    `json:"projectId"`
+	Environment   string    `json:"environment"`
+	Fingerprint   string    `json:"fingerprint"`
+	SecretWrite   bool      `json:"secretWrite"`
+	ResourceWrite bool      `json:"resourceWrite,omitempty"`
+	Accepted      bool      `json:"accepted"`
+	TaskID        string    `json:"taskId"`
+	StartedAt     time.Time `json:"startedAt"`
 }
 
 func validPagesConfigIntent(intent *PagesConfigIntent) bool {
@@ -80,8 +81,26 @@ func (m *Manager) ChangePagesConfig(ctx context.Context, id, name string, reques
 	if err != nil {
 		return result, err
 	}
+	if len(plan.Resources) > 0 {
+		if err := run.Phase("checking_pages_resources", true); err != nil {
+			return result, err
+		}
+		if err := m.Client.VerifyWorkerResources(ctx, credential.Token, profile.AccountID, plan.Resources); err != nil {
+			return result, err
+		}
+		current, err := m.Client.ReadPagesProject(ctx, credential.Token, profile.AccountID, name)
+		if err != nil {
+			return result, err
+		}
+		if current.ID != project.ID || current.Fingerprint != project.Fingerprint {
+			return result, ErrPagesDrift
+		}
+	}
 	record.Schema = max(record.Schema, 10)
-	record.PagesConfigIntent = &PagesConfigIntent{ProjectID: project.ID, Environment: request.Environment, Fingerprint: plan.Fingerprint, SecretWrite: plan.SecretWrite, TaskID: run.ID(), StartedAt: time.Now().UTC()}
+	if plan.ResourceWrite {
+		record.Schema = max(record.Schema, 11)
+	}
+	record.PagesConfigIntent = &PagesConfigIntent{ProjectID: project.ID, Environment: request.Environment, Fingerprint: plan.Fingerprint, SecretWrite: plan.SecretWrite, ResourceWrite: plan.ResourceWrite, TaskID: run.ID(), StartedAt: time.Now().UTC()}
 	if err := run.Phase("writing_pages_config", false); err != nil {
 		return result, err
 	}

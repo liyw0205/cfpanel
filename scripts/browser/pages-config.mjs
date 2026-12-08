@@ -4,17 +4,28 @@ export default async function pagesConfig(page, { baseURL = 'http://127.0.0.1:19
   view.setDefaultTimeout(8000);
   view.on('pageerror', error => errors.push(error.message));
   const name = 'fixture-pages', now = new Date().toISOString(), check = (ok, why) => { if (!ok) throw Error(why); };
-  const env = variables => ({ compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat'], variables, bindingCounts: { kv_namespaces: 1 }, wranglerManaged: false });
+  const env = (variables, resources = []) => ({ compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat'], variables, resources, bindingCounts: { kv_namespaces: 1 }, wranglerManaged: false });
   const project = { id: 'project-1', name, productionBranch: 'main', source: 'direct_upload', domains: ['fixture.pages.dev'], hasFunctions: false, functionsKnown: true, fingerprint: 'f'.repeat(64), environments: {
     production: env([{ name: 'PROD', type: 'plain_text', value: 'production-original', editable: true }]),
-    preview: env([{ name: 'KEEP', type: 'plain_text', value: 'preview-original', editable: true }, { name: 'SECRET', type: 'secret_text', editable: true }, { name: 'EXT', type: 'extension', editable: false }]),
+    preview: env([{ name: 'KEEP', type: 'plain_text', value: 'preview-original', editable: true }, { name: 'SECRET', type: 'secret_text', editable: true }, { name: 'EXT', type: 'extension', editable: false }], [
+      { name: 'KV', type: 'kv_namespace', resource: 'b'.repeat(32), resourceEditable: true },
+      { name: 'BUCKET', type: 'r2_bucket', resource: 'old-bucket', jurisdiction: 'eu', resourceEditable: true },
+      { name: 'EXT_KV', type: 'kv_namespace', resource: 'opaque', resourceEditable: false },
+    ]),
   } };
   let record = { profileId: 'legacy', accountId: 'a'.repeat(32), provider: 'pages', name, ownership: 'adopted', status: 'ready', revision: 1, pages: { kind: 'adopt', projectId: project.id, productionBranch: 'main' } };
   let sequence = 0, queued = true, lost = false, failRefresh = false, configMiss = true, tasks = [];
+  const resourceReads = [];
   await view.route('**/api/**', async route => {
     const request = route.request(), path = request.url().split('/api/')[1].split('?')[0];
     const send = (value, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) });
     if (request.method() === 'GET') {
+      if (path.endsWith('/resources')) {
+        const query = await view.evaluate(url => Object.fromEntries(new URL(url).searchParams), request.url()), type = query.type, jurisdiction = query.jurisdiction || '';
+        resourceReads.push({ type, jurisdiction });
+        const id = { kv_namespace: 'b'.repeat(32), d1: '445e2955-951a-43f8-a35b-a4d0c8138f63', r2_bucket: 'fixture-bucket' }[type];
+        return send({ items: [{ type, id, name: '测试资源', jurisdiction }] });
+      }
       if (path.endsWith('/domains')) return send({ items: [], record, checkedAt: now, cacheMiss: false, stale: false });
       if (path.endsWith('/config') && configMiss) return send({ record, cacheMiss: true, stale: true });
       if (path.endsWith('/config') || path.endsWith(`/${name}`)) return send({ project, record, checkedAt: now, cacheMiss: false, stale: false });
@@ -30,6 +41,10 @@ export default async function pagesConfig(page, { baseURL = 'http://127.0.0.1:19
       for (const item of body.variables) {
         selected.variables = selected.variables.filter(value => value.name !== item.name);
         if (item.action === 'set') selected.variables.push({ name: item.name, type: item.type, ...(item.type === 'plain_text' ? { value: item.value } : {}), editable: true });
+      }
+      for (const item of body.resources || []) {
+        selected.resources = selected.resources.filter(value => value.name !== item.name);
+        if (item.action === 'set') selected.resources.push({ name: item.name, type: item.type, resource: item.resource, jurisdiction: item.jurisdiction || '', resourceEditable: true });
       }
       if (body.compatibilityDate) selected.compatibilityDate = body.compatibilityDate;
       if (body.compatibilityFlags) selected.compatibilityFlags = body.compatibilityFlags;
@@ -67,19 +82,31 @@ export default async function pagesConfig(page, { baseURL = 'http://127.0.0.1:19
     await view.getByLabel('修改兼容设置', { exact: true }).check();
     await view.getByLabel('兼容日期', { exact: true }).fill('2026-12-07');
     await view.getByLabel('兼容标记', { exact: true }).fill('');
+    const resources = view.locator('.resource-binding-row');
+    check(await resources.nth(2).getByLabel('操作', { exact: true }).isDisabled(), 'Extended resource editable');
+    await resources.nth(0).getByLabel('操作', { exact: true }).selectOption('delete');
+    await resources.nth(1).getByLabel('操作', { exact: true }).selectOption('set');
+    await resources.nth(1).getByLabel('R2 管辖区域', { exact: true }).selectOption('');
+    await resources.nth(1).getByLabel('选择资源', { exact: true }).selectOption('fixture-bucket');
+    await view.getByRole('button', { name: '添加资源绑定', exact: true }).click();
+    await resources.nth(3).getByLabel('绑定名称', { exact: true }).fill('DB');
+    await resources.nth(3).getByLabel('资源类型', { exact: true }).selectOption('d1');
+    await resources.nth(3).getByLabel('选择资源', { exact: true }).selectOption('445e2955-951a-43f8-a35b-a4d0c8138f63');
     await view.getByRole('group', { name: '配置环境' }).getByRole('button', { name: '生产', exact: true }).click();
     check(await rows.nth(0).getByLabel('变量名称', { exact: true }).inputValue() === 'PROD', 'Environment not switched');
+    check(await resources.count() === 0, 'Preview resources leaked into production draft');
     await rows.nth(0).getByLabel('变量操作', { exact: true }).selectOption('set');
     await rows.nth(0).getByLabel('新值', { exact: true }).fill('production-draft');
     await view.getByRole('group', { name: '配置环境' }).getByRole('button', { name: '预览', exact: true }).click();
     check(await rows.nth(1).getByLabel('新值', { exact: true }).inputValue() === 'fixture-secret', 'Switch erased environment draft');
+    check(await resources.nth(3).getByLabel('绑定名称', { exact: true }).inputValue() === 'DB', 'Switch erased resource draft');
     check(await view.getByRole('button', { name: '保存预览配置', exact: true }).isDisabled(), 'Save without name confirmation');
     for (const width of [1280, 390]) {
       await view.setViewportSize({ width, height: 900 });
       await view.getByRole('button', { name: '保存预览配置', exact: true }).scrollIntoViewIfNeeded();
       const size = await view.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth }));
       check(size.scroll <= size.width, `Horizontal overflow at ${width}`); sizes.push(size);
-      if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/v024-pages-config-${width}.png` });
+      if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/v025-pages-config-${width}.png` });
     }
     await view.getByLabel('输入完整项目名称确认保存', { exact: true }).fill(name);
     await view.getByRole('button', { name: '保存预览配置', exact: true }).click();
@@ -87,6 +114,7 @@ export default async function pagesConfig(page, { baseURL = 'http://127.0.0.1:19
     check(await view.getByRole('tab', { name: '域名', exact: true }).isDisabled(), 'Queued write did not lock competing controls');
     const first = calls.find(item => item.action === 'save');
     check(first.body.environment === 'preview' && first.body.variables.length === 2 && !first.body.variables.some(item => ['KEEP', 'EXT', 'PROD'].includes(item.name)) && first.body.compatibilityFlags.length === 0, 'PATCH did not isolate changes');
+    check(first.body.resources.length === 3 && first.body.resources[0].action === 'delete' && first.body.resources[1].jurisdiction === undefined && !first.body.resources.some(item => item.name === 'EXT_KV'), 'Resource change not isolated');
     tasks[0] = { ...tasks[0], state: 'succeeded' };
     await view.evaluate(tasks => { window.__pagesConfigState.tasks = tasks; }, tasks);
     await view.getByText('配置已保存，新部署后生效；现有部署未改变。', { exact: true }).waitFor();
@@ -121,6 +149,6 @@ export default async function pagesConfig(page, { baseURL = 'http://127.0.0.1:19
     await view.getByText(/Secret 提交响应未确认/).waitFor({ state: 'hidden' });
     check(calls.filter(item => item.action === 'save').length === count, 'Acknowledgement replayed Secret');
     check(errors.length === 0, errors.join('\n'));
-    return { calls: calls.map(item => item.action), sizes, errors };
+    return { calls: calls.map(item => item.action), resourceReads, sizes, errors };
   } finally { await context.close(); }
 }

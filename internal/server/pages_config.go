@@ -60,7 +60,7 @@ func (s *Server) pagesConfigAPI(w http.ResponseWriter, r *http.Request, parts []
 	for _, item := range body.Variables {
 		variables = append(variables, map[string]string{"name": item.Name, "type": item.Type, "action": item.Action})
 	}
-	params := map[string]any{"name": name, "environment": body.Environment, "revision": body.Revision, "variables": variables}
+	params := map[string]any{"name": name, "environment": body.Environment, "revision": body.Revision, "variables": variables, "resources": body.Resources}
 	s.startTask(w, r, "apps.pages.config.save", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()

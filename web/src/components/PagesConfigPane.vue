@@ -5,6 +5,7 @@ import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import { createPagesConfigDraft, pagesConfigChange, validatePagesConfigDraft } from '../pagesConfig.mjs'
+import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import type { PagesConfigDraft, PagesSnapshot } from '../appTypes'
 import type { Task } from '../types'
 
@@ -13,12 +14,13 @@ const emit = defineEmits<{ changed: [task?: Task, message?: string]; busy: [valu
 const snapshot = ref<PagesSnapshot>(), environment = ref('preview'), drafts = ref<Record<string, PagesConfigDraft>>({})
 const reading = ref(false), submitting = ref(false), pending = ref(false), failed = ref(false), taskId = ref('')
 const confirmation = ref(''), accepting = ref(false), acknowledged = ref(false), saved = ref(false)
+const resourcesValid = ref(true)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
 const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value)
 const record = computed(() => snapshot.value?.record), unresolved = computed(() => record.value?.pagesConfigIntent)
 const env = computed(() => snapshot.value?.project?.environments[environment.value]), draft = computed(() => drafts.value[environment.value])
 const editable = computed(() => record.value && ['ready', 'failed'].includes(record.value.status || '') && !record.value.pagesDomainIntent && !unresolved.value)
-const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.value) : '正在读取配置')
+const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.value) || (!resourcesValid.value ? '请读取并选择当前账号的有效资源' : '') : '正在读取配置')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 let disposed = false
 const finished = new Set<string>(), controller = new AbortController()
@@ -82,7 +84,7 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
       <form v-else class="form-stack" @submit.prevent="start('acknowledge')"><label class="check-label"><input v-model="acknowledged" type="checkbox" :disabled="busy"/>已核对远端配置，接受当前状态，不重新提交变更</label><label>输入 Pages 名称确认<input v-model="confirmation" :placeholder="projectName" :disabled="busy" autocomplete="off" spellcheck="false"/></label><button class="primary" :disabled="busy || !acknowledged || confirmation !== projectName"><Check :size="18"/>确认当前配置</button></form>
     </template>
     <form v-if="draft && env" class="form-stack" @submit.prevent="start('save')"><fieldset class="settings-fields form-stack" :disabled="busy || !editable">
-      <p v-if="env.wranglerManaged" class="meta">Wrangler 管理的环境：兼容设置和普通变量保持原样，仅 Secret 可修改。</p>
+      <p v-if="env.wranglerManaged" class="meta">Wrangler 管理的环境：兼容设置、普通变量和资源绑定保持原样，仅 Secret 可修改。</p>
       <label v-if="!env.wranglerManaged" class="check-label"><input v-model="draft.editCompatibility" type="checkbox"/>修改兼容设置</label>
       <div v-if="draft.editCompatibility" class="form-stack"><label class="check-label"><input v-model="draft.alwaysUseLatest" type="checkbox"/>自动使用最新兼容日期</label><label>兼容日期<input v-model="draft.compatibilityDate" type="date" :disabled="draft.alwaysUseLatest" :required="!draft.alwaysUseLatest"/></label><label>兼容标记<input v-model="draft.compatibilityFlags" placeholder="nodejs_compat" autocomplete="off" spellcheck="false"/></label></div>
       <div class="section-title"><h3 class="subsection-title">变量与 Secret</h3><button type="button" class="quiet" :disabled="draft.variables.length >= 100" @click="add"><Plus :size="17"/>添加变量</button></div>
@@ -95,6 +97,7 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
         <p v-else class="pages-variable-value meta">{{ row.action === 'delete' ? '将删除此变量' : row.type === 'plain_text' ? row.value : row.type === 'secret_text' ? 'Secret 原值不可读取' : '扩展变量保持原样' }}</p>
       </div>
       <p v-if="!draft.variables.length" class="meta">没有环境变量</p>
+      <WorkerResourceBindings v-model="draft.resources" :account-id="accountId" :disabled="busy || !editable || env.wranglerManaged" @valid="resourcesValid = $event"/>
       <label>输入完整项目名称确认保存<input v-model="confirmation" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
       <div class="form-actions"><button class="primary" :disabled="!!validation || confirmation !== projectName"><Save :size="18"/>保存{{ environment === 'production' ? '生产' : '预览' }}配置</button></div>
       <p v-if="validation && validation !== '未选择配置变更'" class="meta">{{ validation }}</p>

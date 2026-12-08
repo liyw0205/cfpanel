@@ -276,14 +276,18 @@ URI 请求示例：
 | 接口 | 请求与结果 |
 | --- | --- |
 | `GET .../config` | 返回缓存 `PagesSnapshot`；仅此编辑接口返回普通变量的 value，不返回 Secret 值；cacheMiss 时先提交 refresh |
-| `POST .../config` | `confirmName`、`revision`、当前项目 `fingerprint`、`environment`（production/preview）、`variables` 差量及可选兼容设置，返回 `202 Task` |
+| `POST .../config` | `confirmName`、`revision`、当前项目 `fingerprint`、`environment`（production/preview）、`variables`/`resources` 差量及可选兼容设置，返回 `202 Task` |
 | `POST .../config/acknowledge` | `confirmName`、`revision`、当前项目 `fingerprint`；只读检查相同 Project ID，接受当前配置并解除保护，不重发 PATCH |
 
-变量差量为 `{name, action: "set", type: "plain_text"或"secret_text", value: "..."}` 或 `{name, action: "delete"}`。保留变量不提交；删除不可携带 type/value，set 必须包含 value，允许空字符串。单次最多 100 个变量、每值 16 KiB UTF-8、总值 128 KiB，请求上限 256 KiB；名称需有效且无重复/绑定冲突，未知类型或扩展字段禁止覆盖。
+变量差量为 `{name, action: "set", type: "plain_text"或"secret_text", value: "..."}` 或 `{name, action: "delete"}`。保留变量不提交；删除不可携带 type/value，set 必须包含 value，允许空字符串。单次最多修改 100 个变量及资源绑定、每值 16 KiB UTF-8、总值 128 KiB，请求上限 256 KiB；名称需有效且无重复/绑定冲突，未知类型或扩展字段禁止覆盖。
+
+可选资源差量 `resources` 为 `{name, action: "set", type: "kv_namespace"或"d1"或"r2_bucket", resource, jurisdiction?}` 或 `{name, action: "delete", type}`。删除不携带 resource/jurisdiction；不改变已有绑定类型，不覆盖额外字段。环境包含 `resources` 元数据（name、type、resource、jurisdiction、resourceEditable），不含资源内容。选择器复用 `GET /api/apps/accounts/{id}/resources?type=...&jurisdiction=...`；保存前按账号验证显式选择的资源，再检查项目指纹。KV 使用 namespace_id，D1 使用 id，R2 使用 name/jurisdiction；解绑对应键为 null，默认 R2 区域显式写 jurisdiction null。未提交绑定不重写。
 
 可选 `compatibilityDate` 是合法日期，`compatibilityFlags` 为最多 32 个不同标记，空数组明确清空，`alwaysUseLatest` 为布尔值；未提交的字段保持原样。环境摘要包含 `alwaysUseLatest`、`wranglerManaged` 和变量 `editable`。Wrangler 管理环境仅允许 Secret 编辑，PATCH 保留当前环境 wrangler_config_hash。自动最新日期下回读日期自然推进不视为配置漂移。
 
 写入前保存 config schema 14 / Pages record 10，独立 `pagesConfigIntent` 包含 projectId、environment、配置 fingerprint、secretWrite、accepted、taskId、startedAt，不含变量值或 Secret 摘要。PATCH 仅提交一个环境的差量，删除变量使用对应键 null；完整回读证明其他环境/资源/未知配置保留。Secret 值和掩码不参与核验摘要，Secret 写入需已接受的提交响应才能自动结束保护，否则必须明确接受。普通文本可通过完整回读只读恢复。
+
+首次资源变更保存 config schema 15 / Pages record 11，意图新增 `resourceWrite: true`。资源核验摘要兼容空集合省略和默认 R2 区域 null/空/省略；旧 record 10 摘要维持原算法。资源未知结果通过完整回读恢复，不重发 PATCH；若同时提交 Secret，仍要求明确接受响应。升级后的记录受备份格式检查及跨功能门禁保护。
 
 成功结果含 `configSaved: true`、`requiresDeployment: true`、`deploymentCreated: false`；不发起新部署。不确定为 partial + verifyRequired，阻止部署、域名变更、重新接管及解除本机管理。任务 kind 为 `apps.pages.config.save/acknowledge`，输入值不进入任务参数/结果；配置记录纳入备份，恢复不重放远端写入。
 

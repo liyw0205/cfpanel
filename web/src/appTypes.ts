@@ -45,9 +45,10 @@ export type PagesDeployment = { id: string; environment: string; url: string; cr
 export type PagesProject = {
   id: string; name: string; productionBranch: string; createdAt: string; domains: string[]; subdomain?: string; source: string; fingerprint: string; deployment?: PagesDeployment
   hasFunctions: boolean; functionsKnown: boolean
-  environments: Record<string, { compatibilityDate?: string; compatibilityFlags: string[]; alwaysUseLatest?: boolean; wranglerManaged?: boolean; variables: { name: string; type: string; value?: string; editable?: boolean }[]; bindingCounts: Record<string, number> }>
+  environments: Record<string, { compatibilityDate?: string; compatibilityFlags: string[]; alwaysUseLatest?: boolean; wranglerManaged?: boolean; variables: { name: string; type: string; value?: string; editable?: boolean }[]; resources?: WorkerBinding[]; bindingCounts: Record<string, number> }>
 }
 export type PagesConfigDraft = {
+  resources: WorkerResourceRow[]
   variables: { name: string; type: string; value: string; action: 'keep' | 'set' | 'delete'; existing: boolean; editable?: boolean }[]
   editCompatibility: boolean; compatibilityDate: string; compatibilityFlags: string; alwaysUseLatest: boolean
 }
