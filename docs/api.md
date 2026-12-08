@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.22.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.38.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -247,7 +247,21 @@ URI 请求示例：
 
 `record.deleteIntent.plan` 保存 detach、snapshotId、Worker/凭据摘要、stage（ready/submitted）与最多 100 个具体步骤，每步为 ready/submitted/verified；写前核对并持久化状态，域名→路由→Worker，明确拒绝可确认继续，未知结果不重放。部分完成返回 `partial`、`verifyRequired: true`、snapshotId、关联进度；其他修改和解除本机管理被锁定。只读核验不会按名称删除新建的同名 Worker。成功删除并完整列表核验返回 `deleted: true`、`verified: true`、snapshotId；刷新/接受返回 `remoteChanged: false`，其中 `deleted: true` 仅表示远端不存在且本机记录已清理。接受未确认关联返回 `associationsUnverified: true`，不声称关联清理成功。
 
-全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建/删除尚未开放。
+全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建见下节；资源删除与内容管理尚未开放。
+
+### KV、D1、R2 新建
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/apps/accounts/{id}/resources` | `provider`（workers/pages）、`type`（kv_namespace/d1/r2_bucket）、`name`、`jurisdiction`、等于 name 的 `confirmName`；返回新建任务 |
+| `GET /api/apps/accounts/{id}/resources/intents` | 当前固定账号的持久待核验操作，不含 Token |
+| `POST /api/apps/accounts/{id}/resources/resolve` | `intentId`、等于资源名称的 `confirmName`、可选 `resourceId` 或 `abandon: true`；返回只读核验/明确接受/放弃任务 |
+
+KV 名称最多 256 UTF-8 字节；D1 为 1 至 64 位字母、数字、下划线或连字符，以字母或数字开头；R2 为 3 至 63 位小写字母、数字或连字符，以字母或数字开头和结尾。只有 R2 接受当前支持的管辖区域，其他类型 jurisdiction 必须为空。按 provider 选择有效 Token，资源读取与编辑权限分别由实际请求证明。
+
+写前保存 config schema 25 与每账号 `resource-create-intents.json`，最多 32 条未决意图；完整列表预检同名、固定账号/有效凭据写前守卫，每次仅一次 POST。成功返回 `resourceVerified: true` 和 `resource`，尚未部署应用；响应丢失或核验失败返回 `verifyRequired: true`、`intentId`。明确 API 拒绝解除保护；无 ID 的同名资源不自动认领。
+
+resolve 已保存 ID 时仅 GET 核验该 ID；无 ID 且未传 resourceId 时返回同名 `candidates` 并保持待核验，明确提交候选 ID 才核验并接受（`accepted: true`）。abandon 只删除本地意图（`abandoned: true`），不证明原创建失败、不删除云资源。journal 纳入 ZIP 验证/恢复/事务清理及面板更新关键文件，恢复不重放；当前未决时阻止覆盖恢复和删除账号。凭据可更换后在同固定账号核验。任务 `apps.resources.create/resolve` 归应用日志；不访问 KV 键值、D1 SQL 或 R2 对象内容。
 
 ### Workers 静态资源
 

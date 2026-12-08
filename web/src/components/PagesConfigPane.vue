@@ -15,8 +15,9 @@ const snapshot = ref<PagesSnapshot>(), environment = ref('preview'), drafts = re
 const reading = ref(false), submitting = ref(false), pending = ref(false), failed = ref(false), taskId = ref('')
 const confirmation = ref(''), accepting = ref(false), acknowledged = ref(false), saved = ref(false)
 const resourcesValid = ref(true)
+const resourcesBusy = ref(false)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
-const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value)
+const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value || resourcesBusy.value)
 const record = computed(() => snapshot.value?.record), unresolved = computed(() => record.value?.pagesConfigIntent)
 const env = computed(() => snapshot.value?.project?.environments[environment.value]), draft = computed(() => drafts.value[environment.value])
 const editable = computed(() => record.value && ['ready', 'failed'].includes(record.value.status || '') && !record.value.pagesDomainIntent && !record.value.pagesDeleteIntent && !unresolved.value)
@@ -24,7 +25,7 @@ const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.v
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 let disposed = false
 const finished = new Set<string>(), controller = new AbortController()
-watch(() => reading.value || submitting.value || pending.value, value => emit('busy', value), { immediate: true })
+watch(() => reading.value || submitting.value || pending.value || resourcesBusy.value, value => emit('busy', value), { immediate: true })
 watch(environment, () => { confirmation.value = ''; accepting.value = false; acknowledged.value = false })
 
 async function load() {
@@ -97,7 +98,7 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
         <p v-else class="pages-variable-value meta">{{ row.action === 'delete' ? '将删除此变量' : row.type === 'plain_text' ? row.value : row.type === 'secret_text' ? 'Secret 原值不可读取' : '扩展变量保持原样' }}</p>
       </div>
       <p v-if="!draft.variables.length" class="meta">没有环境变量</p>
-      <WorkerResourceBindings v-model="draft.resources" :account-id="accountId" provider="pages" :disabled="busy || !editable || env.wranglerManaged" @valid="resourcesValid = $event"/>
+      <WorkerResourceBindings v-model="draft.resources" :account-id="accountId" :tasks="tasks" provider="pages" :disabled="busy || !editable || env.wranglerManaged" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
       <label>输入完整项目名称确认保存<input v-model="confirmation" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
       <div class="form-actions"><button class="primary" :disabled="!!validation || confirmation !== projectName"><Save :size="18"/>保存{{ environment === 'production' ? '生产' : '预览' }}配置</button></div>
       <p v-if="validation && validation !== '未选择配置变更'" class="meta">{{ validation }}</p>

@@ -59,6 +59,7 @@ type Manager struct {
 	BeforeWorkerUpdate     func() error
 	BeforeWorkerBundle     func() error
 	BeforeWorkerResources  func() error
+	BeforeResourceCreate   func() error
 	BeforeWorkerAccess     func() error
 	BeforeWorkerDelete     func() error
 	BeforeWorkerDeletePlan func() error

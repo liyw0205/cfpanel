@@ -4,6 +4,17 @@ import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskF
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('resource creation distinguishes verified, unknown, accepted and abandoned results', () => {
+  for (const kind of ['apps.resources.create', 'apps.resources.resolve']) {
+    assert.equal(taskCategory(kind), 'applications');
+    const feedback = result => createTaskFeedbackTracker().accept(task('succeeded', kind, 'resource', { result }));
+    assert.match(feedback({ resourceVerified: true }).message, /尚未部署/);
+    assert.match(feedback({ resourceVerified: true, accepted: true }).message, /未重复创建/);
+    assert.equal(feedback({ verifyRequired: true }).kind, 'alert');
+    assert.match(feedback({ abandoned: true }).message, /数据未修改/);
+  }
+});
+
 test('automatic refreshes stay silent for every terminal state and event ordering', () => {
   for (const state of ['succeeded', 'failed', 'cancelled', 'interrupted']) {
     const tracker = createTaskFeedbackTracker();

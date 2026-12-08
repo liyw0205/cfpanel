@@ -23,10 +23,11 @@ const pending = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source'), bundleBusy = ref(false)
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] })
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
+const resourcesBusy = ref(false)
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
 const sourceValid = computed(() => sourceMode.value === 'source' ? !!source.value.trim() : !validateBundle(bundle.value))
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value || assetsBusy.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value)
 let finishedTask = ''
 let requestKey = '', requestBody = ''
 
@@ -118,7 +119,7 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; as
         <button class="icon-button quiet danger" type="button" title="移除变量" :aria-label="`移除第 ${index + 1} 个变量`" @click="bindings.splice(index, 1)"><Trash2 :size="18"/></button>
       </div>
       <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
-      <WorkerResourceBindings v-model="resources" :account-id="accountId" :disabled="busy" @valid="resourcesValid = $event"/>
+      <WorkerResourceBindings v-model="resources" :account-id="accountId" :tasks="tasks" :disabled="busy" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
       <div class="form-actions"><button class="primary" :disabled="busy || !resourcesValid || !assetsValid || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
     </fieldset></form>
   </EditorDialog>

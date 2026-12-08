@@ -113,6 +113,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeWorkerUpdate = func() error { return a.upgradeSchema(6) }
 	a.Apps.BeforeWorkerBundle = func() error { return a.upgradeSchema(7) }
 	a.Apps.BeforeWorkerResources = func() error { return a.upgradeSchema(8) }
+	a.Apps.BeforeResourceCreate = func() error { return a.upgradeSchema(25) }
 	a.Apps.BeforeWorkerAccess = func() error { return a.upgradeSchema(9) }
 	a.Apps.BeforeWorkerDelete = func() error { return a.upgradeSchema(10) }
 	a.Apps.BeforeWorkerHistory = func() error { return a.upgradeSchema(11) }

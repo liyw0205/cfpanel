@@ -55,6 +55,12 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	}
 	profileIdentities["legacy"] = legacyIdentity
 	for name, data := range normalized {
+		if apps.IsResourceCreatePath(name) {
+			file, err := apps.ParseResourceCreateFile(name, data)
+			if err != nil || cfg.SchemaVersion < 25 || file.AccountID != profileIdentities[file.ProfileID] {
+				return nil, backup.ErrInvalid
+			}
+		}
 		if apps.IsRecordPath(name) {
 			record, err := apps.ParseRecord(name, data)
 			if record.Provider == "workers" && record.Schema >= 8 && cfg.SchemaVersion < 21 {
@@ -109,6 +115,9 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 		return err
 	}
 	err = a.Tunnels.WithConfigurationRestore(ctx, func() error {
+		if err := a.Apps.HasPendingResourceCreates(); err != nil {
+			return err
+		}
 		if err := a.Accounts.HasAnyPendingDNSWrites(); err != nil {
 			return err
 		}
@@ -149,7 +158,7 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 			remove = append(remove, "cloudflare/remote.json", "cloudflare/dns.json")
 		}
 		for name := range old {
-			if apps.IsRecordPath(name) {
+			if apps.IsRecordPath(name) || apps.IsResourceCreatePath(name) {
 				remove = append(remove, name)
 			}
 			if files["cloudflare/accounts/registry.json"] != nil && strings.HasPrefix(name, "cloudflare/accounts/") && files[name] == nil {

@@ -224,6 +224,15 @@ func RecordFiles(s *store.Store, limit int) ([]string, error) {
 
 // CheckAccountUnused runs while the registry prevents adoption and account deletion.
 func (m *Manager) CheckAccountUnused(id string) error {
+	if profile, ok := m.Accounts.Profile(id); ok && profile.AccountID != "" {
+		file, err := m.resourceCreates(id)
+		if err != nil {
+			return err
+		}
+		if len(file.Items) > 0 {
+			return ErrResourceCreatePending
+		}
+	}
 	names, err := RecordFiles(m.Store, 1024)
 	if err != nil {
 		return err

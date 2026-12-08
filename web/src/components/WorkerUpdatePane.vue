@@ -24,11 +24,12 @@ const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = 
 const sourceMode = ref<'source' | 'bundle'>('source')
 const mode = ref<'source' | 'bindings' | 'resources' | 'assets' | 'compatibility'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
+const resourcesBusy = ref(false)
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
 const resourceChanges = computed(()=>resources.value.filter(row=>row.action!=='keep'))
 const fileInput = ref<HTMLInputElement>()
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value))
+const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
 const changed = computed(() => codeChanged.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value || compatibilityChanged.value)
@@ -194,7 +195,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <p v-if="!bindings.length" class="meta">没有环境变量或 Secret</p>
       <p v-if="resourceCount" class="meta">{{ resourceCount }} 项其他绑定保持原配置</p>
     </div>
-    <WorkerResourceBindings v-show="mode === 'resources'" v-model="resources" :account-id="accountId" :disabled="busy" @valid="resourcesValid = $event"/>
+    <WorkerResourceBindings v-show="mode === 'resources'" v-model="resources" :account-id="accountId" :tasks="tasks" :disabled="busy" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
     <WorkerAssetsInput v-show="mode === 'assets'" v-model="assets" :disabled="busy" :existing="state.worker.hasAssets" :existing-binding="state.worker.bindings.find(binding => binding.type === 'assets')?.name" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
     <div v-show="mode === 'compatibility'" class="form-stack worker-compatibility">
       <label class="check-label"><input v-model="editCompatibility" type="checkbox"/>修改兼容配置</label>

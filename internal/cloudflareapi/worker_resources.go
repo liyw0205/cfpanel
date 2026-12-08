@@ -1,6 +1,7 @@
 package cloudflareapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,60 @@ var ErrWorkerResource = errors.New("资源绑定无效或资源已变化，请�
 var ErrResourceListIncomplete = errors.New("资源列表未完整读取，请稍后重试")
 var databaseIDPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 var bucketNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`)
+var databaseNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+func ValidResourceName(kind, name string) bool {
+	if name != strings.TrimSpace(name) || !utf8.ValidString(name) {
+		return false
+	}
+	switch kind {
+	case "kv_namespace":
+		return len(name) > 0 && len(name) <= 256 && !strings.ContainsAny(name, "\x00\r\n\t")
+	case "d1":
+		return databaseNamePattern.MatchString(name)
+	case "r2_bucket":
+		return bucketNamePattern.MatchString(name)
+	}
+	return false
+}
+
+// Creation is one POST only; callers persist intent before entering this method.
+func (c *Client) CreateWorkerResource(ctx context.Context, token, accountID, kind, name, jurisdiction string) (WorkerResource, error) {
+	endpoint, err := resourceEndpoint(accountID, kind)
+	if err != nil || !ValidResourceScope(kind, jurisdiction) || !ValidResourceName(kind, name) {
+		return WorkerResource{}, ErrWorkerResource
+	}
+	field := "name"
+	if kind == "kv_namespace" {
+		field = "title"
+	}
+	body, _ := json.Marshal(map[string]string{field: name})
+	var raw resourceItem
+	if _, err := c.do(ctx, token, http.MethodPost, endpoint, "application/json", bytes.NewReader(body), resourceHeaders(kind, jurisdiction), &raw); err != nil {
+		return WorkerResource{}, err
+	}
+	item, err := raw.view(kind, jurisdiction)
+	if err != nil || item.Name != name {
+		return WorkerResource{}, &Error{Status: http.StatusOK, InvalidResponse: true}
+	}
+	return item, nil
+}
+
+func (c *Client) ReadWorkerResource(ctx context.Context, token, accountID, kind, resource, jurisdiction string) (WorkerResource, error) {
+	endpoint, err := resourceEndpoint(accountID, kind)
+	if err != nil || !ValidResourceReference(kind, resource, jurisdiction) {
+		return WorkerResource{}, ErrWorkerResource
+	}
+	var raw resourceItem
+	if _, err := c.do(ctx, token, http.MethodGet, endpoint+"/"+url.PathEscape(resource), "", nil, resourceHeaders(kind, jurisdiction), &raw); err != nil {
+		return WorkerResource{}, err
+	}
+	item, err := raw.view(kind, jurisdiction)
+	if err != nil || item.ID != resource {
+		return WorkerResource{}, ErrWorkerResource
+	}
+	return item, nil
+}
 
 type WorkerResource struct {
 	Type         string `json:"type"`

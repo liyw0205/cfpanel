@@ -17,6 +17,7 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'apps.resources.create': '新建云端资源', 'apps.resources.resolve': '核验云端资源',
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
   'apps.token.set': '设置独立 Token', 'apps.token.clear': '清除独立 Token', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
   'apps.worker.create': '创建 Worker', 'apps.worker.refresh': '读取 Worker 配置', 'apps.worker.adopt': '接管 Worker',
@@ -84,6 +85,11 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.kind.startsWith('apps.resources.')) {
+    if (task.result?.abandoned === true) return { kind: 'status', message: '本地核验已放弃，云端资源和数据未修改。' }
+    if (task.result?.resourceVerified === true) return { kind: 'status', message: task.result.accepted ? '所选资源已核验并接受，未重复创建。' : '资源创建并核验成功，尚未部署应用。' }
+    if (task.result?.verifyRequired === true) return { kind: 'alert', message: '资源新建结果仍待核验，请在新建资源浮窗查看；未重复创建，详情见应用日志。' }
+  }
   if (task.result?.requiresSecretsConfirmation === true) return { kind: 'alert', message: '普通回滚已被拒绝，Secret 与目标版本不兼容。请在云端部署中核对后再次确认，未自动强制回滚。' }
   if (task.result?.associationsUnverified === true) return { kind: 'alert', message: '已接受 Worker 不存在的状态，未核验的关联需另行处理；未重复删除，详情见应用日志。' }
   if (task.result?.verifyRequired === true && task.result?.snapshotId && task.kind.startsWith('apps.worker.delet')) return { kind: 'alert', message: 'Worker 删除流程尚未完成，删除前快照已保存；请在删除页只读刷新或确认继续，详情见应用日志。' }
