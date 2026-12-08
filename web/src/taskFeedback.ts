@@ -17,6 +17,7 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'apps.resources.d1.export': '导出 D1 数据库',
   'apps.resources.kv.write': '写入 KV 键值', 'apps.resources.kv.delete': '删除 KV 键', 'apps.resources.kv.import': '导入 KV 数据', 'apps.resources.kv.resolve': '核验 KV 数据变更',
   'apps.source.github': '导入 GitHub 源码',
   'apps.source.build': '源码独立构建',
@@ -58,6 +59,7 @@ export const taskNames: Record<string, string> = {
   'backup.create': '创建配置备份', 'backup.upload': '导入配置备份', 'backup.restore': '恢复配置备份',
 }
 const successMessages: Record<string, string> = {
+  'apps.resources.d1.export': 'D1 导出文件生成成功，可在 D1 内容中下载 SQL 文件',
   'apps.resources.register': '已有资源关联成功，未自动绑定或部署', 'apps.resources.preview': '资源引用扫描成功', 'apps.resources.delete': '云端资源删除并核验成功', 'apps.resources.verify': '资源删除状态核验成功', 'apps.resources.forget': '本机资源记录解除成功，云端资源与数据保留',
   'apps.source.github': 'GitHub 源码导入成功，已固定 Commit，尚未构建或部署',
   'apps.source.build': '源码构建与产物校验成功，尚未部署',

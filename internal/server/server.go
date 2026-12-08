@@ -92,6 +92,16 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, cloudflareapi.ErrD1Input):
+		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, cloudflareapi.ErrD1TableMissing):
+		status, code, message = 404, "d1_table_missing", err.Error()
+	case errors.Is(err, cloudflareapi.ErrD1ExportLimit):
+		status, code, message = 422, "d1_export_limit", err.Error()
+	case errors.Is(err, cloudflareapi.ErrD1Export), errors.Is(err, cloudflareapi.ErrD1Download):
+		status, code, message = 502, "d1_export_failed", err.Error()
+	case errors.Is(err, apps.ErrD1ExportPending):
+		status, code, message = 409, "d1_export_pending", err.Error()
 	case errors.Is(err, cloudflareapi.ErrKVInput):
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, cloudflareapi.ErrKVValueLimit), errors.Is(err, apps.ErrKVExportLimit):

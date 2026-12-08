@@ -9,6 +9,7 @@ import type { ManagedResource, ResourceDeletePreview, WorkerResource } from '../
 import EditorDialog from './EditorDialog.vue'
 import ResourceCreateDialog from './ResourceCreateDialog.vue'
 import ResourceKVPane from './ResourceKVPane.vue'
+import ResourceD1Pane from './ResourceD1Pane.vue'
 
 const props = defineProps<{ accountId: string; provider: 'workers' | 'pages'; tasks: Task[]; disabled?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string]; busy: [value: boolean] }>()
@@ -96,10 +97,11 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
 
 <template>
   <Teleport to="body">
-    <EditorDialog :title="contentOpen && entry ? `KV 内容 · ${entry.resource.name}` : '云端资源管理'" :busy="busy" wide @close="emit('close')">
+    <EditorDialog :title="contentOpen && entry ? `${entry.resource.type === 'd1' ? 'D1' : 'KV'} 内容 · ${entry.resource.name}` : '云端资源管理'" :busy="busy" wide @close="emit('close')">
       <div v-if="contentOpen && entry" class="form-stack">
         <div class="row"><button type="button" class="quiet" :disabled="busy" @click="contentOpen = false"><ArrowLeft :size="17"/>返回资源管理</button></div>
-        <ResourceKVPane :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
+        <ResourceD1Pane v-if="entry.resource.type === 'd1'" :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)"/>
+        <ResourceKVPane v-else :key="entry.id" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled" @busy="contentBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="load"/>
       </div>
       <div v-else class="form-stack resource-manager">
         <div class="section-title"><div class="tunnel-modes" role="tablist" aria-label="资源管理视图"><button role="tab" type="button" :aria-selected="mode === 'list'" :class="{selected:mode === 'list'}" :disabled="busy" @click="mode = 'list'; confirmation = ''">资源记录</button><button role="tab" type="button" :aria-selected="mode === 'register'" :class="{selected:mode === 'register'}" :disabled="busy" @click="mode = 'register'; selected = ''; confirmation = ''">关联已有资源</button></div><div class="row"><button type="button" class="quiet" :disabled="busy || disabled" @click="creating = true"><Plus :size="17"/>新建资源</button><button type="button" class="icon-button quiet" title="刷新资源记录" aria-label="刷新资源记录" :disabled="busy" @click="load"><RefreshCw :size="18"/></button></div></div>
@@ -109,6 +111,7 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
             <div class="section-title"><h3 class="subsection-title">{{ entry.resource.name }}</h3><button type="button" class="quiet" :disabled="busy || disabled || !!entry.deleteIntent" @click="start('preview')"><Eye :size="17"/>预览引用与删除</button></div>
             <p class="meta mono">{{ entry.resource.id }}</p>
             <div v-if="entry.resource.type === 'kv_namespace'" class="row"><button type="button" class="quiet" :disabled="busy || disabled || !!entry.deleteIntent" @click="contentOpen = true"><List :size="17"/>浏览 KV 内容</button></div>
+            <div v-if="entry.resource.type === 'd1'" class="row"><button type="button" class="quiet" :disabled="busy || !!entry.deleteIntent" @click="contentOpen = true"><List :size="17"/>浏览 D1 内容</button></div>
             <p v-if="entry.resource.createdAt" class="meta">云端创建时间 {{ new Date(entry.resource.createdAt).toLocaleString() }}</p>
             <template v-if="preview">
               <p class="meta">{{ preview.scanComplete ? 'Token 可见范围扫描完成' : '引用范围尚未完整核验' }} · {{ new Date(preview.checkedAt).toLocaleString() }}</p>

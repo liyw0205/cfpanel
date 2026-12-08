@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.45.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.46.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -175,6 +175,10 @@ URI 请求示例：
 | `POST /api/apps/worker-bundle/preview` | 已登录且通过 CSRF 的单文件 multipart，字段 `file`，最多 20 MiB ZIP；只在内存解析并返回 `WorkerBundle`，不保存文件或访问 Cloudflare |
 | `GET /api/apps/accounts/{id}/resources?type=kv_namespace&provider=pages` | provider 为 workers/pages，省略默认 workers；使用对应平台的有效 Token。type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`，不读取资源内容、不返回部分分页结果 |
 | `GET /api/apps/accounts/{id}/resources/managed` | 只读本机资源归属清单 `{ "items": [...] }`，包含本机 24 位十六进制 id、provider、ownership、资源元数据、revision 和可选 deleteIntent，不访问云端 |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/d1/tables` | revision、可选 offset（0至1000000），返回 items（name/type/sql）、offset、hasMore；每页50个表或视图，过滤内部表，使用资源对应平台有效 Token |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/d1/rows` | revision、table、可选 offset；固定 SELECT，仅浏览已核验的表或视图，返回 table、columns、rows、offset、hasMore；每页50条，每个 cell 为保留上游精度的 JSON 文本字符串，无任意 SQL 入参 |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/d1/export` | revision、confirmName、confirmImpact: true、options: {table: ""或单表名, mode: "full"/"schema"/"data"}；可选 resumeTaskId 只查询已有导出；返回202 Task，kind 为 apps.resources.d1.export，需 CSRF，建议 Idempotency-Key |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/d1/download` | revision、已完成导出的 taskId；重新验证原账号/资源/Token，按已存 bookmark 查询同一导出后下载，不接受客户端 URL/bookmark。最多64MiB/两分钟，成功返回 SQL 附件及 X-Content-SHA256，无部分文件 |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/keys` | 必填 revision；可选 prefix、cursor，返回 items 和下一页 cursor，每页100键；空 cursor 表示结束。使用资源记录对应平台的有效 Token，已有引用也可读取，未决删除拒绝读取 |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/value` | revision、key；返回 size、encoding（utf8/base64）、data、truncated、sha256、可选 expiration；原值最多25 MiB，预览最多64 KiB |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/download` | revision、key；附件下载完整原始值，固定 kv-value.bin，不根据键名生成文件路径 |
@@ -222,6 +226,10 @@ URI 请求示例：
 资源删除独立于应用删除，仅允许有确证创建归属、身份未变且无引用的资源。扫描使用当前账号 Workers 和 Pages 两套有效 Token，包含 Worker 设置及全部可读版本、Pages 双环境配置；公开 API 不能证明 Functions 历史绑定完整时阻止删除。confirmScope 要求用户确认 Token 覆盖账号全部应用、没有其他使用方或并行发布，列表不能自行证明权限全范围。R2 以名称、管辖区域和原始创建时间核对代际，不清空非空桶。缺权限、未读完分页、身份漂移及未决应用操作均阻止写入。
 
 删除结果包含 entryId、verifyRequired，可包含 resourceDeleted、outcome（absent/present/replaced）及 acceptedPresent。响应丢失、404、重启或核验失败保留 deleteIntent，不重放 DELETE。本机解除结果为 forgotten: true；资源新建成功移除原意图与新增归属是同次原子写入，最多 256 条资源记录，首次写入升级 config schema 28 / 资源清单 schema 2。配置备份包含清单和意图，不包含资源数据；当前未决资源删除拒绝恢复覆盖。旧版创建记录不追溯认定归属，没有原始 R2 创建时间的记录不授予删除权。
+
+D1 数据通过固定 `/raw` 查询读取，名称先参数化查询结构，再整体双引号转义；不按 SQL 前缀猜测是否只读。浏览结果单次受16MiB云端响应上限保护，分页不保证跨请求快照。示例整数 cell 为字符串 `"9007199254740993"`，SQL NULL 为 `"null"`，文本 cell 包含 JSON 引号，前端只对文本反序列化。
+
+D1 导出只使用官方 polling + d1 compatibility。任务 result.d1Export 保存 entryId、revision、账号/数据库身份、provider、有效Token指纹、options、startedAt、bookmark、status，不包含数据、上游消息或 signed_url。每轮五分钟，active标记可从中断或失败任务通过resumeTaskId继续查询，范围/身份/Token必须保持一致；第一次响应缺少标记不能自动重发。complete后可下载，首次发起后一小时拒绝续查/下载；云端终态错误不冒充成功。导出可能短暂阻塞数据库查询，必须明确确认；已发起后不能取消云端导出。下载不携带Bearer/Cookie、不跟随重定向，文件名由数据库ID生成。任务记录不属于配置ZIP，也不构成数据库恢复能力；D1写入/迁移未开放。
 
 `KVMutationRequest` 必填 revision、mode。write 传单个 `values: [{key, encoding: "utf8"或"base64", data, metadataJSON, expiration?}]`；delete 传单个 `keys: ["key"]`；import 用 multipart 的 request 字段传 JSON 参数、file 字段传 CFPanel KV 导出 ZIP，预览及提交均上传同一文件。import 可传 skipExpired: true 跳过已过期或剩余不足60秒的键；所有键都跳过时拒绝空操作。其他模式不得附带导入文件或 skipExpired。
 

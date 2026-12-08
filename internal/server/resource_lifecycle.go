@@ -12,6 +12,10 @@ import (
 
 func (s *Server) resourceLifecycleAPI(w http.ResponseWriter, r *http.Request, parts []string) {
 	id := parts[1]
+	if len(parts) >= 6 && parts[3] == "managed" && parts[5] == "d1" {
+		s.d1ContentAPI(w, r, parts)
+		return
+	}
 	if len(parts) >= 6 && parts[3] == "managed" && parts[5] == "kv" {
 		s.kvContentAPI(w, r, parts)
 		return
