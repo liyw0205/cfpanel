@@ -23,6 +23,7 @@ export const taskNames: Record<string, string> = {
   'apps.pages.create': '创建 Pages 项目', 'apps.pages.refresh': '刷新 Pages 状态', 'apps.pages.adopt': '接管 Pages 项目', 'apps.pages.forget': '解除 Pages 本机管理', 'apps.pages.deploy': '部署 Pages 产物',
   'apps.pages.domains.refresh': '刷新 Pages 域名', 'apps.pages.domains.attach': '添加 Pages 域名', 'apps.pages.domains.detach': '解除 Pages 域名', 'apps.pages.domains.retry': '重新验证 Pages 域名', 'apps.pages.domains.acknowledge': '确认 Pages 域名状态',
   'apps.pages.domains.dns.preview': '读取 Pages DNS 预览', 'apps.pages.domains.dns.create': '创建 Pages CNAME', 'apps.pages.domains.dns.delete': '删除所选 Pages CNAME', 'apps.pages.domains.dns.verify': '核验 Pages DNS 写入', 'apps.pages.domains.dns.dismiss': '解除 Pages DNS 核验锁',
+  'apps.pages.domains.lifecycle.preview': '读取域名 DNS 联动预览', 'apps.pages.domains.lifecycle.continue': '继续 Pages DNS 联动', 'apps.pages.domains.lifecycle.verify': '只读核验 Pages DNS 联动',
   'apps.pages.config.save': '保存 Pages 环境配置', 'apps.pages.config.acknowledge': '确认 Pages 环境配置',
   'apps.pages.build.save': '保存 Pages 构建设置', 'apps.pages.build.acknowledge': '确认 Pages 构建设置', 'apps.pages.deployments.refresh': '刷新 Pages 部署记录', 'apps.pages.logs.refresh': '读取 Pages 构建日志',
   'apps.pages.operation.trigger': '部署 Git 分支', 'apps.pages.operation.retry': '重试 Pages 部署', 'apps.pages.operation.rollback': '回滚 Pages 生产部署',
@@ -80,8 +81,10 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.result?.verifyRequired === true && task.result?.pagesVerified === true) return { kind: 'alert', message: 'Pages 域名操作已完成，DNS 尚未完成；请在域名页核验或明确继续，详情见应用日志。' }
   if (task.result?.verifyRequired === true) return { kind: 'alert', message: `${name}已提交，但远端结果尚未核验，请刷新应用并查看日志；不要重复提交。` }
   if (task.state === 'succeeded') {
+    if (task.result?.dnsVerified === true && task.result?.dnsOperation) return { kind: task.result.cacheRefreshed === false ? 'alert' : 'status', message: `Pages 域名 DNS 联动成功，${task.result.dnsOperation === 'delete' ? '所选 CNAME 已删除' : task.result.dnsOperation === 'keep' ? '已有 CNAME 保留' : 'CNAME 已创建'}${task.result?.activationPending ? '，域名仍待 DNS 或证书验证' : ''}${task.result.cacheRefreshed === false ? '，列表尚未刷新，请刷新域名' : ''}。` }
     if (task.kind.startsWith('apps.pages.operation.')) return task.result?.deploymentVerified === true
       ? { kind: 'status', message: `${name}成功，远端部署已核验。` }
       : { kind: 'status', message: `${name}已提交，等待云端构建完成。` }

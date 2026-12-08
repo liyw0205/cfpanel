@@ -1,0 +1,2 @@
+import type { PagesDomainDNSPreview } from './appTypes';
+export function pagesDomainDNSRequest(preview: PagesDomainDNSPreview | undefined, action: string, options: { hostname: string; confirmation: string; revision?: number; projectFingerprint: string; recordId?: string; operation?: string; proxied?: boolean }): { operation: string; zoneId: string; recordId: string; fingerprint: string; proxied: boolean } | undefined;

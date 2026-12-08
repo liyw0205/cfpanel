@@ -129,6 +129,17 @@ test('DNS warnings stay visible even when the tunnel refresh succeeds', () => {
   assert.doesNotMatch(result.message, /刷新成功/);
 });
 
+test('combined Pages DNS feedback distinguishes partial completion and selected deletion', () => {
+  for (const action of ['preview', 'continue', 'verify']) assert.equal(taskCategory(`apps.pages.domains.lifecycle.${action}`), 'applications');
+  const partial = createTaskFeedbackTracker().accept(task('partial', 'apps.pages.domains.attach', 'partial', { result: { verifyRequired: true, pagesVerified: true } }));
+  assert.equal(partial.kind, 'alert'); assert.match(partial.message, /Pages.*已完成.*DNS 尚未完成/); assert.doesNotMatch(partial.message, /成功/);
+  for (const [operation, text] of [['create', '已创建'], ['keep', '保留'], ['delete', '已删除']]) {
+    const success = createTaskFeedbackTracker().accept(task('succeeded', 'apps.pages.domains.detach', operation, { result: { dnsVerified: true, dnsOperation: operation } }));
+    assert.match(success.message, new RegExp(text));
+    if (operation === 'delete') assert.doesNotMatch(success.message, /保留/);
+  }
+});
+
 test('new attempts notify independently and reset forgets the old session', () => {
   const tracker = createTaskFeedbackTracker();
   assert.ok(tracker.accept(task('succeeded')));

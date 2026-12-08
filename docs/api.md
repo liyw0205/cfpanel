@@ -300,9 +300,23 @@ URI 请求示例：
 
 `items` 包含域名 `id`、`domainId`、`name`、`status`、`createdAt`、`fingerprint`，以及可选 `zoneId`、`certificateAuthority`、`validationStatus`、`validationMethod`、`verificationStatus`、`txtName`、`txtValue`。指纹覆盖域名关联身份，不因正常验证状态推进变化；不返回上游 error_message 或未知字段。所有列表分页必须完整，失败不返回部分结果。
 
-变更要求接管的 ready/failed 项目及相同远端 Project ID；支持 Git/Functions 项目。写入使用应用有效 Token，仅调用 Pages domains，不调用 DNS CRUD。`dnsChanged: false` 表示面板未提交 DNS 修改，不保证 Cloudflare 平台内部没有变化。添加/重新验证回读关联后返回 `verified: true`、`domainStatus` 和 `activationPending`；关联已保存但状态不是 active 时不声明域名已生效。
+变更要求接管的 ready/failed 项目及相同远端 Project ID；支持 Git/Functions 项目。不传 `dns` 时仅调用 Pages domains，不调用 DNS CRUD。`dnsChanged: false` 表示面板未提交 DNS 修改，不保证 Cloudflare 平台内部没有变化。添加/重新验证回读关联后返回 `verified: true`、`domainStatus` 和 `activationPending`；关联已保存但状态不是 active 时不声明域名已生效。
 
 首次域名变更升级 config schema 13 / Pages record 9，独立 `record.pagesDomainIntent` 保存 action、projectId、hostname、fingerprint、accepted、taskId、startedAt，保留既有部署意图和状态。不确定时 `partial` + `verifyRequired: true`，阻止部署、配置编辑、接管、解除本机管理及其他域名写入。刷新仅在同一项目和已接受的域名身份匹配时结束添加/重新验证保护；解绑通过完整列表证明不存在。未接受的同名添加不自动认领，须明确 acknowledge；项目被同名重建时不自动核验或接受。任务 kind 为 `apps.pages.domains.refresh/attach/detach/retry/acknowledge`，归应用日志；备份恢复不重放。
+
+### Pages 域名 DNS 联动
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/lifecycle/preview` | `action: attach/detach/continue`、`hostname`、可选 `zoneId`；`202 Task` 的 `result.preview` 含完整 DNS 预览、真实 CNAME `target`、项目/域名指纹、revision、createAllowed、keepAllowed、deletable 和确认 fingerprint |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/lifecycle/continue` | `hostname`、`confirmHostname`、`revision`、最新联动预览 `fingerprint`；仅 dns_ready 可继续原 DNS 操作，不能改目标、区域或删除 ID |
+| `POST /api/apps/accounts/{id}/pages/{name}/domains/lifecycle/verify` | `hostname`、`confirmHostname`、`revision`；仅 dns_submitted，通过既有 DNS journal 只读核验，不提交写入 |
+
+attach/detach 可选 `dns: { operation, zoneId, recordId?, fingerprint, proxied }`，另需完整 `confirmHostname`。添加只允许无冲突 create 或唯一同目标 CNAME keep；解绑只允许 delete 明确选中的可写同目标 CNAME。DNS 必须有独立有效权限。先保存完整组合计划再单次 Pages 写入，核验完成后才执行 DNS；冲突在 Pages 写入前拒绝，后续 DNS 漂移返回部分完成，不回滚已完成的 Pages。
+
+组合计划在 `pagesDomainIntent.dns` 保存 operation、stage、zoneId、target、recordId、记录/项目/凭据及 DNS 指纹、proxied 和 DNS taskId，首次升级 config22 / Pages record16。阶段 domain、dns_ready、dns_submitted、dns_verified；刷新只读推进 Pages 完成阶段，不自动执行 DNS，不在 DNS 未完成时清除保护。进入提交阶段后无 journal 也不自动重试；缺创建 ID 不同名认领。acknowledge 明确放弃剩余步骤，必要时解除关联 DNS journal，不表示写入成功。
+
+成功结果含 `pagesVerified`、`dnsVerified`、`dnsOperation`、`dnsChanged`、`cacheRefreshed`；部分完成含 `verifyRequired`、`pagesVerified`、`dnsStage`。DNS 子结果在 `dnsResult`；任务 kind 为 `apps.pages.domains.lifecycle.preview/continue/verify`，均归应用日志。备份恢复不重放云端写入；确认指纹不是 Cloudflare 原子锁。
 
 ### Pages 域名 DNS
 

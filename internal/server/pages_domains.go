@@ -15,6 +15,10 @@ func (s *Server) pagesDomainsAPI(w http.ResponseWriter, r *http.Request, parts [
 		s.pagesDNSAPI(w, r, parts)
 		return
 	}
+	if len(parts) >= 6 && parts[5] == "lifecycle" {
+		s.pagesDomainDNSAPI(w, r, parts)
+		return
+	}
 	id, name := parts[1], parts[3]
 	if len(parts) == 5 && r.Method == http.MethodGet {
 		result, err := s.App.Apps.CachedPagesDomains(id, name)
@@ -66,7 +70,7 @@ func (s *Server) pagesDomainsAPI(w http.ResponseWriter, r *http.Request, parts [
 			if err := run.Phase("acknowledging_pages_domain", false); err != nil {
 				return nil, err
 			}
-			return map[string]any{"profileId": id, "name": name, "remoteChanged": false}, s.App.Apps.AcknowledgePagesDomain(ctx, id, name, body.Revision)
+			return map[string]any{"profileId": id, "name": name, "remoteChanged": false}, s.App.Apps.AcknowledgePagesDomain(ctx, id, name, body.Revision, run)
 		})
 		return
 	}

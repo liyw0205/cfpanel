@@ -71,6 +71,7 @@ type Manager struct {
 	BeforePagesDelete      func() error
 	BeforePagesBuild       func() error
 	BeforePagesOperation   func() error
+	BeforePagesDomainDNS   func() error
 	mu                     sync.Mutex
 	cache                  map[string]Snapshot
 	workers                map[string]WorkerSnapshot

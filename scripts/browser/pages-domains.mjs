@@ -71,6 +71,7 @@ export default async function pagesDomains(page, { baseURL = 'http://127.0.0.1:1
     await view.getByLabel('输入域名确认', { exact: true }).fill('old.example.com');
     await view.getByRole('button', { name: '确认重新验证', exact: true }).click();
     check(await view.getByRole('button', { name: '添加域名', exact: true }).isDisabled(), 'In-flight mutation did not block another mutation');
+    await view.waitForFunction(() => window.__domainState.tasks.some(task => task.kind === 'apps.pages.domains.retry' && task.state === 'queued'));
     tasks[0] = { ...tasks[0], state: 'succeeded' };
     await view.evaluate(tasks => { window.__domainState.tasks = tasks; }, tasks);
     await view.getByRole('button', { name: '确认重新验证', exact: true }).waitFor({ state: 'hidden' });
@@ -105,7 +106,7 @@ export default async function pagesDomains(page, { baseURL = 'http://127.0.0.1:1
       await view.getByLabel('完整域名', { exact: true }).fill(`long-subdomain-${'a'.repeat(40)}.example.com`);
       sizes.push(await view.evaluate(() => ({ width: innerWidth, scroll: document.documentElement.scrollWidth, dialog: document.querySelector('dialog').getBoundingClientRect().width })));
       if (screenshotDir) await view.screenshot({ path: `${screenshotDir}/v023-pages-domains-${width}.png` });
-      const overlaps = await view.locator('.worker-domain-list li').evaluateAll(items => items.some(item => item.querySelector('a').getBoundingClientRect().right > item.querySelector('.row').getBoundingClientRect().left));
+      const overlaps = await view.locator('.worker-domain-list li').evaluateAll(items => items.some(item => { const text = item.querySelector('a').getBoundingClientRect(), buttons = item.querySelector('.row').getBoundingClientRect(); return text.right > buttons.left && text.bottom > buttons.top && text.top < buttons.bottom; }));
       check(!overlaps, 'Hostname overlapped domain controls');
       await view.getByRole('button', { name: '取消域名操作', exact: true }).click();
     }

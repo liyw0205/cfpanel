@@ -39,7 +39,7 @@ type PagesIntent struct {
 }
 
 func parsePagesRecord(file string, record Record) (Record, error) {
-	if (record.Schema < 8 || record.Schema > 15) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
+	if (record.Schema < 8 || record.Schema > 16) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
 		return Record{}, ErrRecord
 	}
 	intent := record.Pages
@@ -70,6 +70,9 @@ func parsePagesRecord(file string, record Record) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.PagesDomainIntent != nil && (record.Schema < 9 || record.Status != "ready" && record.Status != "failed" || !validPagesDomainIntent(record.PagesDomainIntent) || record.PagesDomainIntent.ProjectID != intent.ProjectID) {
+		return Record{}, ErrRecord
+	}
+	if record.PagesDomainIntent != nil && record.PagesDomainIntent.DNS != nil && record.Schema < 16 {
 		return Record{}, ErrRecord
 	}
 	if record.PagesConfigIntent != nil && (record.Schema < 10 || record.PagesConfigIntent.ResourceWrite && record.Schema < 11 || record.PagesConfigIntent.BuildWrite && record.Schema < 14 || record.PagesDomainIntent != nil || record.Status != "ready" && record.Status != "failed" || !validPagesConfigIntent(record.PagesConfigIntent) || record.PagesConfigIntent.ProjectID != intent.ProjectID) {
@@ -191,6 +194,11 @@ func (m *Manager) savePages(record *Record, credential Credential, first bool) e
 		}
 		if record.Schema >= 15 && m.BeforePagesOperation != nil {
 			if err := m.BeforePagesOperation(); err != nil {
+				return err
+			}
+		}
+		if record.Schema >= 16 && m.BeforePagesDomainDNS != nil {
+			if err := m.BeforePagesDomainDNS(); err != nil {
 				return err
 			}
 		}

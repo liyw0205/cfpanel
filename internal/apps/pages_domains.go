@@ -12,17 +12,18 @@ import (
 var ErrPagesDomainPending = errors.New("此 Pages 域名操作仍待核验，请刷新域名或明确接受当前状态")
 
 type PagesDomainIntent struct {
-	Action      string    `json:"action"`
-	ProjectID   string    `json:"projectId"`
-	Hostname    string    `json:"hostname"`
-	Fingerprint string    `json:"fingerprint,omitempty"`
-	Accepted    bool      `json:"accepted,omitempty"`
-	TaskID      string    `json:"taskId"`
-	StartedAt   time.Time `json:"startedAt"`
+	Action      string                `json:"action"`
+	ProjectID   string                `json:"projectId"`
+	Hostname    string                `json:"hostname"`
+	Fingerprint string                `json:"fingerprint,omitempty"`
+	Accepted    bool                  `json:"accepted,omitempty"`
+	TaskID      string                `json:"taskId"`
+	StartedAt   time.Time             `json:"startedAt"`
+	DNS         *PagesDomainDNSIntent `json:"dns,omitempty"`
 }
 
 func validPagesDomainIntent(intent *PagesDomainIntent) bool {
-	return cloudflareapi.ValidPagesID(intent.ProjectID) && cloudflareapi.ValidPagesHostname(intent.Hostname) && taskIDPattern.MatchString(intent.TaskID) && !intent.StartedAt.IsZero() &&
+	return (intent.DNS == nil || validPagesDomainDNSIntent(intent)) && cloudflareapi.ValidPagesID(intent.ProjectID) && cloudflareapi.ValidPagesHostname(intent.Hostname) && taskIDPattern.MatchString(intent.TaskID) && !intent.StartedAt.IsZero() &&
 		(intent.Action == "attach" && (!intent.Accepted && intent.Fingerprint == "" || intent.Accepted && ValidFingerprint(intent.Fingerprint)) || (intent.Action == "detach" || intent.Action == "retry") && ValidFingerprint(intent.Fingerprint))
 }
 
@@ -100,9 +101,18 @@ func (m *Manager) RefreshPagesDomains(ctx context.Context, id, name string) (Pag
 			return PagesDomainsSnapshot{}, ErrPagesDrift
 		}
 		if pagesDomainDone(record.PagesDomainIntent, items) {
-			record.PagesDomainIntent = nil
-			if err := m.savePages(record, credential, false); err != nil {
-				return PagesDomainsSnapshot{}, err
+			plan := record.PagesDomainIntent.DNS
+			if plan == nil || plan.Stage == "dns_verified" {
+				record.PagesDomainIntent = nil
+			} else if plan.Stage == "domain" {
+				plan.Stage = "dns_ready"
+			} else {
+				plan = nil
+			}
+			if record.PagesDomainIntent == nil || plan != nil {
+				if err := m.savePages(record, credential, false); err != nil {
+					return PagesDomainsSnapshot{}, err
+				}
 			}
 		}
 	}
@@ -128,12 +138,13 @@ func (m *Manager) RefreshPagesDomains(ctx context.Context, id, name string) (Pag
 }
 
 type PagesDomainRequest struct {
-	ConfirmName        string `json:"confirmName"`
-	ConfirmHostname    string `json:"confirmHostname"`
-	Revision           int64  `json:"revision"`
-	Hostname           string `json:"hostname"`
-	ProjectFingerprint string `json:"projectFingerprint"`
-	Fingerprint        string `json:"fingerprint"`
+	ConfirmName        string                 `json:"confirmName"`
+	ConfirmHostname    string                 `json:"confirmHostname"`
+	Revision           int64                  `json:"revision"`
+	Hostname           string                 `json:"hostname"`
+	ProjectFingerprint string                 `json:"projectFingerprint"`
+	Fingerprint        string                 `json:"fingerprint"`
+	DNS                *PagesDomainDNSRequest `json:"dns,omitempty"`
 }
 
 func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string, request PagesDomainRequest, run *tasks.Run) (map[string]any, error) {
@@ -197,11 +208,29 @@ func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string
 	if current.ID != project.ID || current.Fingerprint != request.ProjectFingerprint {
 		return result, ErrPagesDrift
 	}
+	var dnsPlan *PagesDomainDNSIntent
+	if request.DNS != nil {
+		preview, err := m.PreviewPagesDomainDNS(ctx, id, name, action, request.Hostname, request.DNS.ZoneID, run)
+		if err != nil {
+			return result, err
+		}
+		if preview.Revision != request.Revision || preview.ProjectFingerprint != request.ProjectFingerprint || preview.DomainFingerprint != request.Fingerprint || request.ConfirmHostname != request.Hostname {
+			return result, ErrPagesDrift
+		}
+		dnsPlan, err = planPagesDomainDNS(preview, *request.DNS)
+		if err != nil {
+			return result, err
+		}
+	}
 	intent := &PagesDomainIntent{Action: action, ProjectID: project.ID, Hostname: request.Hostname, TaskID: run.ID(), StartedAt: time.Now().UTC()}
+	intent.DNS = dnsPlan
 	if existing != nil {
 		intent.Fingerprint = existing.Fingerprint
 	}
 	record.Schema, record.PagesDomainIntent = max(record.Schema, 9), intent
+	if dnsPlan != nil {
+		record.Schema = max(record.Schema, 16)
+	}
 	if err := run.Phase("writing_pages_domain", false); err != nil {
 		return result, err
 	}
@@ -229,6 +258,18 @@ func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string
 	}
 	_ = run.Phase("verifying_pages_domain", false)
 	snapshot, verifyErr := m.RefreshPagesDomains(ctx, id, name)
+	if dnsPlan != nil && verifyErr == nil && snapshot.Record != nil && snapshot.Record.PagesDomainIntent != nil && snapshot.Record.PagesDomainIntent.DNS.Stage == "dns_ready" {
+		result["pagesVerified"] = true
+		result, err := m.finishPagesDomainDNS(ctx, id, name, snapshot.Record, credential, run, result)
+		if err == nil {
+			for _, item := range snapshot.Items {
+				if item.Name == request.Hostname {
+					result["activationPending"] = item.Status != "active"
+				}
+			}
+		}
+		return result, err
+	}
 	if verifyErr == nil && snapshot.Record != nil && snapshot.Record.PagesDomainIntent == nil {
 		result["verified"] = true
 		for _, item := range snapshot.Items {
@@ -243,7 +284,7 @@ func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string
 	return result, tasks.Partial(errors.Join(writeErr, verifyErr, ErrPagesDomainPending), result)
 }
 
-func (m *Manager) AcknowledgePagesDomain(ctx context.Context, id, name string, revision int64) error {
+func (m *Manager) AcknowledgePagesDomain(ctx context.Context, id, name string, revision int64, runs ...*tasks.Run) error {
 	_, credential, err := m.pagesCredential(id)
 	if err != nil {
 		return err
@@ -267,6 +308,22 @@ func (m *Manager) AcknowledgePagesDomain(ctx context.Context, id, name string, r
 	}
 	if latest.Revision != revision {
 		return ErrRevision
+	}
+	if plan := latest.PagesDomainIntent.DNS; plan != nil && plan.Stage == "dns_submitted" {
+		pending, err := m.Accounts.PendingDNSWrites(id, plan.ZoneID)
+		if err != nil {
+			return err
+		}
+		for _, item := range pending {
+			if item.ID == plan.TaskID {
+				if len(runs) == 0 || runs[0] == nil {
+					return ErrPagesDomainPending
+				}
+				if _, err := m.Accounts.DismissPendingDNSWrite(runs[0], id, plan.ZoneID, plan.TaskID); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	latest.PagesDomainIntent = nil
 	return m.savePages(latest, credential, false)
