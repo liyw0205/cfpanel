@@ -257,11 +257,18 @@ URI 请求示例：
 | --- | --- |
 | `GET /api/apps/source-build/status` | 返回 `ready`、`message`、实际镜像 `image` 和 `wrangler` 版本；只检查本机 Docker 镜像，不自动下载 |
 | `POST /api/apps/source-build/import` | 单文件 multipart `file`，源码 ZIP 最多 16 MiB；返回 `sourceId`（ZIP SHA256）、`files`、`bytes`、候选 `roots` 和 `configs` |
+| `POST /api/apps/source-build/github` | `repository` 为公开 `owner/repo` 或规范 GitHub HTTPS URL，`ref` 可为分支、Tag、完整 SHA 或空；返回 `202 Task`，支持 `Idempotency-Key` |
 | `POST /api/apps/source-build/inspect` | `sourceId`、`target`（workers/pages）、`root`、`config`、`environment`；返回建议 `params`、`name`、`environments`、待核对 `review` 和阻止构建的 `blocked`，不运行源码 |
 | `POST /api/apps/source-build/build` | 完整构建参数，返回 `202 Task`；支持 `Idempotency-Key`，不会自动重跑重启前任务 |
 | `GET /api/apps/source-build/results/{taskId}` | 仅成功且 `artifactReady: true` 的源码构建任务可读取；返回 `receipt` 及 `bundle` 或 `artifact`，重新校验产物摘要 |
 
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，不支持构建 Secret，常见凭据明文赋值会被拒绝。Wrangler 配置支持 TOML/JSON/JSONC。
+
+`apps.source.github` 阶段为 `resolving_github_source`、`downloading_github_source`、`validating_github_source`，可使用任务取消接口。成功结果 `{ source, deployed: false }`；`source.origin` 为 `{ type: "github", repository, ref, commit }`，ZIP 导入为 `{ type: "zip" }`。后端固定完整 40 位 commit 后下载 ZIP，仅访问 `api.github.com`/`codeload.github.com`，禁止重定向，不发送 Cloudflare 凭据；两分钟总限时，沿用源码大小及文件校验。公开仓库解析、下载或限流失败使任务失败，重新导入需明确操作。
+
+Worker 新建/更新及 Pages `/deploy` 请求可附带 `sourceBuildId`。后端从成功构建任务及缓存读取回执，完整产物摘要和目标类型不匹配、缓存缺失或构建失败时拒绝云端访问；前端不能直接提交来源回执。来源随写前应用记录持久保存为 `record.buildSource`，包含 `receipt`、部署 `taskId`、`environment`、可选 `branch` 和 `recordedAt`；回执包含可信 `origin`。无关联的手动部署保留此前来源。此字段表示最近源码部署尝试，而非当前线上版本或部署成功证明；回滚、失败和外部修改须结合远端部署状态核对。
+
+首次保存来源升级 config schema 26 / Worker record 11 / Pages record 17，纳入配置 ZIP 和更新关键文件保护。ZIP 只保存元数据，不含源码或构建产物缓存，不自动重建或部署；旧 schema 备份携带新来源时拒绝。非法或陈旧关联为 `409 build_source_changed`；GitHub 上游错误为 `github_source_unavailable`（异步任务错误保留在日志）。
 
 `apps.source.build` 任务归应用日志。阶段为 `checking_source_build`、`building_source_container`、`validating_build_artifact`；使用 `POST /api/tasks/{taskId}/cancel` 取消。结果含 `deployed: false`、`sourceBuild` 回执、最多 64 KiB 的 `buildLog`，成功增加 `artifactReady: true`。回执记录源码摘要/参数、实际镜像 ID、Wrangler 版本、产物摘要和待核对清单，不在任务 JSON 中保存完整产物。日志仍可能包含编译器输出的源码片段，不应在源码或命令中携带凭据；常见凭据字段脱敏不是通用 Secret 存储能力。
 

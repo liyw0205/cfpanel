@@ -13,6 +13,7 @@ import (
 
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
 	"github.com/liyw0205/cfpanel/internal/store"
 )
 
@@ -75,6 +76,8 @@ type Manager struct {
 	BeforePagesBuild       func() error
 	BeforePagesOperation   func() error
 	BeforePagesDomainDNS   func() error
+	BeforeBuildSource      func() error
+	ResolveBuild           func(string) (sourcebuild.Result, error)
 	mu                     sync.Mutex
 	cache                  map[string]Snapshot
 	workers                map[string]WorkerSnapshot

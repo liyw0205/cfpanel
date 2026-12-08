@@ -53,6 +53,7 @@ type Record struct {
 	PagesDomainIntent *PagesDomainIntent   `json:"pagesDomainIntent,omitempty"`
 	PagesConfigIntent *PagesConfigIntent   `json:"pagesConfigIntent,omitempty"`
 	PagesDeleteIntent *PagesDeleteIntent   `json:"pagesDeleteIntent,omitempty"`
+	BuildSource       *BuildSource         `json:"buildSource,omitempty"`
 	CreatedAt         time.Time            `json:"createdAt"`
 	UpdatedAt         time.Time            `json:"updatedAt"`
 }
@@ -97,10 +98,13 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	status := record.Status
+	if record.BuildSource != nil && (record.Schema < 11 || !validBuildSource(record.BuildSource, "workers")) {
+		return Record{}, ErrRecord
+	}
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 10) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 11) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -512,6 +516,10 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 		saved = Record{Schema: 1, ProfileID: id, AccountID: profile.AccountID, Provider: "workers", Name: name, Ownership: "adopted", Status: "ready", Revision: 1, Fingerprint: fingerprint, CreatedAt: now, UpdatedAt: now}
 		if previous != nil {
 			saved.CreatedAt, saved.Revision = previous.CreatedAt, previous.Revision+1
+			saved.BuildSource, saved.Schema = previous.BuildSource, max(saved.Schema, previous.Schema)
+		}
+		if err := m.prepareBuildRecord(&saved); err != nil {
+			return err
 		}
 		return m.Store.WriteJSON(RecordPath(id, "workers", name), saved)
 	})
@@ -522,14 +530,14 @@ func (m *Manager) CreateWorker(ctx context.Context, id, name, source, compatibil
 	return m.createWorker(ctx, id, name, source, compatibilityDate, flags, bindings, nil, nil, taskID, run)
 }
 
-func (m *Manager) CreateWorkerBundle(ctx context.Context, id, name string, bundle cloudflareapi.WorkerBundle, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, taskID string, run *tasks.Run) (Record, error) {
+func (m *Manager) CreateWorkerBundle(ctx context.Context, id, name string, bundle cloudflareapi.WorkerBundle, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, taskID string, run *tasks.Run, buildIDs ...string) (Record, error) {
 	if err := cloudflareapi.ValidateWorkerBundle(bundle); err != nil {
 		return Record{}, err
 	}
-	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, nil, taskID, run)
+	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, nil, taskID, run, buildIDs...)
 }
 
-func (m *Manager) CreateWorkerBundleWithAssets(ctx context.Context, id, name string, bundle cloudflareapi.WorkerBundle, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, assets cloudflareapi.WorkerAssets, taskID string, run *tasks.Run) (Record, error) {
+func (m *Manager) CreateWorkerBundleWithAssets(ctx context.Context, id, name string, bundle cloudflareapi.WorkerBundle, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, assets cloudflareapi.WorkerAssets, taskID string, run *tasks.Run, buildIDs ...string) (Record, error) {
 	if cloudflareapi.ValidateWorkerBundle(bundle) != nil || cloudflareapi.ValidateWorkerAssets(assets) != nil {
 		return Record{}, ErrInput
 	}
@@ -538,12 +546,24 @@ func (m *Manager) CreateWorkerBundleWithAssets(ctx context.Context, id, name str
 			return Record{}, cloudflareapi.ErrWorkerAssets
 		}
 	}
-	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, &assets, taskID, run)
+	return m.createWorker(ctx, id, name, cloudflareapi.WorkerBundleEntry(bundle), compatibilityDate, flags, bindings, &bundle, &assets, taskID, run, buildIDs...)
 }
 
-func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, bundle *cloudflareapi.WorkerBundle, assets *cloudflareapi.WorkerAssets, taskID string, run *tasks.Run) (Record, error) {
+func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibilityDate string, flags []string, bindings []cloudflareapi.UploadBinding, bundle *cloudflareapi.WorkerBundle, assets *cloudflareapi.WorkerAssets, taskID string, run *tasks.Run, buildIDs ...string) (Record, error) {
 	if cloudflareapi.ValidateWorkerUpload(name, source, compatibilityDate, flags, bindings) != nil || !taskIDPattern.MatchString(taskID) {
 		return Record{}, ErrInput
+	}
+	buildID, err := oneBuildID(buildIDs)
+	if err != nil || buildID != "" && bundle == nil {
+		return Record{}, ErrBuildSource
+	}
+	digest := ""
+	if bundle != nil {
+		digest = cloudflareapi.WorkerBundleHash(*bundle)
+	}
+	built, err := m.buildSource(buildID, "workers", digest, "production", "", taskID)
+	if err != nil {
+		return Record{}, err
 	}
 	profile, credential, err := m.workerCredential(id)
 	if err != nil {
@@ -659,6 +679,17 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 		}
 		if previous != nil {
 			saved.CreatedAt, saved.Revision = previous.CreatedAt, previous.Revision+1
+			saved.BuildSource = previous.BuildSource
+			saved.Schema = max(saved.Schema, previous.Schema)
+		}
+		if built != nil {
+			saved.BuildSource = built
+		}
+		if saved.BuildSource != nil {
+			saved.Schema = max(saved.Schema, 11)
+			if err := m.prepareBuildRecord(&saved); err != nil {
+				return err
+			}
 		}
 		return m.Store.WriteJSON(RecordPath(id, "workers", name), saved)
 	})
@@ -734,6 +765,9 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 		}
 		if latest == nil || latest.Revision != record.Revision {
 			return ErrRevision
+		}
+		if err := m.prepareBuildRecord(record); err != nil {
+			return err
 		}
 		if record.Schema >= 2 && m.BeforeDomainWrite != nil {
 			if err := m.BeforeDomainWrite(); err != nil {

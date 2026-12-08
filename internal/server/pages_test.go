@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,10 +16,17 @@ import (
 	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 )
 
 func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { pagesLifecycle(t, linked) })
+	}
+}
+
+func pagesLifecycle(t *testing.T, linked bool) {
 	a, s, cookie, csrf := testServer(t)
 	accountID, name := strings.Repeat("a", 32), "fixture"
 	base := "/api/apps/accounts/legacy/pages/" + name
@@ -32,6 +40,10 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 	projectID, marker, commitHash, deployBranch := "project-fixture", "", "", ""
 	remoteDeploymentID := ""
 	var currentDeployment *cloudflareapi.PagesDeployment
+	artifact := cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("private-static-code")}}}
+	a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
+		return sourcebuild.Result{Receipt: buildReceiptFixture("pages", cloudflareapi.PagesArtifactHash(artifact)), Artifact: &artifact}, nil
+	}
 	project := func() map[string]any {
 		result := map[string]any{"id": projectID, "name": name, "created_on": "2026-01-01T00:00:00Z", "production_branch": "main", "domains": []string{"fixture.pages.dev"}, "source": nil, "uses_functions": usesFunctions, "deployment_configs": map[string]any{
 			"production": map[string]any{"compatibility_date": "2026-01-01", "env_vars": map[string]any{"SECRET": map[string]string{"type": "secret_text", "value": "must-not-leak-secret"}}, "kv_namespaces": map[string]any{"KV": map[string]string{"namespace_id": "persistent-data"}}},
@@ -112,6 +124,9 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 			record, parseErr := apps.ParseRecord(recordPath, data)
 			if err != nil || parseErr != nil || record.Status != "deploying" || !record.Pages.Submitted {
 				t.Error("deployment preceded persisted intent")
+			}
+			if linked && (record.BuildSource == nil || record.BuildSource.TaskID != record.TaskID || record.BuildSource.Environment != record.Pages.Environment || record.Schema != 17 || a.Config().SchemaVersion != 26) {
+				t.Error("Pages source not recorded before cloud write")
 			}
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				t.Error(err)
@@ -204,7 +219,11 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 		if branch == "main" {
 			environment = "production"
 		}
-		return map[string]any{"confirmName": name, "fingerprint": snapshot.Project.Fingerprint, "revision": snapshot.Record.Revision, "branch": branch, "environment": environment, "artifact": cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("private-static-code")}}}}
+		body := map[string]any{"confirmName": name, "fingerprint": snapshot.Project.Fingerprint, "revision": snapshot.Record.Revision, "branch": branch, "environment": environment, "artifact": artifact}
+		if linked {
+			body["sourceBuildId"] = strings.Repeat("b", 24)
+		}
+		return body
 	}
 	usesFunctions = true
 	unsafe, err := a.Apps.RefreshPages(context.Background(), "legacy", name)
@@ -306,6 +325,16 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 	if _, err := a.ValidateBackup(packed); err != nil {
 		t.Fatal("Pages backup invalid", err)
 	}
+	if linked {
+		cfg := a.Config()
+		cfg.SchemaVersion = 25
+		encoded, _ := json.Marshal(cfg)
+		files["config.json"] = encoded
+		old, _ := backup.Pack(files, "v0.39.0")
+		if _, err := a.ValidateBackup(old); err == nil {
+			t.Fatal("source backup accepted before schema 26")
+		}
+	}
 	cfg := a.Config()
 	cfg.SchemaVersion = 11
 	old, _ := json.Marshal(cfg)
@@ -329,6 +358,9 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 	snapshot, _ = a.Apps.CachedPages("legacy", name)
 	if !snapshot.CacheMiss || snapshot.Record == nil {
 		t.Fatal("backup restore lost record or retained old cache")
+	}
+	if linked && (snapshot.Record.BuildSource == nil || snapshot.Record.BuildSource.Receipt.Origin.Commit != strings.Repeat("c", 40)) {
+		t.Fatal("source not restored with backup")
 	}
 	for _, route := range []string{"/api/apps/accounts", "/api/cloudflare/accounts", "/api/tasks", base} {
 		response := call(s, "GET", route, "", cookie, "", "")

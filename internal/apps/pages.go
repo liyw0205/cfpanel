@@ -39,10 +39,13 @@ type PagesIntent struct {
 }
 
 func parsePagesRecord(file string, record Record) (Record, error) {
+	if record.BuildSource != nil && (record.Schema < 17 || !validBuildSource(record.BuildSource, "pages")) {
+		return Record{}, ErrRecord
+	}
 	if record.Rollback != nil {
 		return Record{}, ErrRecord
 	}
-	if (record.Schema < 8 || record.Schema > 16) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
+	if (record.Schema < 8 || record.Schema > 17) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
 		return Record{}, ErrRecord
 	}
 	intent := record.Pages
@@ -159,6 +162,9 @@ func (m *Manager) savePages(record *Record, credential Credential, first bool) e
 		}
 		if first && previous != nil || !first && (previous == nil || previous.Revision != record.Revision) {
 			return ErrRevision
+		}
+		if err := m.prepareBuildRecord(record); err != nil {
+			return err
 		}
 		if m.BeforePagesWrite != nil {
 			if err := m.BeforePagesWrite(); err != nil {
@@ -345,6 +351,7 @@ func (m *Manager) AdoptPages(ctx context.Context, id, name, fingerprint string, 
 	if previous != nil {
 		record.Revision, record.CreatedAt, record.Ownership = previous.Revision, previous.CreatedAt, previous.Ownership
 		record.Schema = max(record.Schema, previous.Schema)
+		record.BuildSource = previous.BuildSource
 	}
 	err = m.savePages(&record, credential, previous == nil)
 	return record, err
@@ -459,9 +466,21 @@ func (m *Manager) RefreshPages(ctx context.Context, id, name string) (PagesSnaps
 	return snapshot, nil
 }
 
-func (m *Manager) DeployPages(ctx context.Context, id, name, branch, environment, fingerprint string, revision int64, artifact cloudflareapi.PagesArtifact, run *tasks.Run) (Record, error) {
+func (m *Manager) DeployPages(ctx context.Context, id, name, branch, environment, fingerprint string, revision int64, artifact cloudflareapi.PagesArtifact, run *tasks.Run, buildIDs ...string) (Record, error) {
 	if !cloudflareapi.ValidPagesBranch(branch) || environment != "production" && environment != "preview" || !ValidFingerprint(fingerprint) || cloudflareapi.ValidatePagesArtifact(artifact) != nil {
 		return Record{}, cloudflareapi.ErrPagesArtifact
+	}
+	buildID, err := oneBuildID(buildIDs)
+	if err != nil {
+		return Record{}, err
+	}
+	taskID := ""
+	if run != nil {
+		taskID = run.ID()
+	}
+	built, err := m.buildSource(buildID, "pages", cloudflareapi.PagesArtifactHash(artifact), environment, branch, taskID)
+	if err != nil {
+		return Record{}, err
 	}
 	profile, credential, err := m.pagesCredential(id)
 	if err != nil {
@@ -503,6 +522,9 @@ func (m *Manager) DeployPages(ctx context.Context, id, name, branch, environment
 	}
 	now := time.Now().UTC()
 	record.Schema = max(record.Schema, 12)
+	if built != nil {
+		record.BuildSource, record.Schema = built, max(record.Schema, 17)
+	}
 	record.Pages = &PagesIntent{Kind: "deploy", ProjectID: project.ID, ProductionBranch: project.ProductionBranch, Branch: branch, Environment: environment, ArtifactSHA256: cloudflareapi.PagesArtifactHash(artifact), UsesFunctions: &usesFunctions, Marker: "CFPanel " + run.ID(), StartedAt: now}
 	record.Status, record.TaskID = "deploying", run.ID()
 	if err := run.Phase("uploading_pages_assets", false); err != nil {

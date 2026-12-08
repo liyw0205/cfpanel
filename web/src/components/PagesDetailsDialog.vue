@@ -9,6 +9,9 @@ import type { Task } from '../types'
 import type { PagesArtifact, PagesSnapshot } from '../appTypes'
 import EditorDialog from './EditorDialog.vue'
 import PagesArtifactInput from './PagesArtifactInput.vue'
+import type { SourceBuildReceipt } from '../sourceBuildTypes'
+import SourceBuildAssociation from './SourceBuildAssociation.vue'
+import BuildSourceDetails from './BuildSourceDetails.vue'
 import PagesDomainsPane from './PagesDomainsPane.vue'
 import PagesConfigPane from './PagesConfigPane.vue'
 import PagesDeletePane from './PagesDeletePane.vue'
@@ -19,6 +22,7 @@ const props = defineProps<{ accountId: string; projectName: string; tasks: Task[
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string] }>()
 const snapshot = ref<PagesSnapshot>(), tab = ref<'details' | 'deploy' | 'domains' | 'config' | 'delete' | 'build' | 'history'>('details'), environment = ref('preview'), branch = ref('preview')
 const artifact = ref<PagesArtifact>({ files: [] }), confirmName = ref(''), acknowledge = ref(false), release = ref(false)
+const buildReceipt = ref<SourceBuildReceipt>()
 const submitting = ref(false), reading = ref(false), inputBusy = ref(false), domainBusy = ref(false), failed = ref(false)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
 const active = computed(() => props.tasks.find(task => task.targetId === `account:${props.accountId}` && activeTaskStates.includes(task.state)))
@@ -50,11 +54,11 @@ async function start(action: 'refresh' | 'adopt' | 'forget' | 'deploy', automati
   try {
     const body = action === 'refresh' ? { automatic } : action === 'forget' ? { confirmName: confirmName.value, revision: record.value?.revision }
       : action === 'adopt' ? { confirmName: confirmName.value, fingerprint: project.value?.fingerprint, acknowledge: acknowledge.value || !!replaced.value, revision: record.value?.revision || 0 }
-        : { confirmName: confirmName.value, fingerprint: project.value?.fingerprint, revision: record.value?.revision, branch: environment.value === 'production' ? project.value?.productionBranch : branch.value, environment: environment.value, artifact: artifact.value }
+        : { confirmName: confirmName.value, fingerprint: project.value?.fingerprint, revision: record.value?.revision, branch: environment.value === 'production' ? project.value?.productionBranch : branch.value, environment: environment.value, artifact: artifact.value, sourceBuildId: buildReceipt.value?.buildId }
     const task = await api<Task>(`${base}/${action}`, 'POST', body)
     automaticAt = Date.now() + 60000
     emit('changed', task, automatic ? undefined : { refresh: '正在刷新 Pages 状态', adopt: '正在接管 Pages 项目', forget: '正在解除本机管理', deploy: '正在上传 Pages 产物并部署' }[action])
-    if (action === 'deploy') { artifact.value = { files: [] }; tab.value = 'details' }
+    if (action === 'deploy') { artifact.value = { files: [] }; buildReceipt.value = undefined; tab.value = 'details' }
     if (action === 'forget') release.value = false
     confirmName.value = ''; acknowledge.value = false
     if (!activeTaskStates.includes(task.state)) await finish(task)
@@ -106,6 +110,7 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
     <template v-if="project && tab === 'details'">
       <dl class="worker-detail-grid"><div><dt>项目 ID</dt><dd class="mono">{{ project.id }}</dd></div><div><dt>生产分支</dt><dd>{{ project.productionBranch }}</dd></div><div><dt>来源</dt><dd>{{ project.source === 'direct_upload' ? 'Direct Upload' : project.source }}</dd></div><div><dt>域名</dt><dd>{{ project.domains?.join('、') || '无' }}</dd></div></dl>
       <p class="meta">Pages Functions：{{ project.hasFunctions ? '已启用' : project.functionsKnown ? '无' : '状态待确认' }}</p>
+      <BuildSourceDetails :source="record?.buildSource"/>
       <h3 class="subsection-title">环境配置</h3>
       <div class="table-scroll pages-environment-scroll"><table class="pages-environment-table"><thead><tr><th>环境</th><th>兼容日期</th><th>变量</th><th>资源绑定</th></tr></thead><tbody><tr v-for="key in ['production', 'preview']" :key="key"><td>{{ key === 'production' ? '生产' : '预览' }}</td><td>{{ project.environments[key]?.compatibilityDate || '未设置' }}</td><td>{{ project.environments[key]?.variables.map(item => `${item.name} (${item.type})`).join('、') || '无' }}</td><td>{{ Object.entries(project.environments[key]?.bindingCounts || {}).filter(([, count]) => count).map(([kind, count]) => `${kind}: ${count}`).join('、') || '无' }}</td></tr></tbody></table></div>
       <template v-if="deployment"><h3 class="subsection-title">{{ snapshot?.deployment ? '最近面板部署' : '当前生产部署' }}</h3><dl class="worker-detail-grid"><div><dt>部署 ID</dt><dd class="mono">{{ deployment.id }}</dd></div><div><dt>环境</dt><dd>{{ deployment.environment === 'production' ? '生产' : '预览' }}</dd></div><div><dt>阶段 / 状态</dt><dd>{{ deployment.latest_stage?.name }} / {{ stateLabels[deployment.latest_stage?.status] || deployment.latest_stage?.status }}</dd></div><div v-if="deployment.url"><dt>部署地址</dt><dd><a class="action-link" :href="deployment.url" target="_blank" rel="noopener noreferrer"><ExternalLink :size="17"/>访问部署</a></dd></div></dl></template>
@@ -123,7 +128,8 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
       <div class="tunnel-modes" role="group" aria-label="部署环境"><button type="button" :class="{ selected: environment === 'preview' }" :aria-pressed="environment === 'preview'" :disabled="busy" @click="environment = 'preview'">预览</button><button type="button" :class="{ selected: environment === 'production' }" :aria-pressed="environment === 'production'" :disabled="busy" @click="environment = 'production'">生产</button></div>
       <label v-if="environment === 'preview'">预览分支<input v-model="branch" required maxlength="128" :disabled="busy" autocomplete="off" spellcheck="false"/></label>
       <p v-else class="meta">生产分支：{{ project.productionBranch }}</p>
-      <PagesArtifactInput v-model="artifact" :tasks="tasks" :disabled="busy" @busy="inputBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
+      <PagesArtifactInput v-model="artifact" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @built="buildReceipt = $event" @busy="inputBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
+      <SourceBuildAssociation :receipt="buildReceipt" :disabled="busy" @clear="buildReceipt = undefined"/>
       <p v-if="artifact.files.length && !artifactSafe" class="notice" role="status">此产物不包含 Functions，不能覆盖当前项目。</p>
       <label>输入完整名称确认部署<input v-model="confirmName" :disabled="busy" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
       <button class="primary" :disabled="busy || !canDeploy || !artifactSafe || !!validatePagesFiles(artifact.files) || confirmName !== projectName || environment === 'preview' && (!branch || branch === project.productionBranch)"><Upload :size="18"/>{{ environment === 'production' ? '部署到生产' : '部署到预览' }}</button>

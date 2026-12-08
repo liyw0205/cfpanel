@@ -184,12 +184,13 @@ func (s *Server) pagesAPI(w http.ResponseWriter, r *http.Request, parts []string
 	if parts[4] == "deploy" {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(2 * time.Minute))
 		var body struct {
-			ConfirmName string                      `json:"confirmName"`
-			Fingerprint string                      `json:"fingerprint"`
-			Revision    int64                       `json:"revision"`
-			Branch      string                      `json:"branch"`
-			Environment string                      `json:"environment"`
-			Artifact    cloudflareapi.PagesArtifact `json:"artifact"`
+			ConfirmName   string                      `json:"confirmName"`
+			Fingerprint   string                      `json:"fingerprint"`
+			Revision      int64                       `json:"revision"`
+			Branch        string                      `json:"branch"`
+			Environment   string                      `json:"environment"`
+			Artifact      cloudflareapi.PagesArtifact `json:"artifact"`
+			SourceBuildID string                      `json:"sourceBuildId,omitempty"`
 		}
 		if !decodeLimit(w, r, &body, 100<<20) {
 			return
@@ -199,6 +200,7 @@ func (s *Server) pagesAPI(w http.ResponseWriter, r *http.Request, parts []string
 			return
 		}
 		params := map[string]any{"name": name, "branch": body.Branch, "environment": body.Environment, "revision": body.Revision, "fingerprint": body.Fingerprint, "artifactSha256": cloudflareapi.PagesArtifactHash(body.Artifact), "files": len(body.Artifact.Files)}
+		params["sourceBuildId"] = body.SourceBuildID
 		bundle, _ := cloudflareapi.PagesWorkerBundle(body.Artifact)
 		params["usesFunctions"] = bundle.MainModule != ""
 		s.startTask(w, r, "apps.pages.deploy", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
@@ -207,7 +209,7 @@ func (s *Server) pagesAPI(w http.ResponseWriter, r *http.Request, parts []string
 			if err := run.Phase("checking_pages_project", true); err != nil {
 				return nil, err
 			}
-			record, err := s.App.Apps.DeployPages(ctx, id, name, body.Branch, body.Environment, body.Fingerprint, body.Revision, body.Artifact, run)
+			record, err := s.App.Apps.DeployPages(ctx, id, name, body.Branch, body.Environment, body.Fingerprint, body.Revision, body.Artifact, run, body.SourceBuildID)
 			if record.Name == "" {
 				record.Name = name
 			}

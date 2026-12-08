@@ -107,6 +107,16 @@ func TestSourceBuildAPIImportInspectBuildAndReadArtifact(t *testing.T) {
 		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Receipt.Params.SourceID != source.ID || result.Receipt.ArtifactSHA256 == "" || target == "workers" && result.Bundle == nil || target == "pages" && result.Artifact == nil {
 			t.Fatal("validated artifact unavailable", response.Body)
 		}
+		resolved, err := a.Apps.ResolveBuild(task.ID)
+		if err != nil || resolved.Receipt.ArtifactSHA256 != result.Receipt.ArtifactSHA256 || resolved.Receipt.Origin == nil || resolved.Receipt.Origin.Type != "zip" {
+			t.Fatal("successful build cannot be associated", resolved, err)
+		}
+		if err := a.Store.Remove("source-build/results/" + task.ID + "/result.json"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Apps.ResolveBuild(task.ID); err == nil {
+			t.Fatal("missing artifact associated")
+		}
 	}
 	for _, mode := range []string{"invalid", "failed", "unavailable"} {
 		fixture.mode = mode
@@ -117,6 +127,9 @@ func TestSourceBuildAPIImportInspectBuildAndReadArtifact(t *testing.T) {
 		task = waitForTask(t, a.Tasks, task.ID)
 		if task.State != "failed" || task.Result["artifactReady"] == true {
 			t.Fatal("failed build was marked ready", task)
+		}
+		if _, err := a.Apps.ResolveBuild(task.ID); err == nil {
+			t.Fatal("failed build associated")
 		}
 		response = call(s, "GET", "/api/apps/source-build/results/"+task.ID, "", cookie, csrf, "http://panel.test")
 		if response.Code != 404 {

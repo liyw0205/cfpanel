@@ -93,6 +93,10 @@ func errorResponse(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, sourcebuild.ErrInput), errors.Is(err, sourcebuild.ErrArchive):
 		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, sourcebuild.ErrGitHub):
+		status, code, message = 502, "github_source_unavailable", err.Error()
+	case errors.Is(err, apps.ErrBuildSource):
+		status, code, message = 409, "build_source_changed", err.Error()
 	case errors.Is(err, sourcebuild.ErrMissing):
 		status, code, message = 404, "build_cache_missing", err.Error()
 	case errors.Is(err, sourcebuild.ErrUnavailable):

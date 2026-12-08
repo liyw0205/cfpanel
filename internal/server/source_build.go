@@ -10,6 +10,25 @@ import (
 
 func (s *Server) sourceBuildAPI(w http.ResponseWriter, r *http.Request, parts []string) {
 	manager := s.App.SourceBuild
+	if len(parts) == 2 && parts[1] == "github" && r.Method == http.MethodPost {
+		var request sourcebuild.GitHubRequest
+		if !decode(w, r, &request) {
+			return
+		}
+		request, err := sourcebuild.NormalizeGitHub(request)
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		s.startTask(w, r, "apps.source.github", "source-build", request, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			result, err := manager.ImportGitHub(ctx, request, func(phase string) error { return run.Phase(phase, true) })
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"source": result, "deployed": false}, nil
+		})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "status" && r.Method == http.MethodGet {
 		respond(w, 200, manager.Status(r.Context()))
 		return

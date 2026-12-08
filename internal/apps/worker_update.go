@@ -120,14 +120,30 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 
 type WorkerUpdateRequest struct {
 	cloudflareapi.WorkerUpdateInput
-	ConfirmName string `json:"confirmName"`
-	Revision    int64  `json:"revision"`
-	Fingerprint string `json:"fingerprint"`
+	ConfirmName   string `json:"confirmName"`
+	Revision      int64  `json:"revision"`
+	Fingerprint   string `json:"fingerprint"`
+	SourceBuildID string `json:"sourceBuildId,omitempty"`
 }
 
 func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request WorkerUpdateRequest, run *tasks.Run) (Record, error) {
 	if request.ConfirmName != name || !cloudflareapi.ValidWorkerName(name) || !ValidFingerprint(request.Fingerprint) || request.Revision < 1 || cloudflareapi.ValidateWorkerUpdate(request.WorkerUpdateInput) != nil {
 		return Record{}, ErrInput
+	}
+	if request.SourceBuildID != "" && request.Bundle == nil {
+		return Record{}, ErrBuildSource
+	}
+	digest := ""
+	if request.Bundle != nil {
+		digest = cloudflareapi.WorkerBundleHash(*request.Bundle)
+	}
+	taskID := ""
+	if run != nil {
+		taskID = run.ID()
+	}
+	built, err := m.buildSource(request.SourceBuildID, "workers", digest, "production", "", taskID)
+	if err != nil {
+		return Record{}, err
 	}
 	profile, credential, err := m.workerCredential(id)
 	if err != nil {
@@ -201,6 +217,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		return *record, err
 	}
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 4), "deploying", run.ID()
+	if built != nil {
+		record.BuildSource, record.Schema = built, max(record.Schema, 11)
+	}
 	if len(request.Resources) > 0 {
 		record.Schema = max(record.Schema, 5)
 	}

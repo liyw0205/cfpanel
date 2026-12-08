@@ -11,6 +11,8 @@ import type { WorkerBundle, WorkerResourceRow, WorkerAssets } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { validateBundle } from '../workerBundle.mjs'
+import type { SourceBuildReceipt } from '../sourceBuildTypes'
+import SourceBuildAssociation from './SourceBuildAssociation.vue'
 
 type BindingInput = { name: string; type: 'plain_text' | 'secret_text'; value: string }
 const props = defineProps<{ accountId: string; tasks: Task[]; maintenance?: boolean }>()
@@ -22,6 +24,8 @@ const fileInput = ref<HTMLInputElement>()
 const pending = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source'), bundleBusy = ref(false)
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] })
+const buildReceipt = ref<SourceBuildReceipt>()
+watch(sourceMode, () => { buildReceipt.value = undefined }, { flush: 'sync' })
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
 const resourcesBusy = ref(false)
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
@@ -49,7 +53,7 @@ async function submit() {
   error.value = ''
   const body = {
     name: name.value.trim(), confirmName: confirmName.value,
-    ...(sourceMode.value === 'bundle' ? { bundle: bundle.value } : { source: source.value }),
+    ...(sourceMode.value === 'bundle' ? { bundle: bundle.value, sourceBuildId: buildReceipt.value?.buildId } : { source: source.value }),
     compatibilityDate: compatibilityDate.value,
     compatibilityFlags: flags.value.split(',').map(value => value.trim()).filter(Boolean),
     bindings: [...bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })), ...resources.value.map(row=>({name:row.name.trim(),type:row.type,resource:row.resource,jurisdiction:row.jurisdiction}))],
@@ -104,11 +108,12 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; as
       </div>
       <label>再次输入名称确认<input v-model="confirmName" required maxlength="63" autocomplete="off" spellcheck="false"/></label>
       <div class="tunnel-modes" role="tablist" aria-label="Worker 代码来源"><button type="button" role="tab" :aria-selected="sourceMode === 'source'" :class="{ selected: sourceMode === 'source' }" @click="sourceMode = 'source'">单文件代码</button><button type="button" role="tab" :aria-selected="sourceMode === 'bundle'" :class="{ selected: sourceMode === 'bundle' }" @click="sourceMode = 'bundle'">多模块产物</button></div>
-      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { compatibilityDate = receipt.params.compatibilityDate; flags = receipt.params.compatibilityFlags.join(', ') }"/>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { buildReceipt = receipt; compatibilityDate = receipt.params.compatibilityDate; flags = receipt.params.compatibilityFlags.join(', ') }"/>
       <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>Module JavaScript<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
       </template>
+      <SourceBuildAssociation :receipt="buildReceipt" :disabled="busy" @clear="buildReceipt = undefined"/>
       <label>兼容标记<input v-model="flags" placeholder="nodejs_compat" autocomplete="off" spellcheck="false"/></label>
       <WorkerAssetsInput v-model="assets" :disabled="busy" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="addBinding"><Plus :size="17"/>添加</button></div>

@@ -27,6 +27,7 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		CompatibilityFlags []string                      `json:"compatibilityFlags"`
 		Bindings           []cloudflareapi.UploadBinding `json:"bindings"`
 		Assets             *cloudflareapi.WorkerAssets   `json:"assets,omitempty"`
+		SourceBuildID      string                        `json:"sourceBuildId,omitempty"`
 	}
 	if !decodeLimit(w, r, &body, 200<<20) {
 		return
@@ -37,6 +38,10 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 			return
 		}
 		body.Source = cloudflareapi.WorkerBundleEntry(*body.Bundle)
+	}
+	if body.SourceBuildID != "" && body.Bundle == nil {
+		errorResponse(w, apps.ErrBuildSource)
+		return
 	}
 	if body.ConfirmName != body.Name || cloudflareapi.ValidateWorkerUpload(body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings) != nil {
 		fail(w, 400, "invalid_input", "请确认 Worker 名称，并检查 JavaScript、兼容日期和绑定配置")
@@ -61,6 +66,7 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		bindingsForLog = append(bindingsForLog, map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:]), "resource": binding.Resource, "jurisdiction": binding.Jurisdiction})
 	}
 	params := map[string]any{"name": body.Name, "sourceSha256": hex.EncodeToString(sourceHash[:]), "compatibilityDate": body.CompatibilityDate, "compatibilityFlags": body.CompatibilityFlags, "bindings": bindingsForLog}
+	params["sourceBuildId"] = body.SourceBuildID
 	if body.Bundle != nil {
 		params["bundleSha256"] = cloudflareapi.WorkerBundleHash(*body.Bundle)
 	}
@@ -81,9 +87,9 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 				value := cloudflareapi.SingleWorkerBundle("index.js", body.Source)
 				bundle = &value
 			}
-			record, err = s.App.Apps.CreateWorkerBundleWithAssets(ctx, id, body.Name, *bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, *body.Assets, run.ID(), run)
+			record, err = s.App.Apps.CreateWorkerBundleWithAssets(ctx, id, body.Name, *bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, *body.Assets, run.ID(), run, body.SourceBuildID)
 		} else if body.Bundle != nil {
-			record, err = s.App.Apps.CreateWorkerBundle(ctx, id, body.Name, *body.Bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
+			record, err = s.App.Apps.CreateWorkerBundle(ctx, id, body.Name, *body.Bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run, body.SourceBuildID)
 		} else {
 			record, err = s.App.Apps.CreateWorker(ctx, id, body.Name, body.Source, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, run.ID(), run)
 		}

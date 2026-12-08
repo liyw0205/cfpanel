@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"sync"
@@ -40,6 +41,7 @@ type Receipt struct {
 	ArtifactSHA256 string    `json:"artifactSha256"`
 	CreatedAt      time.Time `json:"createdAt"`
 	Review         []string  `json:"review"`
+	Origin         *Origin   `json:"origin,omitempty"`
 }
 type Result struct {
 	Receipt  Receipt                      `json:"receipt"`
@@ -51,9 +53,12 @@ type Manager struct {
 	mu       sync.Mutex
 	building bool
 	Executor Executor
+	HTTP     *http.Client
 }
 
-func New(s *store.Store) *Manager                            { return &Manager{store: s, Executor: newDocker(s.Dir)} }
+func New(s *store.Store) *Manager {
+	return &Manager{store: s, Executor: newDocker(s.Dir), HTTP: newGitHubClient()}
+}
 func (m *Manager) Status(ctx context.Context) ExecutorStatus { return m.Executor.Status(ctx) }
 
 func (m *Manager) prune(group string) error {
@@ -91,11 +96,18 @@ func (m *Manager) prune(group string) error {
 	return nil
 }
 func (m *Manager) Import(data []byte) (Source, error) {
+	return m.importSource(data, &Origin{Type: "zip"})
+}
+func (m *Manager) importSource(data []byte, origin *Origin) (Source, error) {
 	files, err := archiveFiles(data)
 	if err != nil {
 		return Source{}, err
 	}
 	source := describe(data, files)
+	if !validOrigin(origin) {
+		return Source{}, ErrInput
+	}
+	source.Origin = origin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.building {
@@ -107,7 +119,28 @@ func (m *Manager) Import(data []byte) (Source, error) {
 	if err := m.store.Write("source-build/sources/"+source.ID+"/source.zip", data); err != nil {
 		return Source{}, err
 	}
+	if err := m.store.WriteJSON("source-build/sources/"+source.ID+"/origin.json", struct {
+		SourceID string  `json:"sourceId"`
+		Origin   *Origin `json:"origin"`
+	}{source.ID, origin}); err != nil {
+		return Source{}, err
+	}
 	return source, nil
+}
+
+func (m *Manager) origin(id string) (*Origin, error) {
+	var metadata struct {
+		SourceID string  `json:"sourceId"`
+		Origin   *Origin `json:"origin"`
+	}
+	err := m.store.ReadJSON("source-build/sources/"+id+"/origin.json", &metadata)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil || metadata.SourceID != id || metadata.Origin == nil || !validOrigin(metadata.Origin) {
+		return nil, ErrInput
+	}
+	return metadata.Origin, nil
 }
 func (m *Manager) files(id string) ([]File, error) {
 	if !idPattern.MatchString(id) {
@@ -178,7 +211,11 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params) (map
 	if !status.Ready {
 		return nil, ErrUnavailable
 	}
-	receipt := Receipt{BuildID: run.ID(), Params: params, Image: status.Image, Wrangler: status.Wrangler, CreatedAt: time.Now().UTC(), Review: inspection.Review}
+	origin, err := m.origin(params.SourceID)
+	if err != nil {
+		return nil, err
+	}
+	receipt := Receipt{BuildID: run.ID(), Params: params, Image: status.Image, Wrangler: status.Wrangler, CreatedAt: time.Now().UTC(), Review: inspection.Review, Origin: origin}
 	progress := map[string]any{"sourceBuild": receipt, "deployed": false}
 	if err := run.SnapshotResult(progress); err != nil {
 		return nil, err
@@ -210,6 +247,9 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params) (map
 		}
 		result.Receipt.ArtifactSHA256 = cloudflareapi.PagesArtifactHash(*result.Artifact)
 	}
+	if err := ValidateReceipt(result.Receipt); err != nil {
+		return progress, err
+	}
 	m.mu.Lock()
 	err = m.prune("results")
 	if err == nil {
@@ -239,7 +279,7 @@ func (m *Manager) Result(id string) (Result, error) {
 		return Result{}, ErrMissing
 	}
 	var result Result
-	if json.Unmarshal(data, &result) != nil || result.Receipt.BuildID != id || result.Receipt.ArtifactSHA256 == "" {
+	if json.Unmarshal(data, &result) != nil || result.Receipt.BuildID != id || ValidateReceipt(result.Receipt) != nil {
 		return Result{}, ErrBuild
 	}
 	if result.Bundle != nil && result.Artifact == nil && result.Receipt.Params.Target == "workers" && cloudflareapi.ValidateWorkerBundle(*result.Bundle) == nil && cloudflareapi.WorkerBundleHash(*result.Bundle) == result.Receipt.ArtifactSHA256 {

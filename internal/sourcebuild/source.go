@@ -39,6 +39,7 @@ type Source struct {
 	Bytes   int      `json:"bytes"`
 	Roots   []string `json:"roots"`
 	Configs []string `json:"configs"`
+	Origin  *Origin  `json:"origin,omitempty"`
 }
 type Params struct {
 	SourceID           string   `json:"sourceId"`

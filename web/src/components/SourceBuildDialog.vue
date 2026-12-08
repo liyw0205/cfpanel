@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Check, FileArchive, Hammer, RefreshCw, X } from '@lucide/vue'
+import { Check, Download, FileArchive, Hammer, RefreshCw, X } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
@@ -13,6 +13,7 @@ const emit = defineEmits<{ close: []; built: [result: SourceBuildResult]; change
 const source = ref<SourceImport>(), inspection = ref<SourceInspection>(), params = ref<SourceBuildParams>(), status = ref<SourceBuildStatus>()
 const loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref(''), recentId = ref(''), review = ref(false)
 const root = ref('.'), config = ref(''), environment = ref(''), flags = ref(''), result = ref<SourceBuildResult>()
+const sourceMode = ref<'zip' | 'github'>('zip'), repository = ref(''), githubRef = ref('')
 const fileInput = ref<HTMLInputElement>()
 const controller = new AbortController(), handled = new Set<string>()
 let disposed = false, requestKey = '', requestBody = ''
@@ -20,7 +21,7 @@ const busy = computed(() => loading.value || submitting.value || pending.value)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const configs = computed(() => source.value?.configs.filter(name => root.value === '.' || name.startsWith(root.value + '/')).map(name => root.value === '.' ? name : name.slice(root.value.length + 1)) || [])
 const recent = computed(() => props.tasks.filter(item => item.kind === 'apps.source.build' && item.state === 'succeeded' && (item.result?.sourceBuild as SourceBuildResult['receipt'] | undefined)?.params.target === props.target && item.result?.artifactReady))
-const phaseLabels: Record<string, string> = { queued: '等待构建', preparing: '准备构建', checking_source_build: '检查源码与执行器', building_source_container: '正在独立构建', validating_build_artifact: '正在校验产物' }
+const phaseLabels: Record<string, string> = { queued: '等待任务', preparing: '准备任务', resolving_github_source: '正在解析 GitHub 版本', downloading_github_source: '正在下载固定 commit 源码', validating_github_source: '正在校验源码 ZIP', checking_source_build: '检查源码与执行器', building_source_container: '正在独立构建', validating_build_artifact: '正在校验产物' }
 const valid = computed(() => !!params.value && !!status.value?.ready && !inspection.value?.blocked.length && (props.target === 'workers' ? !!params.value.entry.trim() : !!params.value.output.trim()) && !!params.value.compatibilityDate)
 watch(busy, value => emit('busy', value), { immediate: true })
 
@@ -48,13 +49,36 @@ async function readSource(event: Event) {
     const body = new FormData(); body.append('file', file)
     const value = await api<SourceImport>('apps/source-build/import', 'POST', body, undefined, controller.signal)
     if (disposed) return
-    source.value = value
-    const first = value.configs[0] || value.roots.find(name => name !== '.') || '.'
-    root.value = value.configs.length ? first.includes('/') ? first.slice(0, first.lastIndexOf('/')) : '.' : first
-    config.value = value.configs.length ? first.split('/').pop() || '' : ''
-    environment.value = ''; await recognize()
+    await acceptSource(value)
   } catch (cause) { if (!disposed) reportError(cause) }
   finally { loading.value = false }
+}
+async function acceptSource(value: SourceImport) {
+  source.value = value
+  const first = value.configs[0] || value.roots.find(name => name !== '.') || '.'
+  root.value = value.configs.length ? first.includes('/') ? first.slice(0, first.lastIndexOf('/')) : '.' : first
+  config.value = value.configs.length ? first.split('/').pop() || '' : ''
+  environment.value = ''; await recognize()
+}
+async function observe(value: Task, message: string) {
+  if (disposed) return
+  taskId.value = value.taskId; pending.value = activeTaskStates.includes(value.state)
+  requestKey = ''; requestBody = ''
+  emit('changed', value, message)
+  const observed = props.tasks.find(item => item.taskId === value.taskId)
+  if (observed && !activeTaskStates.includes(observed.state)) await finish(observed)
+  else if (!pending.value) await finish(value)
+}
+async function importGitHub() {
+  if (busy.value || props.disabled || !repository.value.trim()) return
+  submitting.value = true; source.value = undefined; inspection.value = undefined; params.value = undefined; result.value = undefined
+  const body = { repository: repository.value.trim(), ref: githubRef.value.trim() }
+  try {
+    const serialized = JSON.stringify(body)
+    if (!requestKey || requestBody !== serialized) { requestBody = serialized; requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('') }
+    await observe(await api<Task>('apps/source-build/github', 'POST', body, requestKey, controller.signal), 'GitHub 源码导入任务已创建')
+  } catch (cause) { if (!disposed) reportError(cause) }
+  finally { submitting.value = false }
 }
 function changeRoot() { config.value = configs.value[0] || ''; environment.value = ''; void recognize() }
 async function readResult(id: string) {
@@ -71,7 +95,8 @@ async function readResult(id: string) {
 async function finish(value: Task) {
   if (disposed || handled.has(value.taskId)) return
   handled.add(value.taskId); pending.value = false
-  if (value.state === 'succeeded' && value.result?.artifactReady) await readResult(value.taskId)
+  if (value.state === 'succeeded' && value.kind === 'apps.source.github' && value.result?.source) await acceptSource(value.result.source as SourceImport)
+  else if (value.state === 'succeeded' && value.result?.artifactReady) await readResult(value.taskId)
 }
 async function start() {
   if (busy.value || props.disabled || !valid.value || !params.value) return
@@ -80,21 +105,14 @@ async function start() {
   try {
     const serialized = JSON.stringify(body)
     if (!requestKey || requestBody !== serialized) { requestBody = serialized; requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('') }
-    const value = await api<Task>('apps/source-build/build', 'POST', body, requestKey, controller.signal)
-    if (disposed) return
-    taskId.value = value.taskId; pending.value = activeTaskStates.includes(value.state)
-    requestKey = ''; requestBody = ''
-    emit('changed', value, '源码构建任务已创建')
-    const observed = props.tasks.find(item => item.taskId === value.taskId)
-    if (observed && !activeTaskStates.includes(observed.state)) await finish(observed)
-    else if (!pending.value) await finish(value)
+    await observe(await api<Task>('apps/source-build/build', 'POST', body, requestKey, controller.signal), '源码构建任务已创建')
   } catch (cause) { if (!disposed) reportError(cause) }
   finally { submitting.value = false }
 }
 async function cancel() {
   if (!task.value?.canCancel || submitting.value) return
   submitting.value = true
-  try { await api(`tasks/${taskId.value}/cancel`, 'POST'); emit('changed', undefined, '正在取消源码构建') }
+  try { await api(`tasks/${taskId.value}/cancel`, 'POST'); emit('changed', undefined, '正在取消源码任务') }
   catch (cause) { reportError(cause) }
   finally { submitting.value = false }
 }
@@ -109,10 +127,13 @@ onUnmounted(() => { disposed = true; controller.abort(); emit('busy', false) })
     <div class="form-stack">
       <div class="section-title"><span class="meta" role="status">{{ status?.message || '正在检查独立构建执行器' }}</span><button type="button" class="icon-button quiet" title="重新检查构建执行器" aria-label="重新检查构建执行器" :disabled="busy" @click="loadStatus"><RefreshCw :size="18"/></button></div>
       <input ref="fileInput" type="file" accept=".zip,application/zip" hidden @change="readSource"/>
-      <div class="form-actions"><button type="button" class="quiet" :disabled="busy" @click="fileInput?.click()"><FileArchive :size="18"/>导入源码 ZIP</button></div>
+      <div class="tunnel-modes" role="tablist" aria-label="源码来源"><button type="button" role="tab" :aria-selected="sourceMode === 'zip'" :class="{ selected: sourceMode === 'zip' }" :disabled="busy" @click="sourceMode = 'zip'">源码 ZIP</button><button type="button" role="tab" :aria-selected="sourceMode === 'github'" :class="{ selected: sourceMode === 'github' }" :disabled="busy" @click="sourceMode = 'github'">GitHub 仓库</button></div>
+      <div v-if="sourceMode === 'zip'" class="form-actions"><button type="button" class="quiet" :disabled="busy" @click="fileInput?.click()"><FileArchive :size="18"/>导入源码 ZIP</button></div>
+      <form v-else class="form-stack" @submit.prevent="importGitHub"><fieldset class="settings-fields form-stack" :disabled="busy || disabled"><label>公开 GitHub 仓库<input v-model="repository" required maxlength="180" placeholder="owner/repo 或 https://github.com/owner/repo" autocomplete="off" spellcheck="false"/></label><label>分支、Tag 或 Commit<input v-model="githubRef" maxlength="256" placeholder="留空使用默认分支" autocomplete="off" spellcheck="false"/></label><button type="submit" class="quiet" :disabled="!repository.trim()"><Download :size="18"/>导入 GitHub 源码</button></fieldset></form>
       <form v-if="source" class="form-stack" @submit.prevent="start">
         <fieldset class="settings-fields form-stack" :disabled="busy">
           <p class="meta">{{ source.files }} 个源码文件 · {{ source.bytes.toLocaleString() }} B</p>
+          <p v-if="source.origin?.type === 'github'" class="meta source-build-origin">{{ source.origin.repository }} · {{ source.origin.ref }}<br/><span class="mono">Commit {{ source.origin.commit }}</span></p>
           <div class="source-build-grid">
             <label>项目根目录<input v-model="root" list="source-build-roots" maxlength="240" autocomplete="off" spellcheck="false" @change="changeRoot"/><datalist id="source-build-roots"><option v-for="name in source.roots" :key="name" :value="name"/></datalist></label>
             <label>Wrangler 配置<select v-model="config" @change="environment = ''; recognize()"><option value="">不使用配置文件</option><option v-for="name in configs" :key="name" :value="name">{{ name }}</option></select></label>
@@ -130,7 +151,7 @@ onUnmounted(() => { disposed = true; controller.abort(); emit('busy', false) })
           </template>
         </fieldset>
       </form>
-      <div v-if="pending" class="section-title"><p class="meta" role="status">{{ phaseLabels[task?.phase || 'queued'] || '正在构建' }}</p><button type="button" class="quiet" :disabled="!task?.canCancel || submitting" @click="cancel"><X :size="18"/>取消构建</button></div>
+      <div v-if="pending" class="section-title"><p class="meta" role="status">{{ phaseLabels[task?.phase || 'queued'] || '正在处理源码任务' }}</p><button type="button" class="quiet" :disabled="!task?.canCancel || submitting" @click="cancel"><X :size="18"/>{{ task?.kind === 'apps.source.github' ? '取消导入' : '取消构建' }}</button></div>
       <label v-if="recent.length && !pending">最近构建<select v-model="recentId" :disabled="busy" @change="recentId && readResult(recentId)"><option value="">选择已完成的构建</option><option v-for="item in recent" :key="item.taskId" :value="item.taskId">{{ new Date(item.startedAt).toLocaleString() }} · {{ item.taskId.slice(0, 8) }}</option></select></label>
       <div v-if="result" class="form-stack source-build-result">
         <h3 class="subsection-title">构建产物已校验</h3>
@@ -148,6 +169,6 @@ onUnmounted(() => { disposed = true; controller.abort(); emit('busy', false) })
 .source-build-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .source-build-result { border-top: 1px solid var(--line); padding-top: 16px; }
 .source-build-review ul, .source-build-result ul { margin: 0; padding-left: 24px; font-size: 14px; line-height: 20px; }
-.source-build-review, .source-build-result { overflow-wrap: anywhere; }
+.source-build-review, .source-build-result, .source-build-origin { overflow-wrap: anywhere; }
 @media (max-width: 600px) { .source-build-grid { grid-template-columns: minmax(0, 1fr); } }
 </style>

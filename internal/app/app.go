@@ -108,6 +108,14 @@ func Open(dir, version string) (a *App, err error) {
 	a.Cloudflare = a.Accounts.Legacy()
 	a.Apps = apps.New(s, a.Accounts)
 	a.SourceBuild = sourcebuild.New(s)
+	a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
+		task, err := a.Tasks.Get(id)
+		if err != nil || task.Kind != "apps.source.build" || task.State != "succeeded" || task.Result["artifactReady"] != true {
+			return sourcebuild.Result{}, tasks.ErrNotFound
+		}
+		return a.SourceBuild.Result(id)
+	}
+	a.Apps.BeforeBuildSource = func() error { return a.upgradeSchema(26) }
 	a.Apps.BeforeWrite = a.UpgradeAppsSchema
 	a.Apps.BeforeTokenWrite = func() error { return a.upgradeSchema(20) }
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites

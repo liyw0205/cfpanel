@@ -84,6 +84,7 @@ const phases: Record<string, string> = { queued: '排队', preparing: '准备', 
 Object.assign(phases, { checking_worker_name: '检查 Worker 名称', uploading_worker: '上传 Worker 与配置', verifying_worker: '核验代码与配置', reading_worker_settings: '读取 Worker 配置', adopting_worker: '接管 Worker', releasing_worker_reference: '解除本机管理' })
 Object.assign(phases, { uploading_worker_assets: '上传 Worker 静态资源' })
 Object.assign(phases, { checking_source_build: '检查源码与执行器', building_source_container: '独立构建源码', validating_build_artifact: '校验构建产物' })
+Object.assign(phases, { resolving_github_source: '解析 GitHub 版本', downloading_github_source: '下载固定 Commit 源码', validating_github_source: '校验 GitHub 源码' })
 Object.assign(phases, { reading_worker_deletion: '读取 Worker 删除范围与状态', checking_worker_deletion: '核对 Worker 删除范围', saving_worker_deletion_snapshot: '保存删除前源码与配置快照', detaching_worker_domain: '解除 Worker 域名', detaching_worker_route: '解除 Worker 路由', deleting_worker: '删除 Worker', verifying_worker_deletion: '核验 Worker 删除结果', acknowledging_worker_deletion: '接受当前 Worker 删除状态' })
 Object.assign(phases, { checking_worker_update: '检查线上版本与配置', saving_worker_snapshot: '保存修改前的源码与配置快照', updating_worker: '更新 Worker 代码与变量', verifying_worker_update: '核验更新后的版本与配置' })
 Object.assign(phases, { reading_worker_deployments: '读取 Worker 云端部署', checking_worker_rollback: '检查回滚版本和当前部署', deploying_worker_version: '提交版本回滚', verifying_worker_rollback: '只读核验回滚部署', acknowledging_worker_rollback: '接受当前部署，不重试回滚' })

@@ -137,10 +137,12 @@ Cloudflare 负责为自定义域名创建 DNS 和证书。已有 Worker 域名�
 
 Worker 的“多模块产物”编辑器和 Pages 的产物输入提供“源码构建”浮窗。先导入源码 ZIP，面板识别项目根目录、`wrangler.toml/json/jsonc`、默认或命名环境及 npm 构建脚本，再确认或修正命令、源码入口、产物目录、兼容日期和标记。支持无 Wrangler 配置的静态 Pages；默认输出目录为 `dist`，可修改。
 
+也可切换到“GitHub 仓库”，填写公开仓库 `owner/repo` 或标准 GitHub HTTPS 仓库地址，选择分支、Tag 或完整 Commit，留空使用默认分支。后端先解析完整 40 位 commit，再下载该 commit 的源码 ZIP；不跟随仓库重定向，不使用 Cloudflare Token，不支持私有仓库。导入任务可取消，限流或失败时保留表单供重试。下载只导入源码，不自动构建或部署。
+
 此功能可选，不给面板主机强制安装 Node/npm/Wrangler。使用本机 Docker 的 Linux 容器执行器，管理员明确准备镜像：
 
 ```sh
-docker build -t cfpanel-source-builder:v1 'https://github.com/liyw0205/cfpanel.git#v0.39.0:scripts/source-builder'
+docker build -t cfpanel-source-builder:v1 'https://github.com/liyw0205/cfpanel.git#v0.40.0:scripts/source-builder'
 ```
 
 这一步会下载 Node 基础镜像和固定版本 Wrangler，不由面板自动执行。Docker 使用本机默认 Unix socket；Windows Docker Desktop 使用本机 named pipe 和 Linux containers。当前不提供 rootless 自定义 socket 或远程 Docker 配置。Termux 没有本机 Docker 执行器时仍可上传外部构建产物，不影响隧道、DNS 和应用管理。
@@ -153,7 +155,11 @@ Worker 使用 Wrangler dry-run 返回完整模块及明确入口；Pages 构建�
 
 任务、阶段、结果 JSON 和有界构建日志位于“日志”的“应用”分类。支持取消和失败后重新构建，重启只标记中断，不自动重跑源码命令。源码 ZIP 最多 16 MiB，展开最多 32 MiB/2,000 文件，拒绝链接、越界路径、`node_modules`、`.git` 和实际 `.env`/`.dev.vars` 文件，可保留 `.env.example/sample`。
 
-源码和成功产物分别最多缓存四份，24 小时后失效，缓存位于数据目录的 `source-build/`，不包含在配置 ZIP 备份中。最近成功任务可重新载入产物；缓存清理后重新导入。任务记录源码摘要、构建参数、实际镜像 ID、Wrangler 版本和产物摘要。GitHub 固定 commit 导入、应用管理记录来源持久化及可复现上游更新仍待后续，不能将临时构建缓存当作应用源码备份。
+源码和成功产物分别最多缓存四份，24 小时后失效，缓存位于数据目录的 `source-build/`，不包含在配置 ZIP 备份中。最近成功任务可重新载入产物；缓存清理后重新导入。任务记录源码摘要、构建参数、实际镜像 ID、Wrangler 版本和产物摘要，GitHub 导入还记录仓库、请求版本及固定 commit。
+
+载入构建产物后，部署表单显示构建来源关联。手动修改或替换产物会取消关联，也可点击解除图标保留产物但移除关联；修改变量或兼容配置不改变产物摘要。后端只接受成功且仍可校验的构建任务，产物摘要或类型不一致、缓存缺失会在调用 Cloudflare 前拒绝部署。Worker 新建/更新和 Pages Direct Upload 部署均支持此关联。
+
+应用详情的“最近源码部署尝试”保存构建回执、仓库/commit、参数、镜像/工具版本、摘要、环境/分支和部署任务。它是最近一次使用构建产物的部署尝试，不是当前线上版本证明；失败、回滚或外部修改不会将其改称当前版本。手动部署不覆盖这条历史来源，接管、刷新及配置备份恢复会保留。记录首次写入升级 config schema 26 / Worker record 11 / Pages record 17；配置 ZIP 保存来源元数据，不包含源码、产物缓存或云资源数据，恢复不会自动下载、构建或部署。旧版降级须使用兼容备份。上游自动更新提醒、构建 Secret 和资源内容迁移仍待后续。
 
 ### Worker 云端部署与版本回滚
 
@@ -282,7 +288,7 @@ Pages 已完成但 DNS 失败时显示未完成阶段。只有确定未提交的
 
 丢失提交响应且没有部署 ID 时不会按分支、时间或最新列表猜测成功；已取得 ID 时按同一项目及部署核验。回滚可通过目标部署成功且生产入口一致恢复核验。确实无法核验时，在项目页核对后输入名称并明确接受当前状态；此操作只解除本地保护，不取消构建、不重试、不宣称原操作成功。
 
-首次部署操作保存 config schema 19 / Pages record 15，备份只包含管理意图和身份，不含 Git 源码或云端部署产物；恢复不重放操作。旧版不能读取新格式，降级前需恢复兼容的升级前备份。面板尚不提供取消云端构建或 GitHub 固定 commit 源码构建，不以删除部署替代取消。
+首次部署操作保存 config schema 19 / Pages record 15，备份只包含管理意图和身份，不含 Git 源码或云端部署产物；恢复不重放操作。旧版不能读取新格式，降级前需恢复兼容的升级前备份。面板尚不提供取消云端构建，不以删除部署替代取消；公开 GitHub 源码导入和独立本地构建见上节。
 
 ### Pages 远端删除
 

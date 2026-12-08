@@ -19,10 +19,17 @@ import (
 	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/backup"
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 )
 
 func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { workerBundleLifecycle(t, linked) })
+	}
+}
+
+func workerBundleLifecycle(t *testing.T, linked bool) {
 	a, s, cookie, csrf := testServer(t)
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
@@ -34,6 +41,9 @@ func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T
 		{Name: "data/empty.txt", Type: "text", Content: []byte{}},
 		{Name: "data/payload.bin", Type: "data", Content: []byte{0, 255, 128, 1}},
 	}}
+	a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
+		return sourcebuild.Result{Receipt: buildReceiptFixture("workers", cloudflareapi.WorkerBundleHash(bundle)), Bundle: &bundle}, nil
+	}
 	kinds := map[string]string{"esm": "application/javascript+module", "text": "text/plain", "data": "application/octet-stream"}
 	var remote cloudflareapi.WorkerBundle
 	version, mutations := 0, 0
@@ -49,10 +59,17 @@ func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T
 			data, err := a.Store.Read(recordPath, 64<<10)
 			record, parseErr := apps.ParseRecord(recordPath, data)
 			expectedConfigSchema := 7
+			expectedRecordSchema := 4
 			if record.Update != nil {
 				expectedConfigSchema = 11
 			}
-			if err != nil || parseErr != nil || record.Schema != 4 || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema {
+			if linked {
+				expectedConfigSchema, expectedRecordSchema = 26, 11
+				if record.BuildSource == nil || record.BuildSource.Receipt.ArtifactSHA256 != cloudflareapi.WorkerBundleHash(bundle) || record.BuildSource.TaskID != record.TaskID {
+					t.Error("source not recorded before cloud write")
+				}
+			}
+			if err != nil || parseErr != nil || record.Schema != expectedRecordSchema || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema {
 				t.Error("bundle write preceded durable intent/schema protection")
 			}
 			reader, err := r.MultipartReader()
@@ -167,6 +184,9 @@ func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T
 		return task
 	}
 	create := map[string]any{"name": "bundle-fixture", "confirmName": "bundle-fixture", "compatibilityDate": "2026-01-01", "bundle": bundle}
+	if linked {
+		create["sourceBuildId"] = strings.Repeat("b", 24)
+	}
 	mode = "helper-drift"
 	if task := submit(base, create); task.State != "partial" || task.Result["verifyRequired"] != true {
 		t.Fatalf("auxiliary drift was reported as deployed: %+v", task)
@@ -196,6 +216,9 @@ func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T
 		t.Fatal("editor lost module bytes or paths")
 	}
 	request := apps.WorkerUpdateRequest{ConfirmName: "bundle-fixture", Revision: state.Revision, Fingerprint: state.Fingerprint, WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{Bundle: &bundle}}
+	if linked {
+		request.SourceBuildID = strings.Repeat("b", 24)
+	}
 	remote.Modules[1].Content = []byte("export default 'changed outside panel'")
 	if task := submit(base+"/bundle-fixture/update", request); task.State != "failed" || mutations != 1 {
 		t.Fatal("auxiliary drift was invisible to preflight")

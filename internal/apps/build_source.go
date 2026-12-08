@@ -1,0 +1,70 @@
+package apps
+
+import (
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/sourcebuild"
+)
+
+var ErrBuildSource = errors.New("构建来源与本次产物不一致或缓存已清理，请重新构建或移除来源关联后上传产物")
+
+// This is the latest source-backed deployment attempt, not a claim about the current cloud version.
+type BuildSource struct {
+	Receipt     sourcebuild.Receipt `json:"receipt"`
+	TaskID      string              `json:"taskId"`
+	Environment string              `json:"environment"`
+	Branch      string              `json:"branch,omitempty"`
+	RecordedAt  time.Time           `json:"recordedAt"`
+}
+
+func validBuildSource(source *BuildSource, provider string) bool {
+	if source == nil {
+		return true
+	}
+	return sourcebuild.ValidateReceipt(source.Receipt) == nil && source.Receipt.Params.Target == provider && taskIDPattern.MatchString(source.TaskID) && !source.RecordedAt.IsZero() && (provider == "workers" && source.Environment == "production" && source.Branch == "" || provider == "pages" && (source.Environment == "production" || source.Environment == "preview") && cloudflareapi.ValidPagesBranch(source.Branch))
+}
+
+func (m *Manager) buildSource(buildID, provider, digest, environment, branch, taskID string) (*BuildSource, error) {
+	if buildID == "" {
+		return nil, nil
+	}
+	if !taskIDPattern.MatchString(buildID) || m.ResolveBuild == nil {
+		return nil, ErrBuildSource
+	}
+	result, err := m.ResolveBuild(buildID)
+	if err != nil || result.Receipt.BuildID != buildID || result.Receipt.ArtifactSHA256 != digest || result.Receipt.Params.Target != provider || sourcebuild.ValidateReceipt(result.Receipt) != nil {
+		return nil, ErrBuildSource
+	}
+	source := &BuildSource{Receipt: result.Receipt, TaskID: taskID, Environment: environment, Branch: branch, RecordedAt: time.Now().UTC()}
+	if !validBuildSource(source, provider) {
+		return nil, ErrBuildSource
+	}
+	return source, nil
+}
+
+func oneBuildID(ids []string) (string, error) {
+	if len(ids) > 1 {
+		return "", ErrBuildSource
+	}
+	if len(ids) == 1 {
+		return ids[0], nil
+	}
+	return "", nil
+}
+
+func (m *Manager) prepareBuildRecord(record *Record) error {
+	if record.BuildSource == nil {
+		return nil
+	}
+	data, err := json.Marshal(record)
+	if err != nil || len(data) > 64<<10 || !validBuildSource(record.BuildSource, record.Provider) {
+		return ErrBuildSource
+	}
+	if m.BeforeBuildSource != nil {
+		return m.BeforeBuildSource()
+	}
+	return nil
+}

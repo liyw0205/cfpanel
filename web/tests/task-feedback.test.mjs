@@ -4,6 +4,17 @@ import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskF
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('GitHub source imports remain application logs and never imply deployment', () => {
+  assert.equal(taskCategory('apps.source.github'), 'applications');
+  const result = createTaskFeedbackTracker().accept(task('succeeded', 'apps.source.github'));
+  assert.equal(result.kind, 'status');
+  assert.match(result.message, /导入成功.*固定 Commit.*尚未构建或部署/);
+  for (const state of ['failed', 'cancelled', 'interrupted']) {
+    const result = createTaskFeedbackTracker().accept(task(state, 'apps.source.github'));
+    assert.doesNotMatch(result?.message || '', /导入成功/);
+  }
+});
+
 test('resource creation distinguishes verified, unknown, accepted and abandoned results', () => {
   for (const kind of ['apps.resources.create', 'apps.resources.resolve']) {
     assert.equal(taskCategory(kind), 'applications');

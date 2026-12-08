@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import BuildSourceDetails from './BuildSourceDetails.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { Check, RefreshCw, Trash2, Unlink } from '@lucide/vue'
 import { api } from '../api'
@@ -167,6 +168,7 @@ onMounted(async () => {
         <tr v-for="binding in snapshot.worker.bindings" :key="binding.name"><td class="mono">{{ binding.name }}</td><td>{{ binding.type }}</td><td><code v-if="binding.text !== undefined">{{ binding.text }}</code><span v-else-if="binding.resource">{{ binding.resource }}{{ binding.jurisdiction ? ` · ${binding.jurisdiction}` : '' }}</span><span v-else>{{ binding.sensitive ? '已配置，值不回读' : '未提供值' }}</span></td></tr>
         <tr v-if="!snapshot.worker.bindings.length"><td colspan="3" class="meta">没有配置项或资源绑定</td></tr>
       </tbody></table></div>
+      <BuildSourceDetails :source="snapshot.record?.buildSource"/>
       <form v-if="!snapshot.record || snapshot.record.status !== 'ready'" class="worker-adopt-form" @submit.prevent="start('adopt')">
         <p>{{ snapshot.record ? '本次部署尚未核验成功。确认接管表示接受当前远端配置，Secret 原值无法回读。' : '接管只保存本机管理记录，不会修改 Cloudflare 上的 Worker。' }}</p>
         <label>输入完整名称确认接管<input v-model="confirmName" :disabled="busy" :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>

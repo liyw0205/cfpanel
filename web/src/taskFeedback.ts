@@ -17,6 +17,7 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'apps.source.github': '导入 GitHub 源码',
   'apps.source.build': '源码独立构建',
   'apps.resources.create': '新建云端资源', 'apps.resources.resolve': '核验云端资源',
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
@@ -55,6 +56,7 @@ export const taskNames: Record<string, string> = {
   'backup.create': '创建配置备份', 'backup.upload': '导入配置备份', 'backup.restore': '恢复配置备份',
 }
 const successMessages: Record<string, string> = {
+  'apps.source.github': 'GitHub 源码导入成功，已固定 Commit，尚未构建或部署',
   'apps.source.build': '源码构建与产物校验成功，尚未部署',
   'cloudflare.api-token.set': '全局 Token 设置保存成功', 'cloudflare.api-token.clear': '全局 Token 清除成功，单独配置保留',
   'apps.token.set': '独立 Token 设置保存成功', 'apps.token.clear': '独立 Token 清除成功', 'apps.account.bind': '账号身份绑定成功', 'apps.refresh': '应用列表刷新成功',

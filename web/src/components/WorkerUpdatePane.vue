@@ -11,6 +11,8 @@ import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
 import { createWorkerHistoryDraft, workerCompatibilityError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
+import type { SourceBuildReceipt } from '../sourceBuildTypes'
+import SourceBuildAssociation from './SourceBuildAssociation.vue'
 
 const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string; restoreConfig?: boolean }>()
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; busy: [value: boolean]; finished: [] }>()
@@ -22,6 +24,8 @@ const compatibilityError = computed(() => editCompatibility.value ? workerCompat
 const compatibilityChanged = computed(() => editCompatibility.value && !!state.value && (compatibility.value.date !== state.value.worker.compatibilityDate || JSON.stringify([...compatibility.value.flags].sort()) !== JSON.stringify([...(state.value.worker.compatibilityFlags || [])].sort())))
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
+const buildReceipt = ref<SourceBuildReceipt>()
+watch(sourceMode, () => { buildReceipt.value = undefined }, { flush: 'sync' })
 const mode = ref<'source' | 'bindings' | 'resources' | 'assets' | 'compatibility'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
 const resourcesBusy = ref(false)
@@ -32,7 +36,7 @@ const task = computed(() => props.tasks.find(item => item.taskId === taskId.valu
 const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
-const changed = computed(() => codeChanged.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value || compatibilityChanged.value)
+const changed = computed(() => codeChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || !!assets.value || compatibilityChanged.value)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
 const resourceCount = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'assets'].includes(binding.type)).length || 0)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
@@ -53,6 +57,7 @@ async function load() {
   try {
     const result = await api<WorkerEditor>(`${base}/edit`)
     state.value = result
+    buildReceipt.value = undefined
     source.value = result.source
     bundle.value = result.bundle || { mainModule: result.moduleName, modules: [{ name: result.moduleName, type: 'esm', content: encodeBytes(new TextEncoder().encode(result.source)) }] }
     originalBundle = JSON.stringify(bundle.value)
@@ -108,7 +113,7 @@ async function submit() {
   error.value = ''
   const body = {
     confirmName: confirmName.value, revision: state.value.revision, fingerprint: state.value.fingerprint,
-    ...(codeChanged.value ? sourceMode.value === 'bundle' ? { bundle: bundle.value } : { source: source.value } : {}),
+    ...(codeChanged.value || buildReceipt.value ? sourceMode.value === 'bundle' ? { bundle: bundle.value, sourceBuildId: buildReceipt.value?.buildId } : { source: source.value } : {}),
     bindings: changes.value.map(binding => binding.action === 'delete'
       ? { name: binding.name, action: 'delete' }
       : { name: binding.name.trim(), action: 'set', type: binding.type, value: binding.value }),
@@ -176,12 +181,13 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <button type="button" role="tab" :aria-selected="mode === 'compatibility'" :class="{ selected: mode === 'compatibility' }" @click="mode = 'compatibility'">兼容配置</button>
     </div>
     <div v-show="mode === 'source'" class="form-stack">
-      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { editCompatibility = true; compatibilityDate = receipt.params.compatibilityDate; compatibilityFlags = receipt.params.compatibilityFlags.join(', ') }"/>
+      <WorkerBundleEditor v-if="sourceMode === 'bundle'" v-model="bundle" :tasks="tasks" :disabled="busy" @update:model-value="buildReceipt = undefined" @busy="bundleBusy = $event" @changed="(task, message) => emit('changed', task, message)" @built="receipt => { buildReceipt = receipt; editCompatibility = true; compatibilityDate = receipt.params.compatibilityDate; compatibilityFlags = receipt.params.compatibilityFlags.join(', ') }"/>
       <template v-else>
       <div class="row"><input ref="fileInput" type="file" accept=".js,.mjs,text/javascript,application/javascript" hidden @change="loadFile"/><button type="button" class="quiet" @click="fileInput?.click()"><Upload :size="17"/>选择 JavaScript 文件</button></div>
       <label>{{ state.moduleName }}<textarea v-model="source" required maxlength="16777216" rows="14" class="mono worker-source" spellcheck="false" autocomplete="off"></textarea></label>
       <button type="button" class="quiet" @click="openBundle"><Plus :size="17"/>管理模块文件</button>
       </template>
+      <SourceBuildAssociation :receipt="buildReceipt" :disabled="busy" @clear="buildReceipt = undefined"/>
     </div>
     <div v-show="mode === 'bindings'" class="form-stack">
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="bindings.push({ name: '', type: 'plain_text', action: 'set', value: '', existing: false })"><Plus :size="17"/>添加</button></div>

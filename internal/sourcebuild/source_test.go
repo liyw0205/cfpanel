@@ -185,6 +185,9 @@ func TestSourceBuildCacheProvenanceAndNoReplay(t *testing.T) {
 		t.Fatalf("task %+v", task)
 	}
 	result, err := manager.Result(task.ID)
+	if result.Receipt.Origin == nil || result.Receipt.Origin.Type != "zip" {
+		t.Fatal("ZIP origin not retained in build receipt")
+	}
 	if err != nil || result.Receipt.Params.SourceID != source.ID || result.Receipt.Image != executor.image || result.Receipt.Wrangler != WranglerVersion || result.Receipt.ArtifactSHA256 != cloudflareapi.WorkerBundleHash(*result.Bundle) {
 		t.Fatal("missing provenance", result, err)
 	}
