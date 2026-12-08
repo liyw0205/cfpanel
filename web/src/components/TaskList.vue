@@ -87,6 +87,7 @@ Object.assign(phases, { reading_worker_domains: '读取 Worker 域名', reading_
 Object.assign(phases, { reading_worker_access: '读取路由或访问设置', checking_worker_access: '核对入口身份与状态', writing_worker_access: '提交入口变更', verifying_worker_access: '核验入口变更', acknowledging_worker_access: '确认当前入口状态' })
 Object.assign(phases, { restarting: '重启并恢复隧道', rollback: '正在回滚' })
 Object.assign(phases, { checking_pages_config: '核对 Pages 环境配置', checking_pages_resources: '校验 Pages 绑定资源', writing_pages_config: '保存 Pages 环境配置', verifying_pages_config: '核验 Pages 环境配置', acknowledging_pages_config: '接受当前 Pages 配置' })
+Object.assign(phases, { reading_pages_deployments: '读取 Pages 部署记录', reading_pages_logs: '读取 Pages 构建日志' })
 Object.assign(phases, { reading_pages_deletion: '读取 Pages 删除范围与状态', checking_pages_deletion: '核对 Pages 删除范围', deleting_pages_project: '删除 Pages 项目', verifying_pages_deletion: '核验 Pages 删除结果', acknowledging_pages_deletion: '接受当前 Pages 删除状态' })
 Object.assign(phases, { reading_dns_routes: '读取已有 DNS', packing_backup: '打包配置', saving_backup: '保存备份', restoring_backup: '恢复配置' })
 Object.assign(phases, { verifying_dns_token: '验证 DNS Token', clearing_local_dns_token: '清除本地 DNS Token', reading_cloudflare_zones: '读取可访问区域', reading_cloudflare_records: '读取 DNS 记录' })

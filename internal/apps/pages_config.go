@@ -26,13 +26,14 @@ type PagesConfigIntent struct {
 	Fingerprint   string    `json:"fingerprint"`
 	SecretWrite   bool      `json:"secretWrite"`
 	ResourceWrite bool      `json:"resourceWrite,omitempty"`
+	BuildWrite    bool      `json:"buildWrite,omitempty"`
 	Accepted      bool      `json:"accepted"`
 	TaskID        string    `json:"taskId"`
 	StartedAt     time.Time `json:"startedAt"`
 }
 
 func validPagesConfigIntent(intent *PagesConfigIntent) bool {
-	return cloudflareapi.ValidPagesID(intent.ProjectID) && (intent.Environment == "production" || intent.Environment == "preview") && ValidFingerprint(intent.Fingerprint) && taskIDPattern.MatchString(intent.TaskID) && !intent.StartedAt.IsZero()
+	return cloudflareapi.ValidPagesID(intent.ProjectID) && (intent.Environment == "production" || intent.Environment == "preview") && (!intent.BuildWrite || intent.Environment == "production" && !intent.SecretWrite && !intent.ResourceWrite) && ValidFingerprint(intent.Fingerprint) && taskIDPattern.MatchString(intent.TaskID) && !intent.StartedAt.IsZero()
 }
 
 type PagesConfigRequest struct {
@@ -103,12 +104,28 @@ func (m *Manager) ChangePagesConfig(ctx context.Context, id, name string, reques
 	if plan.ResourceWrite {
 		record.Schema = max(record.Schema, 11)
 	}
-	record.PagesConfigIntent = &PagesConfigIntent{ProjectID: project.ID, Environment: request.Environment, Fingerprint: plan.Fingerprint, SecretWrite: plan.SecretWrite, ResourceWrite: plan.ResourceWrite, TaskID: run.ID(), StartedAt: time.Now().UTC()}
+	if plan.BuildWrite {
+		if record.Schema < 12 && record.Pages.Kind == "deploy" {
+			record.Pages.LegacyFunctionsEvidence = true
+		}
+		record.Schema = max(record.Schema, 14)
+	}
+	record.PagesConfigIntent = &PagesConfigIntent{ProjectID: project.ID, Environment: request.Environment, Fingerprint: plan.Fingerprint, SecretWrite: plan.SecretWrite, ResourceWrite: plan.ResourceWrite, BuildWrite: plan.BuildWrite, TaskID: run.ID(), StartedAt: time.Now().UTC()}
 	if err := run.Phase("writing_pages_config", false); err != nil {
 		return result, err
 	}
 	if err := m.savePages(record, credential, false); err != nil {
 		return result, err
+	}
+	if plan.BuildWrite {
+		current, readErr := m.Client.ReadPagesProject(ctx, credential.Token, profile.AccountID, name)
+		if readErr != nil || current.ID != project.ID || current.Fingerprint != project.Fingerprint {
+			record.PagesConfigIntent = nil
+			if readErr == nil {
+				readErr = ErrPagesDrift
+			}
+			return result, errors.Join(readErr, m.savePages(record, credential, false))
+		}
 	}
 	writeErr := m.Client.ChangePagesConfig(ctx, credential.Token, profile.AccountID, name, project.ID, plan)
 	if isDefiniteWorkerRejection(writeErr) {
@@ -125,6 +142,7 @@ func (m *Manager) ChangePagesConfig(ctx context.Context, id, name string, reques
 	snapshot, verifyErr := m.RefreshPages(ctx, id, name)
 	if verifyErr == nil && snapshot.Record != nil && snapshot.Record.PagesConfigIntent == nil {
 		result["configSaved"], result["requiresDeployment"] = true, true
+		result["buildSaved"] = plan.BuildWrite
 		return result, nil
 	}
 	result["verifyRequired"] = true

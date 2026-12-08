@@ -26,9 +26,16 @@ type PagesConfigChange struct {
 	CompatibilityDate  *string                `json:"compatibilityDate,omitempty"`
 	CompatibilityFlags *[]string              `json:"compatibilityFlags,omitempty"`
 	AlwaysUseLatest    *bool                  `json:"alwaysUseLatest,omitempty"`
+	Build              *PagesBuildChange      `json:"build,omitempty"`
 }
 
 func ValidatePagesConfig(change PagesConfigChange) error {
+	if change.Build != nil {
+		if change.Environment != "production" || len(change.Variables) > 0 || len(change.Resources) > 0 || change.CompatibilityDate != nil || change.CompatibilityFlags != nil || change.AlwaysUseLatest != nil {
+			return ErrPagesConfig
+		}
+		return ValidatePagesBuild(*change.Build)
+	}
 	if change.Environment != "production" && change.Environment != "preview" || len(change.Variables)+len(change.Resources) > 100 || len(change.Variables) == 0 && len(change.Resources) == 0 && change.CompatibilityDate == nil && change.CompatibilityFlags == nil && change.AlwaysUseLatest == nil {
 		return ErrPagesConfig
 	}
@@ -95,6 +102,13 @@ func pagesConfigDocument(project PagesProject) (map[string]any, error) {
 
 // Secret ciphertext/masks are not evidence of a submitted plaintext value.
 func pagesConfigDigest(document map[string]any, resources bool) string {
+	if build, ok := document["build"].(map[string]any); ok {
+		for _, key := range []string{"build_command", "root_dir", "destination_dir", "web_analytics_tag", "web_analytics_token", "build_caching"} {
+			if build[key] == nil || build[key] == "" {
+				delete(build, key)
+			}
+		}
+	}
 	for _, config := range document["configs"].(map[string]any) {
 		env, ok := config.(map[string]any)
 		if !ok {
@@ -136,6 +150,13 @@ func PagesConfigFingerprint(project PagesProject, resources ...bool) string {
 	if err != nil {
 		return ""
 	}
+	if len(resources) > 1 && resources[1] {
+		build, ok := pagesBuildDocument(project)
+		if !ok {
+			return ""
+		}
+		document["build"] = build
+	}
 	return pagesConfigDigest(document, len(resources) > 0 && resources[0])
 }
 
@@ -169,6 +190,7 @@ type PagesConfigPlan struct {
 	Fingerprint   string
 	SecretWrite   bool
 	ResourceWrite bool
+	BuildWrite    bool
 	Resources     []UploadBinding
 	body          map[string]any
 }
@@ -176,6 +198,9 @@ type PagesConfigPlan struct {
 func PlanPagesConfig(project PagesProject, change PagesConfigChange) (PagesConfigPlan, error) {
 	if err := ValidatePagesConfig(change); err != nil {
 		return PagesConfigPlan{}, err
+	}
+	if change.Build != nil {
+		return planPagesBuild(project, *change.Build)
 	}
 	document, err := pagesConfigDocument(project)
 	if err != nil {

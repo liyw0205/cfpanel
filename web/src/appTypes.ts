@@ -16,7 +16,7 @@ export type WorkerBinding = { name: string; type: string; text?: string; value?:
 export type WorkerResource = { id: string; name: string; type: string; jurisdiction?: string }
 export type WorkerResourceRow = { name: string; type: string; resource: string; jurisdiction: string; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }
 export type WorkerDetails = { name: string; etag: string; tag: string; modifiedAt: string; hasModules: boolean; hasAssets: boolean; compatibilityDate: string; compatibilityFlags: string[]; bindings: WorkerBinding[]; fingerprint: string }
-export type WorkerRecord = { profileId: string; accountId: string; provider: string; name: string; ownership: string; status?: 'ready' | 'deploying' | 'unknown' | 'failed'; taskId?: string; revision: number; fingerprint: string; domainIntent?: { action: 'attach' | 'detach'; hostname: string; taskId: string }; pagesDomainIntent?: { action: 'attach' | 'detach' | 'retry'; hostname: string; taskId: string; accepted?: boolean }; pagesConfigIntent?: { environment: string; secretWrite: boolean; accepted: boolean; taskId: string }; pagesDeleteIntent?: { projectId: string; fingerprint: string; taskId: string; startedAt: string }; accessIntent?: { scope: string; action: string; pattern?: string; routeId?: string; enabled?: boolean; previews?: boolean; taskId: string }; deleteIntent?: { tag: string; etag: string; fingerprint: string; taskId: string; createdAt: string }; pages?: { kind: string; projectId?: string; deploymentId?: string; environment?: string; branch?: string; productionBranch: string; artifactSha256?: string }; createdAt: string; updatedAt: string }
+export type WorkerRecord = { profileId: string; accountId: string; provider: string; name: string; ownership: string; status?: 'ready' | 'deploying' | 'unknown' | 'failed'; taskId?: string; revision: number; fingerprint: string; domainIntent?: { action: 'attach' | 'detach'; hostname: string; taskId: string }; pagesDomainIntent?: { action: 'attach' | 'detach' | 'retry'; hostname: string; taskId: string; accepted?: boolean }; pagesConfigIntent?: { environment: string; secretWrite: boolean; accepted: boolean; taskId: string; buildWrite?: boolean }; pagesDeleteIntent?: { projectId: string; fingerprint: string; taskId: string; startedAt: string }; accessIntent?: { scope: string; action: string; pattern?: string; routeId?: string; enabled?: boolean; previews?: boolean; taskId: string }; deleteIntent?: { tag: string; etag: string; fingerprint: string; taskId: string; createdAt: string }; pages?: { kind: string; projectId?: string; deploymentId?: string; environment?: string; branch?: string; productionBranch: string; artifactSha256?: string }; createdAt: string; updatedAt: string }
 export type WorkerSnapshot = { worker?: WorkerDetails; record?: WorkerRecord; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type WorkerModule = { name: string; type: string; content: string }
 export type WorkerBundle = { mainModule: string; modules: WorkerModule[] }
@@ -41,10 +41,12 @@ export type WorkerHistoryDetail = {
 }
 
 export type PagesArtifact = { files: { name: string; content: string }[] }
-export type PagesDeployment = { id: string; environment: string; url: string; created_on: string; uses_functions?: boolean; latest_stage: { name: string; status: string } }
+export type PagesDeployment = { id: string; environment: string; url: string; created_on: string; uses_functions?: boolean; latest_stage: { name: string; status: string }; deployment_trigger?: { type?: string; metadata?: { branch?: string; commit_hash?: string; commit_message?: string } } }
+export type PagesBuildSettings = { command: string; root: string; output: string; caching?: boolean; editable: boolean; repository?: string }
 export type PagesProject = {
   id: string; name: string; productionBranch: string; createdAt: string; domains: string[]; subdomain?: string; source: string; fingerprint: string; deployment?: PagesDeployment
   hasFunctions: boolean; functionsKnown: boolean
+  build?: PagesBuildSettings
   environments: Record<string, { compatibilityDate?: string; compatibilityFlags: string[]; alwaysUseLatest?: boolean; wranglerManaged?: boolean; variables: { name: string; type: string; value?: string; editable?: boolean }[]; resources?: WorkerBinding[]; bindingCounts: Record<string, number> }>
 }
 export type PagesConfigDraft = {
@@ -56,3 +58,5 @@ export type PagesSnapshot = { project?: PagesProject; record?: WorkerRecord; dep
 export type PagesDomain = { id: string; domainId: string; name: string; status: string; zoneId?: string; createdAt: string; certificateAuthority?: string; validationStatus?: string; validationMethod?: string; verificationStatus?: string; txtName?: string; txtValue?: string; fingerprint: string }
 export type PagesDomainsSnapshot = { items: PagesDomain[]; record?: WorkerRecord; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type PagesDeleteSnapshot = { preview?: { project: PagesProject; domains: PagesDomain[]; fingerprint: string }; record?: WorkerRecord; outcome?: 'absent' | 'present' | 'replaced'; checkedAt: string; cacheMiss: boolean; stale: boolean }
+export type PagesHistorySnapshot = { items: PagesDeployment[]; page: number; environment: string; hasNext: boolean; checkedAt: string; cacheMiss: boolean; stale: boolean }
+export type PagesLogsSnapshot = { data: { ts: string; line: string }[]; total: number; deploymentId: string; deployment?: PagesDeployment; includes_container_logs: boolean; truncated: boolean; checkedAt: string; cacheMiss: boolean; stale: boolean }

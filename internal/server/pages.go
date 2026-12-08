@@ -91,8 +91,12 @@ func (s *Server) pagesAPI(w http.ResponseWriter, r *http.Request, parts []string
 		s.pagesDomainsAPI(w, r, parts)
 		return
 	}
-	if len(parts) >= 5 && parts[4] == "config" {
+	if len(parts) >= 5 && (parts[4] == "config" || parts[4] == "build") {
 		s.pagesConfigAPI(w, r, parts)
+		return
+	}
+	if len(parts) >= 5 && parts[4] == "deployments" {
+		s.pagesHistoryAPI(w, r, parts)
 		return
 	}
 	if len(parts) >= 5 && parts[4] == "deletion" {

@@ -118,6 +118,8 @@ func (m *Manager) RefreshPagesDelete(ctx context.Context, id, name string) (Page
 			delete(m.cache, id+":pages")
 			delete(m.pages, id+":"+name)
 			delete(m.pagesDomains, id+":"+name)
+			delete(m.pagesHistory, id+":"+name)
+			delete(m.pagesLogs, id+":"+name)
 		}
 		snapshot.Record, snapshot.CheckedAt = latest, time.Now().UTC()
 		if m.pagesDeletions == nil {

@@ -12,10 +12,12 @@ import PagesArtifactInput from './PagesArtifactInput.vue'
 import PagesDomainsPane from './PagesDomainsPane.vue'
 import PagesConfigPane from './PagesConfigPane.vue'
 import PagesDeletePane from './PagesDeletePane.vue'
+import PagesBuildPane from './PagesBuildPane.vue'
+import PagesHistoryPane from './PagesHistoryPane.vue'
 
 const props = defineProps<{ accountId: string; projectName: string; tasks: Task[]; maintenance?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string] }>()
-const snapshot = ref<PagesSnapshot>(), tab = ref<'details' | 'deploy' | 'domains' | 'config' | 'delete'>('details'), environment = ref('preview'), branch = ref('preview')
+const snapshot = ref<PagesSnapshot>(), tab = ref<'details' | 'deploy' | 'domains' | 'config' | 'delete' | 'build' | 'history'>('details'), environment = ref('preview'), branch = ref('preview')
 const artifact = ref<PagesArtifact>({ files: [] }), confirmName = ref(''), acknowledge = ref(false), release = ref(false)
 const submitting = ref(false), reading = ref(false), inputBusy = ref(false), domainBusy = ref(false), failed = ref(false)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
@@ -65,7 +67,8 @@ async function finish(task: Task) {
   if (task.kind === 'apps.pages.forget' && task.state === 'succeeded') { emit('close'); return }
   if ((task.kind === 'apps.pages.delete' || task.kind.startsWith('apps.pages.deletion.')) && task.state === 'succeeded' && task.result?.deleted === true) { emit('close'); return }
   if (task.kind === 'apps.pages.delete' || task.kind.startsWith('apps.pages.deletion.')) { await load(); return }
-  failed.value = !task.kind.startsWith('apps.pages.domains.') && !task.kind.startsWith('apps.pages.config.') && task.state !== 'succeeded'
+  if (task.kind.startsWith('apps.pages.deployments.') || task.kind.startsWith('apps.pages.logs.')) return
+  failed.value = !task.kind.startsWith('apps.pages.domains.') && !task.kind.startsWith('apps.pages.config.') && !task.kind.startsWith('apps.pages.build.') && task.state !== 'succeeded'
   await load()
   if (task.kind !== 'apps.pages.refresh' && snapshot.value?.cacheMiss) setTimeout(() => { if (!disposed) void start('refresh', true) }, 0)
 }
@@ -78,7 +81,7 @@ watch(() => props.tasks, tasks => {
 }, { immediate: true })
 watch(environment, () => { confirmName.value = '' })
 function automatic() {
-  if (document.visibilityState !== 'visible' || tab.value === 'domains' || tab.value === 'config' || tab.value === 'delete' || record.value?.pagesDeleteIntent || busy.value || failed.value || Date.now() < automaticAt) return
+  if (document.visibilityState !== 'visible' || !['details', 'deploy'].includes(tab.value) || record.value?.pagesDeleteIntent || busy.value || failed.value || Date.now() < automaticAt) return
   if (pending.value || snapshot.value?.stale || snapshot.value?.cacheMiss) void start('refresh', true)
 }
 onMounted(async () => { await load(); automatic(); timer = setInterval(automatic, 15000) })
@@ -90,6 +93,8 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
     <div class="tunnel-modes" role="tablist" aria-label="Pages 详情">
       <button role="tab" :aria-selected="tab === 'details'" :class="{ selected: tab === 'details' }" :disabled="busy" @click="tab = 'details'">项目</button>
       <button role="tab" :aria-selected="tab === 'deploy'" :class="{ selected: tab === 'deploy' }" :disabled="busy || !canDeploy" @click="tab = 'deploy'; confirmName = ''">部署</button>
+      <button v-if="project?.build" role="tab" :aria-selected="tab === 'build'" :class="{ selected: tab === 'build' }" :disabled="busy || !!record?.pagesDeleteIntent || !!replaced" @click="tab = 'build'; confirmName = ''">构建</button>
+      <button role="tab" :aria-selected="tab === 'history'" :class="{ selected: tab === 'history' }" :disabled="busy || !project || !!replaced" @click="tab = 'history'">部署记录</button>
       <button role="tab" :aria-selected="tab === 'domains'" :class="{ selected: tab === 'domains' }" :disabled="busy || !project || !!record?.pagesDeleteIntent || !!replaced" @click="tab = 'domains'; confirmName = ''">域名</button>
       <button role="tab" :aria-selected="tab === 'config'" :class="{ selected: tab === 'config' }" :disabled="busy || !project || !!record?.pagesDeleteIntent || !!replaced" @click="tab = 'config'; confirmName = ''">配置</button>
       <button role="tab" :aria-selected="tab === 'delete'" :class="{ selected: tab === 'delete' }" :disabled="busy || !record" @click="tab = 'delete'; confirmName = ''">删除</button>
@@ -110,7 +115,7 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
         <button class="primary" :disabled="busy || confirmName !== projectName || pending && !acknowledge"><Check :size="18"/>{{ pending ? '接受当前状态' : '接管项目' }}</button>
       </form>
       <p v-else-if="record.pagesDomainIntent" class="notice">域名操作仍待核验，请在域名页核对当前状态。</p>
-      <p v-else-if="record.pagesConfigIntent" class="notice">环境配置仍待核验，请在配置页核对当前状态。</p>
+      <p v-else-if="record.pagesConfigIntent" class="notice">{{ record.pagesConfigIntent.buildWrite ? '构建设置仍待核验，请在构建页核对当前状态。' : '环境配置仍待核验，请在配置页核对当前状态。' }}</p>
       <div v-else class="worker-adopt-form"><button v-if="!release" type="button" class="quiet" :disabled="busy" @click="release = true; confirmName = ''"><Unlink :size="18"/>解除本机管理</button><form v-else class="form-stack" @submit.prevent="start('forget')"><label>输入完整名称确认解除<input v-model="confirmName" :disabled="busy" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label><button class="danger" :disabled="busy || confirmName !== projectName"><Unlink :size="18"/>解除本机管理</button></form></div>
     </template>
     <form v-if="tab === 'deploy' && project" class="form-stack" @submit.prevent="start('deploy')">
@@ -125,5 +130,7 @@ onUnmounted(() => { disposed = true; generation++; clearInterval(timer) })
     <PagesDomainsPane v-if="tab === 'domains' && project" :account-id="accountId" :project-name="projectName" :project="project" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <PagesConfigPane v-if="tab === 'config' && project" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <PagesDeletePane v-if="tab === 'delete'" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load" @deleted="emit('close')"/>
+    <PagesBuildPane v-if="tab === 'build' && project" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
+    <PagesHistoryPane v-if="tab === 'history' && project" :account-id="accountId" :project-name="projectName" :tasks="tasks" :maintenance="maintenance || reading || submitting || !!active" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
   </EditorDialog>
 </template>

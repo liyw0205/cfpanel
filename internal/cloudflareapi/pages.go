@@ -85,6 +85,7 @@ type PagesProject struct {
 	FunctionsKnown   bool                        `json:"functionsKnown"`
 	Environments     map[string]PagesEnvironment `json:"environments"`
 	Fingerprint      string                      `json:"fingerprint"`
+	Build            *PagesBuildSettings         `json:"build,omitempty"`
 	raw              map[string]json.RawMessage
 }
 
@@ -191,7 +192,8 @@ func (c *Client) ReadPagesProject(ctx context.Context, token, accountID, name st
 	if wire.LatestDeployment != nil {
 		latestID = wire.LatestDeployment.ID
 	}
-	project.Fingerprint = workerDigest(map[string]any{"id": wire.ID, "name": name, "branch": wire.ProductionBranch, "source": canonical(raw["source"]), "configs": canonical(raw["deployment_configs"]), "hasFunctions": project.HasFunctions, "functionsKnown": project.FunctionsKnown, "canonicalDeployment": canonicalID, "latestDeployment": latestID})
+	project.Fingerprint = workerDigest(map[string]any{"id": wire.ID, "name": name, "branch": wire.ProductionBranch, "source": canonical(raw["source"]), "build": canonical(raw["build_config"]), "configs": canonical(raw["deployment_configs"]), "hasFunctions": project.HasFunctions, "functionsKnown": project.FunctionsKnown, "canonicalDeployment": canonicalID, "latestDeployment": latestID})
+	project.Build = pagesBuildView(project)
 	for _, key := range []string{"production", "preview"} {
 		config := wire.Configs[key]
 		env := PagesEnvironment{CompatibilityDate: config.Date, CompatibilityFlags: config.Flags, BindingCounts: map[string]int{}}

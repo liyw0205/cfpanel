@@ -79,7 +79,7 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
     <p v-if="saved" class="notice" role="status">配置已保存，新部署后生效；现有部署未改变。</p>
     <p v-if="record?.pagesDomainIntent" class="notice">域名操作仍待核验，请在域名页核对当前状态。</p>
     <template v-if="unresolved">
-      <p class="notice">{{ unresolved.environment === 'production' ? '生产' : '预览' }}配置仍待核验。{{ unresolved.secretWrite && !unresolved.accepted ? 'Secret 提交响应未确认，无法从掩码证明新值已保存。' : '' }}</p>
+      <p class="notice">{{ unresolved.buildWrite ? '构建设置' : unresolved.environment === 'production' ? '生产配置' : '预览配置' }}仍待核验。{{ unresolved.secretWrite && !unresolved.accepted ? 'Secret 提交响应未确认，无法从掩码证明新值已保存。' : '' }}</p>
       <button v-if="!accepting" type="button" class="quiet" :disabled="busy" @click="accepting = true"><Check :size="18"/>核对并接受当前配置</button>
       <form v-else class="form-stack" @submit.prevent="start('acknowledge')"><label class="check-label"><input v-model="acknowledged" type="checkbox" :disabled="busy"/>已核对远端配置，接受当前状态，不重新提交变更</label><label>输入 Pages 名称确认<input v-model="confirmation" :placeholder="projectName" :disabled="busy" autocomplete="off" spellcheck="false"/></label><button class="primary" :disabled="busy || !acknowledged || confirmation !== projectName"><Check :size="18"/>确认当前配置</button></form>
     </template>

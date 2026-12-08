@@ -250,7 +250,7 @@ URI 请求示例：
 
 仅已管理、核验完成的 Direct Upload 项目可部署；Git 集成拒绝直接上传。纯静态产物仍禁止覆盖含 Functions 或函数状态不明的项目；完整服务端产物可以更新这些项目。生产部署的 branch 必须等于 productionBranch，预览必须不同。上传前后复核指纹，不提交 deployment_configs，保留两环境设置。远端 deploy 阶段 success 且函数类型符合预期才视为成功，返回 `deploymentVerified: true`；build success 不算完成。
 
-所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 基础记录使用 record 8、首次写入升级 config schema 12；新部署使用 record 12 / config schema 16，配置备份包含记录但不含代码/静态产物。远端删除尚未开放。
+所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 基础记录使用 record 8、首次写入升级 config schema 12；新部署使用 record 12 / config schema 16，配置备份包含记录但不含代码/静态产物。远端删除使用下方独立删除接口。
 
 ### Pages 已编译 Functions
 
@@ -298,6 +298,42 @@ URI 请求示例：
 首次资源变更保存 config schema 15 / Pages record 11，意图新增 `resourceWrite: true`。资源核验摘要兼容空集合省略和默认 R2 区域 null/空/省略；旧 record 10 摘要维持原算法。资源未知结果通过完整回读恢复，不重发 PATCH；若同时提交 Secret，仍要求明确接受响应。升级后的记录受备份格式检查及跨功能门禁保护。
 
 成功结果含 `configSaved: true`、`requiresDeployment: true`、`deploymentCreated: false`；不发起新部署。不确定为 partial + verifyRequired，阻止部署、域名变更、重新接管及解除本机管理。任务 kind 为 `apps.pages.config.save/acknowledge`，输入值不进入任务参数/结果；配置记录纳入备份，恢复不重放远端写入。
+
+### Pages Git 构建设置
+
+以下路径均以 `/api/apps/accounts/{id}/pages/{name}` 为前缀。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET .../build` | 缓存 PagesSnapshot，project.build 含 command/root/output、可选 caching/repository、editable；不返回 Analytics Token 或环境变量原值 |
+| `POST .../build` | confirmName、revision、project.fingerprint、environment="production"、build 的明确变更；返回 202 Task，不触发部署 |
+| `POST .../build/acknowledge` | confirmName、revision、project.fingerprint；只接受当前远端状态，不重发 PATCH |
+
+`build` 可包含 command/root/output 字符串和 caching 布尔，至少一项；允许明确空命令，command 上限 4 KiB UTF-8，目录上限 1,024 字节且不能越出仓库。不可同时提交变量、资源或兼容变更。只支持 github/gitlab 项目及已知 build_config；保留 Source、分支策略、环境与 Analytics，不在面板主机执行命令。
+
+任务 kind 为 apps.pages.build.save/acknowledge，结果含 buildSaved/configSaved/requiresDeployment，deploymentCreated=false；首次变更保存 config18/record14 与 pagesConfigIntent.buildWrite。新核验摘要包含完整构建配置，旧配置摘要不变；未知结果仅回读，备份恢复不重发。命令与原始构建配置不写入任务参数/结果或管理意图。
+
+### Pages 部署与构建日志
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET .../deployments?environment=preview&page=1` | 缓存 items/page/environment/hasNext/checkedAt/cacheMiss/stale；environment 可省略，page 默认1 |
+| `POST .../deployments/refresh` | environment=""/production/preview、page=1..100、可选 automatic；返回202 Task，读取每页20条 |
+| `GET .../deployments/{deploymentId}/logs` | 缓存 deploymentId/deployment、data[{ts,line}]/total/includes_container_logs/truncated/checkedAt/cacheMiss/stale |
+| `POST .../deployments/{deploymentId}/logs/refresh` | 可选 automatic，返回202 Task；只读部署状态与日志 |
+
+任务 kind 为 apps.pages.deployments.refresh 与 apps.pages.logs.refresh，只保存名称、部署ID、页码与计数等安全元数据，不持久化原始日志。缓存按账号/项目/有效Token隔离，项目同名替换拒绝信任旧身份；失败不清空原缓存。原始日志只在内存缓存并去敏，显示上限2,000行/每行16KiB/总约1MiB，作为文本返回。GET不发起远端读取，cacheMiss时先提交refresh。
+
+### Pages 远端删除
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET .../deletion` | 缓存 preview{project,domains,fingerprint}、record、outcome、checkedAt/cacheMiss/stale |
+| `POST .../deletion/refresh` | 可选 automatic；只读范围及删除结果核验，返回202 Task |
+| `POST .../deletion/delete` | confirmName、revision、预览fingerprint；单次项目DELETE，返回202 Task |
+| `POST .../deletion/acknowledge` | 同上三个字段；只解除本机未决意图，不再次删除或接管同名新项目 |
+
+config17/record13保存pagesDeleteIntent。删除项目包含部署、配置与域名关联，保留KV/D1/R2、Git仓库和DNS；不先逐个解绑域名。仅完整账号列表确认项目不存在才清理本机记录并报告deleted=true；404/读取失败不代表成功，同名不同ID标记replaced。未知结果只读恢复，阻止其他写入/接管/forget绕过，备份恢复不重放。任务kind为apps.pages.delete/deletion.refresh/deletion.acknowledge。
 
 ## 隧道
 
