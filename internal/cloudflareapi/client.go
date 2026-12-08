@@ -56,11 +56,29 @@ func (e *Error) Error() string {
 }
 
 type PageInfo struct {
-	Cursor     string `json:"cursor"`
-	Page       int    `json:"page"`
-	PerPage    int    `json:"per_page"`
-	TotalPages int    `json:"total_pages"`
-	TotalCount int    `json:"total_count"`
+	Cursor        string `json:"cursor"`
+	Page          int    `json:"page"`
+	PerPage       int    `json:"per_page"`
+	TotalPages    int    `json:"total_pages"`
+	TotalCount    int    `json:"total_count"`
+	cursorPresent bool
+}
+
+func (p *PageInfo) UnmarshalJSON(data []byte) error {
+	type plain PageInfo
+	var raw struct {
+		plain
+		Cursor *string `json:"cursor"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*p = PageInfo(raw.plain)
+	p.cursorPresent = raw.Cursor != nil
+	if raw.Cursor != nil {
+		p.Cursor = *raw.Cursor
+	}
+	return nil
 }
 
 type Client struct {

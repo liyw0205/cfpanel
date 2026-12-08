@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.43.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.44.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -175,6 +175,10 @@ URI 请求示例：
 | `POST /api/apps/worker-bundle/preview` | 已登录且通过 CSRF 的单文件 multipart，字段 `file`，最多 20 MiB ZIP；只在内存解析并返回 `WorkerBundle`，不保存文件或访问 Cloudflare |
 | `GET /api/apps/accounts/{id}/resources?type=kv_namespace&provider=pages` | provider 为 workers/pages，省略默认 workers；使用对应平台的有效 Token。type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`，不读取资源内容、不返回部分分页结果 |
 | `GET /api/apps/accounts/{id}/resources/managed` | 只读本机资源归属清单 `{ "items": [...] }`，包含本机 24 位十六进制 id、provider、ownership、资源元数据、revision 和可选 deleteIntent，不访问云端 |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/keys` | 必填 revision；可选 prefix、cursor，返回 items 和下一页 cursor，每页100键；空 cursor 表示结束。使用资源记录对应平台的有效 Token，已有引用也可读取，未决删除拒绝读取 |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/value` | revision、key；返回 size、encoding（utf8/base64）、data、truncated、sha256、可选 expiration；原值最多25 MiB，预览最多64 KiB |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/download` | revision、key；附件下载完整原始值，固定 kv-value.bin，不根据键名生成文件路径 |
+| `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/export` | revision、可选 prefix；完整分页读取后返回 ZIP，最多1000键/64 MiB原始值/两分钟，不返回部分压缩包。manifest.json 保存原始元数据/过期时间/摘要及读取时间，values/ 保存原始字节；atomicSnapshot=false，最终一致性不保证原子快照。内容只读且不持久保存，不属于配置备份；同一面板同时仅处理一个值读取或导出，忙时429 |
 | `POST /api/apps/accounts/{id}/resources/register` | provider、type、resourceId、jurisdiction、confirmName；读取云端元数据后仅关联本机记录，ownership 为 referenced，不授予删除权，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/preview` | 当前 revision；核验身份并扫描引用，task.result.preview 包含 record、remote、references、blockers、scanComplete、fingerprint、checkedAt；只读云端，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/delete` | revision、confirmName、最新 preview 的 fingerprint、confirmDataLoss: true、confirmScope: true；重新预览通过后保存意图，仅一次 DELETE，完整列表核验不存在才成功，返回 `202 Task` |

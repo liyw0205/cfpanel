@@ -12,6 +12,10 @@ import (
 
 func (s *Server) resourceLifecycleAPI(w http.ResponseWriter, r *http.Request, parts []string) {
 	id := parts[1]
+	if len(parts) >= 6 && parts[3] == "managed" && parts[5] == "kv" {
+		s.kvContentAPI(w, r, parts)
+		return
+	}
 	if len(parts) == 4 && parts[3] == "managed" && r.Method == http.MethodGet {
 		items, err := s.App.Apps.ManagedResources(id)
 		if err != nil {

@@ -40,6 +40,7 @@ type Server struct {
 	remoteRefreshMu    sync.Mutex
 	remoteRefreshAfter time.Time
 	remoteRetryDelay   time.Duration
+	resourceContentMu  sync.Mutex
 }
 
 func New(a *app.App, assets fs.FS) *Server {
@@ -91,6 +92,12 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, cloudflareapi.ErrKVInput):
+		status, code, message = 400, "invalid_input", err.Error()
+	case errors.Is(err, cloudflareapi.ErrKVValueLimit), errors.Is(err, apps.ErrKVExportLimit):
+		status, code, message = 422, "kv_content_limit", err.Error()
+	case errors.Is(err, apps.ErrKVChanged):
+		status, code, message = 409, "kv_content_changed", err.Error()
 	case errors.Is(err, sourcebuild.ErrSecrets):
 		status, code, message = 400, "build_secrets", err.Error()
 	case errors.Is(err, sourcebuild.ErrInput), errors.Is(err, sourcebuild.ErrArchive):

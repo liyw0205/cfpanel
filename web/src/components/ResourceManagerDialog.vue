@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Check, Database, Eye, Plus, RefreshCw, ShieldCheck, Trash2, Unlink } from '@lucide/vue'
+import { ArrowLeft, Check, Database, Eye, List, Plus, RefreshCw, ShieldCheck, Trash2, Unlink } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
@@ -8,16 +8,18 @@ import type { Task } from '../types'
 import type { ManagedResource, ResourceDeletePreview, WorkerResource } from '../appTypes'
 import EditorDialog from './EditorDialog.vue'
 import ResourceCreateDialog from './ResourceCreateDialog.vue'
+import ResourceKVPane from './ResourceKVPane.vue'
 
 const props = defineProps<{ accountId: string; provider: 'workers' | 'pages'; tasks: Task[]; disabled?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string]; busy: [value: boolean] }>()
 const items = ref<ManagedResource[]>([]), selected = ref(''), mode = ref<'list' | 'register'>('list'), creating = ref(false)
+const contentOpen = ref(false), contentBusy = ref(false)
 const preview = ref<ResourceDeletePreview>(), confirmation = ref(''), dataLoss = ref(false), scope = ref(false), forget = ref(false), outcome = ref('')
 const type = ref('kv_namespace'), jurisdiction = ref(''), candidates = ref<WorkerResource[]>([]), candidate = ref('')
 const loading = ref(false), candidateLoading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
 const entry = computed(() => items.value.find(item => item.id === selected.value))
 const resource = computed(() => candidates.value.find(item => item.id === candidate.value))
-const busy = computed(() => loading.value || candidateLoading.value || submitting.value || pending.value)
+const busy = computed(() => loading.value || candidateLoading.value || submitting.value || pending.value || contentBusy.value)
 const deletable = computed(() => !!entry.value && !entry.value.deleteIntent && preview.value?.record.id === entry.value.id && preview.value.record.revision === entry.value.revision && preview.value.scanComplete && !preview.value.blockers.length)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/resources`
@@ -94,14 +96,19 @@ onUnmounted(() => { disposed = true; controller.abort(); candidateController?.ab
 
 <template>
   <Teleport to="body">
-    <EditorDialog title="云端资源管理" :busy="busy" wide @close="emit('close')">
-      <div class="form-stack resource-manager">
+    <EditorDialog :title="contentOpen && entry ? `KV 内容 · ${entry.resource.name}` : '云端资源管理'" :busy="busy" wide @close="emit('close')">
+      <div v-if="contentOpen && entry" class="form-stack">
+        <div class="row"><button type="button" class="quiet" :disabled="busy" @click="contentOpen = false"><ArrowLeft :size="17"/>返回资源管理</button></div>
+        <ResourceKVPane :key="`${entry.id}:${entry.revision}`" :account-id="accountId" :entry="entry" @busy="contentBusy = $event"/>
+      </div>
+      <div v-else class="form-stack resource-manager">
         <div class="section-title"><div class="tunnel-modes" role="tablist" aria-label="资源管理视图"><button role="tab" type="button" :aria-selected="mode === 'list'" :class="{selected:mode === 'list'}" :disabled="busy" @click="mode = 'list'; confirmation = ''">资源记录</button><button role="tab" type="button" :aria-selected="mode === 'register'" :class="{selected:mode === 'register'}" :disabled="busy" @click="mode = 'register'; selected = ''; confirmation = ''">关联已有资源</button></div><div class="row"><button type="button" class="quiet" :disabled="busy || disabled" @click="creating = true"><Plus :size="17"/>新建资源</button><button type="button" class="icon-button quiet" title="刷新资源记录" aria-label="刷新资源记录" :disabled="busy" @click="load"><RefreshCw :size="18"/></button></div></div>
         <template v-if="mode === 'list'">
           <div class="table-scroll"><table class="resource-inventory-table"><thead><tr><th>资源</th><th>归属</th><th>操作</th></tr></thead><tbody><tr v-for="item in items" :key="item.id"><td><span>{{ item.resource.name }}</span><div class="meta">{{ item.resource.type === 'kv_namespace' ? 'KV' : item.resource.type === 'd1' ? 'D1' : 'R2' }}{{ item.resource.jurisdiction ? ` · ${item.resource.jurisdiction}` : '' }} · {{ item.provider }}</div></td><td>{{ item.ownership === 'created' ? '面板创建' : '已有引用' }}<div v-if="item.deleteIntent" class="meta">删除待核验</div></td><td><button type="button" class="icon-button quiet" :aria-label="`管理资源 ${item.resource.name}`" title="查看引用与管理" :disabled="busy" @click="selected = item.id"><Database :size="18"/></button></td></tr><tr v-if="!items.length"><td colspan="3" class="meta">{{ loading ? '正在读取资源记录' : '暂无本机资源记录' }}</td></tr></tbody></table></div>
           <div v-if="entry" class="form-stack">
             <div class="section-title"><h3 class="subsection-title">{{ entry.resource.name }}</h3><button type="button" class="quiet" :disabled="busy || disabled || !!entry.deleteIntent" @click="start('preview')"><Eye :size="17"/>预览引用与删除</button></div>
             <p class="meta mono">{{ entry.resource.id }}</p>
+            <div v-if="entry.resource.type === 'kv_namespace'" class="row"><button type="button" class="quiet" :disabled="busy || disabled || !!entry.deleteIntent" @click="contentOpen = true"><List :size="17"/>浏览 KV 内容</button></div>
             <p v-if="entry.resource.createdAt" class="meta">云端创建时间 {{ new Date(entry.resource.createdAt).toLocaleString() }}</p>
             <template v-if="preview">
               <p class="meta">{{ preview.scanComplete ? 'Token 可见范围扫描完成' : '引用范围尚未完整核验' }} · {{ new Date(preview.checkedAt).toLocaleString() }}</p>
