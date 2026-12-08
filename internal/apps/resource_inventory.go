@@ -31,6 +31,8 @@ type ManagedResource struct {
 	CreatedAt time.Time                    `json:"createdAt"`
 	Delete    *ResourceDeleteIntent        `json:"deleteIntent,omitempty"`
 	KV        *KVMutationIntent            `json:"kvIntent,omitempty"`
+	D1        *D1MutationIntent            `json:"d1Intent,omitempty"`
+	D1History []D1Execution                `json:"d1History,omitempty"`
 }
 
 func resourceKey(resource cloudflareapi.WorkerResource) string {
@@ -55,7 +57,7 @@ func validManagedResources(items []ManagedResource) bool {
 		if item.Delete != nil && (item.Ownership != "created" || !taskIDPattern.MatchString(item.Delete.TaskID) || !ValidFingerprint(item.Delete.Fingerprint) || item.Delete.CreatedAt.IsZero()) {
 			return false
 		}
-		if !validKVIntent(item.KV) || item.KV != nil && (r.Type != "kv_namespace" || item.Delete != nil) {
+		if !validD1State(item) || !validKVIntent(item.KV) || item.KV != nil && (r.Type != "kv_namespace" || item.Delete != nil) {
 			return false
 		}
 		ids[item.ID], resources[resourceKey(r)] = true, true
@@ -78,6 +80,11 @@ func (m *Manager) saveResourceFile(file ResourceCreateFile) error {
 	}
 	if file.Schema >= 3 && m.BeforeKVWrite != nil {
 		if err := m.BeforeKVWrite(); err != nil {
+			return err
+		}
+	}
+	if file.Schema >= 4 && m.BeforeD1Write != nil {
+		if err := m.BeforeD1Write(); err != nil {
 			return err
 		}
 	}

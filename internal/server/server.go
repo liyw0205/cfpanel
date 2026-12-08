@@ -92,6 +92,10 @@ func errorResponse(w http.ResponseWriter, err error) {
 	}
 	status, code, message := 500, "internal_error", "operation failed; inspect local service state"
 	switch {
+	case errors.Is(err, apps.ErrD1MutationPending), errors.Is(err, apps.ErrD1MutationChanged):
+		status, code, message = 409, "d1_mutation_pending", err.Error()
+	case errors.Is(err, cloudflareapi.ErrD1Import), errors.Is(err, cloudflareapi.ErrD1Upload):
+		status, code, message = 502, "d1_import_failed", err.Error()
 	case errors.Is(err, cloudflareapi.ErrD1Input):
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, cloudflareapi.ErrD1TableMissing):

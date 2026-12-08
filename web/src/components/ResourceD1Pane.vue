@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ArrowLeft, ArrowRight, Download, Eye, FileDown, RefreshCw, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ArrowLeft, ArrowRight, Download, Eye, FileCode, FileDown, RefreshCw, X } from '@lucide/vue'
+import ResourceD1MutationPane from './ResourceD1MutationPane.vue'
 import { api } from '../api'
 import { notify, reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
@@ -10,12 +11,13 @@ import type { ManagedResource } from '../appTypes'
 import type { Task } from '../types'
 
 const props = defineProps<{ accountId: string; entry: ManagedResource; tasks: Task[]; disabled?: boolean }>()
-const emit = defineEmits<{ busy: [value: boolean]; changed: [task: Task, message: string] }>()
-const view = ref<'tables' | 'rows' | 'export'>('tables'), tables = ref<D1TablesPage>(), rows = ref<D1RowsPage>()
+const emit = defineEmits<{ busy: [value: boolean]; changed: [task: Task, message: string]; reload: [] }>()
+const view = ref<'tables' | 'rows' | 'export' | 'sql'>('tables'), tables = ref<D1TablesPage>(), rows = ref<D1RowsPage>()
+const mutationBusy = ref(false)
 const operation = ref(''), submitting = ref(false), localTask = ref<Task>()
 const options = ref<D1ExportOptions>({ table: '', mode: 'full' }), confirmation = ref(''), impact = ref(false)
 const now = ref(Date.now()), clock = setInterval(() => { now.value = Date.now() }, 15000)
-const busy = computed(() => !!operation.value || submitting.value)
+const busy = computed(() => !!operation.value || submitting.value || mutationBusy.value)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/resources/managed/${encodeURIComponent(props.entry.id)}/d1`
 const latest = computed(() => {
   const items = props.tasks.filter(task => task.kind === 'apps.resources.d1.export' && task.targetId === `account:${props.accountId}` && (task.result?.entryId === props.entry.id || task.taskId === localTask.value?.taskId))
@@ -25,7 +27,7 @@ const latest = computed(() => {
 const exporting = computed(() => !!latest.value && activeTaskStates.includes(latest.value.state))
 const record = computed(() => latest.value?.result?.d1Export as D1ExportRecord | undefined)
 const expired = computed(() => !!record.value && now.value - Date.parse(record.value.startedAt) > 3600000)
-const locked = computed(() => busy.value || exporting.value || props.disabled)
+const locked = computed(() => busy.value || exporting.value || props.disabled || !!props.entry.d1Intent)
 let disposed = false, controller: AbortController | undefined, requestKey = '', requestBody = ''
 watch(busy, value => emit('busy', value), { immediate: true })
 function query(values: Record<string, string> = {}) { return new URLSearchParams({ revision: String(props.entry.revision), ...values }) }
@@ -82,12 +84,15 @@ async function download() {
   })
 }
 function modeName(mode: string) { return mode === 'schema' ? '仅结构' : mode === 'data' ? '仅数据' : '结构与数据' }
-onMounted(() => { if (exporting.value) view.value = 'export'; else void list() })
+watch(() => props.entry.revision, async () => { await nextTick(); if (!disposed && view.value === 'tables' && !busy.value) void list() })
+onMounted(() => { if (props.entry.d1Intent) view.value = 'sql'; else if (exporting.value) view.value = 'export'; else void list() })
 onUnmounted(() => { disposed = true; clearInterval(clock); controller?.abort(); emit('busy', false) })
 </script>
 
 <template>
   <div class="form-stack d1-content">
+    <ResourceD1MutationPane v-if="view === 'sql'" :account-id="accountId" :entry="entry" :tasks="tasks" :disabled="disabled || exporting" @busy="mutationBusy = $event" @changed="(task,message) => emit('changed',task,message)" @reload="emit('reload')" @close="view = 'tables'; list()"/>
+    <div v-if="view !== 'sql'" class="row"><button type="button" class="quiet" :disabled="busy || exporting" @click="view = 'sql'"><FileCode :size="17"/>{{ entry.d1Intent ? 'SQL 操作待核验' : 'SQL 脚本与记录' }}</button></div>
     <template v-if="view === 'tables'">
       <div class="section-title"><h3 class="subsection-title">表与视图</h3><div class="row"><button type="button" class="quiet" :disabled="busy" @click="openExport()"><FileDown :size="17"/>导出 SQL</button><button type="button" class="icon-button quiet" aria-label="刷新 D1 表列表" title="刷新 D1 表列表" :disabled="busy || exporting" @click="list(0,true)"><RefreshCw :size="18"/></button></div></div>
       <div class="table-scroll"><table class="d1-tables"><thead><tr><th>名称</th><th>类型</th><th>操作</th></tr></thead><tbody><tr v-for="table in tables?.items" :key="table.name"><td class="mono">{{ table.name }}</td><td>{{ table.type === 'view' ? '视图' : '表' }}</td><td><button type="button" class="icon-button quiet" :aria-label="`查看 D1 表 ${table.name}`" title="查看结构与数据" :disabled="busy || exporting" @click="read(table)"><Eye :size="18"/></button></td></tr><tr v-if="!tables?.items.length"><td colspan="3" class="meta">{{ operation || (tables ? '当前页没有表或视图' : '尚未读取表列表') }}</td></tr></tbody></table></div>

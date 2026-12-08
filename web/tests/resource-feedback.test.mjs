@@ -3,6 +3,18 @@ import assert from 'node:assert/strict';
 import { createTaskFeedbackTracker, taskCategory } from '../src/taskFeedback.ts';
 
 const feedback = (kind, result, state = 'succeeded') => createTaskFeedbackTracker().accept({ taskId: 'fixture', kind, state, result });
+test('D1 distinguishes execution, unknown, unsubmitted and explicitly accepted results', () => {
+  for (const kind of ['apps.resources.d1.execute', 'apps.resources.d1.resolve']) {
+    assert.equal(taskCategory(kind), 'applications');
+    assert.match(feedback(kind, { d1Outcome: 'complete' }).message, /执行成功/);
+    assert.match(feedback(kind, { d1Outcome: 'not_started' }, 'failed').message, /未提交执行/);
+    assert.match(feedback(kind, { d1Outcome: 'unchecked' }).message, /不代表执行成功/);
+    const pending = feedback(kind, { verifyRequired: true }, 'failed');
+    assert.equal(pending.kind, 'alert');
+    assert.match(pending.message, /D1 SQL.*继续查询.*不会重新执行/);
+    assert.doesNotMatch(pending.message, /资源新建/);
+  }
+});
 test('KV unknown and accepted results never claim resource creation or verified success', () => {
   for (const action of ['write', 'delete', 'import', 'resolve']) {
     const kind = `apps.resources.kv.${action}`;

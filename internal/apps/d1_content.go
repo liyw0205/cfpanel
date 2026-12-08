@@ -149,6 +149,12 @@ func (m *Manager) ExportD1(ctx context.Context, id, entryID string, request D1Ex
 	if !request.ConfirmImpact || request.ConfirmName != access.entry.Resource.Name || !request.Options.Valid() {
 		return nil, cloudflareapi.ErrD1Input
 	}
+	m.mu.Lock()
+	err = m.checkD1Peers(access.accountID, access.entry.Resource)
+	m.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	record := D1ExportRecord{EntryID: entryID, Revision: request.Revision, AccountID: access.accountID, Database: access.entry.Resource, Provider: access.entry.Provider, TokenFingerprint: tokenFingerprint(access.credential), Options: request.Options, StartedAt: time.Now().UTC(), Status: "starting"}
 	if previous != nil {
 		if !previous.matches(access) || previous.Options != request.Options || !cloudflareapi.ValidD1Bookmark(previous.Bookmark) {

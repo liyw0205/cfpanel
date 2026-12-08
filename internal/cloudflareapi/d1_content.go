@@ -13,7 +13,7 @@ import (
 const D1PageSize = 50
 const D1MaxOffset = 1000000
 
-var ErrD1Input = errors.New("D1 表名、分页或导出参数无效")
+var ErrD1Input = errors.New("D1 表名、分页或 SQL 操作参数无效")
 var ErrD1TableMissing = errors.New("D1 表或视图已不存在，请刷新表列表")
 
 type D1Table struct {

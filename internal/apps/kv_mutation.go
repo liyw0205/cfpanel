@@ -349,7 +349,7 @@ func (m *Manager) MutateKV(ctx context.Context, id, entryID string, input KVMuta
 		}
 		entry.KV = &KVMutationIntent{TaskID: run.ID(), Mode: request.Mode, RequestHash: input.SHA256, Targets: preview.Targets, CreatedAt: time.Now().UTC()}
 		entry.Revision++
-		file.Schema = 3
+		file.Schema = max(file.Schema, 3)
 		if err := m.saveResourceFile(file); err != nil {
 			return err
 		}

@@ -79,6 +79,9 @@ func (m *Manager) resourcePreviewLocked(ctx context.Context, id, entryID string,
 	if entry.KV != nil {
 		preview.Blockers = append(preview.Blockers, ErrKVMutationPending.Error())
 	}
+	if entry.D1 != nil {
+		preview.Blockers = append(preview.Blockers, ErrD1MutationPending.Error())
+	}
 	credentials := map[string]Credential{}
 	fingerprints := map[string]string{}
 	for _, provider := range []string{"workers", "pages"} {
@@ -130,6 +133,9 @@ func (m *Manager) resourcePreviewLocked(ctx context.Context, id, entryID string,
 				continue
 			}
 			if resourceKey(resource.Resource) == resourceKey(entry.Resource) {
+				if resource.D1 != nil {
+					preview.Blockers = append(preview.Blockers, ErrD1MutationPending.Error())
+				}
 				if resource.KV != nil {
 					preview.Blockers = append(preview.Blockers, ErrKVMutationPending.Error())
 				}
@@ -323,6 +329,9 @@ func (m *Manager) ForgetResource(id, entryID string, request ResourceActionReque
 		}
 		if entry.KV != nil {
 			return ErrKVMutationPending
+		}
+		if entry.D1 != nil {
+			return ErrD1MutationPending
 		}
 		file.Resources = append(file.Resources[:index], file.Resources[index+1:]...)
 		return m.saveResourceFile(file)

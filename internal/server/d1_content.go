@@ -19,6 +19,10 @@ func (s *Server) d1ContentAPI(w http.ResponseWriter, r *http.Request, parts []st
 		return
 	}
 	id, entryID, action := parts[1], parts[4], parts[6]
+	if r.Method == http.MethodPost && (action == "preview" || action == "apply" || action == "resolve") {
+		s.d1MutationAPI(w, r, parts)
+		return
+	}
 	if r.Method == http.MethodPost && action == "export" {
 		var body apps.D1ExportRequest
 		if !decode(w, r, &body) {

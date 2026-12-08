@@ -179,6 +179,9 @@ URI 请求示例：
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/d1/rows` | revision、table、可选 offset；固定 SELECT，仅浏览已核验的表或视图，返回 table、columns、rows、offset、hasMore；每页50条，每个 cell 为保留上游精度的 JSON 文本字符串，无任意 SQL 入参 |
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/d1/export` | revision、confirmName、confirmImpact: true、options: {table: ""或单表名, mode: "full"/"schema"/"data"}；可选 resumeTaskId 只查询已有导出；返回202 Task，kind 为 apps.resources.d1.export，需 CSRF，建议 Idempotency-Key |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/d1/download` | revision、已完成导出的 taskId；重新验证原账号/资源/Token，按已存 bookmark 查询同一导出后下载，不接受客户端 URL/bookmark。最多64MiB/两分钟，成功返回 SQL 附件及 X-Content-SHA256，无部分文件 |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/d1/preview` | revision、purpose（write/initialize/migrate/restore）、label、sql；或 multipart request(JSON，不带sql)+file(SQL)。返回 fingerprint、sha256、bytes、repeated，不执行 SQL |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/d1/apply` | 相同草稿及 fingerprint、confirmName、confirmImpact:true；repeated 时额外 confirmRepeat:true。返回 apps.resources.d1.execute Task；需要 CSRF，建议 Idempotency-Key |
+| `POST /api/apps/accounts/{id}/resources/managed/{entryId}/d1/resolve` | revision、operationId、confirmName；只查询已有 bookmark；可 acceptUnchecked:true 明确解除未知结果的本地锁；uploading 阶段直接结束为未提交。不重新执行 SQL |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/keys` | 必填 revision；可选 prefix、cursor，返回 items 和下一页 cursor，每页100键；空 cursor 表示结束。使用资源记录对应平台的有效 Token，已有引用也可读取，未决删除拒绝读取 |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/value` | revision、key；返回 size、encoding（utf8/base64）、data、truncated、sha256、可选 expiration；原值最多25 MiB，预览最多64 KiB |
 | `GET /api/apps/accounts/{id}/resources/managed/{entryId}/kv/download` | revision、key；附件下载完整原始值，固定 kv-value.bin，不根据键名生成文件路径 |
@@ -229,7 +232,11 @@ URI 请求示例：
 
 D1 数据通过固定 `/raw` 查询读取，名称先参数化查询结构，再整体双引号转义；不按 SQL 前缀猜测是否只读。浏览结果单次受16MiB云端响应上限保护，分页不保证跨请求快照。示例整数 cell 为字符串 `"9007199254740993"`，SQL NULL 为 `"null"`，文本 cell 包含 JSON 引号，前端只对文本反序列化。
 
-D1 导出只使用官方 polling + d1 compatibility。任务 result.d1Export 保存 entryId、revision、账号/数据库身份、provider、有效Token指纹、options、startedAt、bookmark、status，不包含数据、上游消息或 signed_url。每轮五分钟，active标记可从中断或失败任务通过resumeTaskId继续查询，范围/身份/Token必须保持一致；第一次响应缺少标记不能自动重发。complete后可下载，首次发起后一小时拒绝续查/下载；云端终态错误不冒充成功。导出可能短暂阻塞数据库查询，必须明确确认；已发起后不能取消云端导出。下载不携带Bearer/Cookie、不跟随重定向，文件名由数据库ID生成。任务记录不属于配置ZIP，也不构成数据库恢复能力；D1写入/迁移未开放。
+D1 导出只使用官方 polling + d1 compatibility。任务 result.d1Export 保存 entryId、revision、账号/数据库身份、provider、有效Token指纹、options、startedAt、bookmark、status，不包含数据、上游消息或 signed_url。每轮五分钟，active标记可从中断或失败任务通过resumeTaskId继续查询，范围/身份/Token必须保持一致；第一次响应缺少标记不能自动重发。complete后可下载，首次发起后一小时拒绝续查/下载；云端终态错误不冒充成功。导出可能短暂阻塞数据库查询，必须明确确认；已发起后不能取消云端导出。下载不携带Bearer/Cookie、不跟随重定向，文件名由数据库ID生成。任务记录不属于配置ZIP，也不构成数据库恢复能力；SQL写入与导入必须通过独立确认接口。
+
+D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多128字节，migrate要求非空标签。preview核对身份、有效Token及本机最近十条执行记录，指纹包含用途、标签和脚本SHA256。apply重新预览核对；在官方import init之前持久化config30/资源清单4的d1Intent。init可能直接启动已有文件导入，不能自动重发；需要上传时PUT原字节、校验官方MD5 ETag、保存ingesting阶段后单次ingest。每轮五分钟，bookmark持久化后只poll；不拆分或猜测SQL，不建立数据库迁移表。
+
+资源记录的d1Intent保存taskId、purpose、label、sha256、bytes、createdAt、stage及可选bookmark；d1History保留最近十条终态记录和语句/读取/写入数量。结果d1Outcome为complete/error/not_started/unchecked，verifyRequired表示仍未决；unchecked只解除本地锁。上传阶段未提交可明确结束；无bookmark的starting/ingesting未知结果不能推定失败。配置ZIP保存摘要/历史及意图，不含SQL原文、上传文件/URL或数据库数据；恢复不自动执行。未决意图阻止删除、解除、覆盖恢复，以及同一云端数据库在其他本机账号记录上的新写入/导出。原有固定表读取仍可用于核对数据。
 
 `KVMutationRequest` 必填 revision、mode。write 传单个 `values: [{key, encoding: "utf8"或"base64", data, metadataJSON, expiration?}]`；delete 传单个 `keys: ["key"]`；import 用 multipart 的 request 字段传 JSON 参数、file 字段传 CFPanel KV 导出 ZIP，预览及提交均上传同一文件。import 可传 skipExpired: true 跳过已过期或剩余不足60秒的键；所有键都跳过时拒绝空操作。其他模式不得附带导入文件或 skipExpired。
 
