@@ -13,7 +13,7 @@ type Action = 'refresh' | 'attach' | 'detach' | 'retry' | 'acknowledge'
 const snapshot = ref<PagesDomainsSnapshot>(), reading = ref(false), submitting = ref(false), pending = ref(false), failed = ref(false)
 const form = ref<'' | Exclude<Action, 'refresh'>>(''), hostname = ref(''), confirmation = ref(''), selected = ref<PagesDomain>(), taskId = ref('')
 const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value)
-const editable = computed(() => snapshot.value?.record && ['ready', 'failed'].includes(snapshot.value.record.status || '') && !snapshot.value.record.pagesDomainIntent)
+const editable = computed(() => snapshot.value?.record && ['ready', 'failed'].includes(snapshot.value.record.status || '') && !snapshot.value.record.pagesDomainIntent && !snapshot.value.record.pagesConfigIntent)
 const unresolved = computed(() => snapshot.value?.record?.pagesDomainIntent)
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}/domains`
@@ -68,6 +68,7 @@ onUnmounted(() => { disposed = true; controller.abort(); clearInterval(timer); e
     <div class="section-title"><h3 class="subsection-title">自定义域名</h3><div class="row"><button class="quiet" type="button" :disabled="busy || !editable" @click="open('attach')"><Plus :size="17"/>添加域名</button><button class="icon-button quiet" type="button" title="刷新 Pages 域名" aria-label="刷新 Pages 域名" :disabled="busy" @click="start('refresh')"><RefreshCw :size="18"/></button></div></div>
     <p v-if="failed" class="meta">域名状态暂未更新，可重新刷新；详情见日志。</p>
     <p v-if="snapshot && !snapshot.record" class="meta">尚未接管此项目</p>
+    <p v-if="snapshot?.record?.pagesConfigIntent" class="notice">环境配置仍待核验，请在配置页核对当前状态。</p>
     <div v-if="unresolved" class="notice"><p>{{ unresolved.hostname }} 的{{ unresolved.action === 'attach' ? '添加' : unresolved.action === 'detach' ? '解绑' : '重新验证' }}结果待核验。</p><button class="quiet" type="button" :disabled="busy" @click="open('acknowledge')"><Check :size="17"/>核对并接受当前状态</button></div>
     <p v-if="!snapshot || snapshot.cacheMiss && !snapshot.items.length" class="meta" role="status">{{ busy ? '正在读取域名' : '域名尚未同步' }}</p>
     <ul v-else-if="snapshot.items.length" class="worker-domain-list">

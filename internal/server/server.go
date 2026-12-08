@@ -94,9 +94,9 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, apps.ErrRecord):
 		status, code, message = 422, "application_state", err.Error()
-	case errors.Is(err, apps.ErrPagesDrift), errors.Is(err, apps.ErrPagesPending), errors.Is(err, apps.ErrPagesExists), errors.Is(err, apps.ErrPagesDomainPending):
+	case errors.Is(err, apps.ErrPagesDrift), errors.Is(err, apps.ErrPagesPending), errors.Is(err, apps.ErrPagesExists), errors.Is(err, apps.ErrPagesDomainPending), errors.Is(err, apps.ErrPagesConfigPending):
 		status, code, message = 409, "pages_conflict", err.Error()
-	case errors.Is(err, cloudflareapi.ErrPagesArtifact), errors.Is(err, cloudflareapi.ErrPagesSource), errors.Is(err, cloudflareapi.ErrPagesFunctions):
+	case errors.Is(err, cloudflareapi.ErrPagesArtifact), errors.Is(err, cloudflareapi.ErrPagesSource), errors.Is(err, cloudflareapi.ErrPagesFunctions), errors.Is(err, cloudflareapi.ErrPagesConfig):
 		status, code, message = 422, "pages_artifact_invalid", err.Error()
 	case errors.Is(err, apps.ErrWorkerHistory):
 		status, code, message = 422, "worker_history", err.Error()

@@ -155,6 +155,9 @@ func (m *Manager) ChangePagesDomain(ctx context.Context, id, name, action string
 	if record.PagesDomainIntent != nil {
 		return result, ErrPagesDomainPending
 	}
+	if record.PagesConfigIntent != nil {
+		return result, ErrPagesConfigPending
+	}
 	if record.Status != "ready" && record.Status != "failed" {
 		return result, ErrPagesPending
 	}

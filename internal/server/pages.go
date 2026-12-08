@@ -88,6 +88,10 @@ func (s *Server) pagesAPI(w http.ResponseWriter, r *http.Request, parts []string
 		s.pagesDomainsAPI(w, r, parts)
 		return
 	}
+	if len(parts) >= 5 && parts[4] == "config" {
+		s.pagesConfigAPI(w, r, parts)
+		return
+	}
 	if len(parts) != 5 || r.Method != http.MethodPost {
 		fail(w, 404, "not_found", "Pages 管理接口不存在")
 		return

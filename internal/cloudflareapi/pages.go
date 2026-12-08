@@ -60,11 +60,15 @@ type PagesEnvironment struct {
 	CompatibilityFlags []string        `json:"compatibilityFlags"`
 	Variables          []PagesVariable `json:"variables"`
 	BindingCounts      map[string]int  `json:"bindingCounts"`
+	AlwaysUseLatest    bool            `json:"alwaysUseLatest"`
+	WranglerManaged    bool            `json:"wranglerManaged"`
 }
 
 type PagesVariable struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
+	Name     string  `json:"name"`
+	Type     string  `json:"type"`
+	Value    *string `json:"value,omitempty"`
+	Editable bool    `json:"editable"`
 }
 
 type PagesProject struct {
@@ -80,6 +84,7 @@ type PagesProject struct {
 	FunctionsKnown   bool                        `json:"functionsKnown"`
 	Environments     map[string]PagesEnvironment `json:"environments"`
 	Fingerprint      string                      `json:"fingerprint"`
+	raw              map[string]json.RawMessage
 }
 
 func pagesEndpoint(accountID, name string) (string, error) {
@@ -136,7 +141,7 @@ func (c *Client) ReadPagesProject(ctx context.Context, token, accountID, name st
 	if json.Unmarshal(raw["deployment_configs"], &configs) != nil || configs["production"] == nil || configs["preview"] == nil {
 		return PagesProject{}, &Error{Status: 200}
 	}
-	project := PagesProject{ID: wire.ID, Name: name, ProductionBranch: wire.ProductionBranch, CreatedAt: wire.CreatedAt, Domains: wire.Domains, Source: "direct_upload", Environments: map[string]PagesEnvironment{}}
+	project := PagesProject{ID: wire.ID, Name: name, ProductionBranch: wire.ProductionBranch, CreatedAt: wire.CreatedAt, Domains: wire.Domains, Source: "direct_upload", Environments: map[string]PagesEnvironment{}, raw: raw}
 	for _, candidate := range append([]string{wire.Subdomain}, wire.Domains...) {
 		hostname, err := NormalizeWorkerHostname(candidate)
 		if err == nil && hostname == candidate && strings.HasSuffix(hostname, ".pages.dev") {
@@ -189,11 +194,25 @@ func (c *Client) ReadPagesProject(ctx context.Context, token, accountID, name st
 	for _, key := range []string{"production", "preview"} {
 		config := wire.Configs[key]
 		env := PagesEnvironment{CompatibilityDate: config.Date, CompatibilityFlags: config.Flags, BindingCounts: map[string]int{}}
+		_ = json.Unmarshal(configs[key]["always_use_latest_compatibility_date"], &env.AlwaysUseLatest)
+		var wranglerHash string
+		_ = json.Unmarshal(configs[key]["wrangler_config_hash"], &wranglerHash)
+		env.WranglerManaged = wranglerHash != ""
 		if env.CompatibilityFlags == nil {
 			env.CompatibilityFlags = []string{}
 		}
+		var values map[string]json.RawMessage
+		_ = json.Unmarshal(configs[key]["env_vars"], &values)
 		for name, variable := range config.Variables {
-			env.Variables = append(env.Variables, PagesVariable{name, variable.Type})
+			item := PagesVariable{Name: name, Type: variable.Type}
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(values[name], &fields)
+			item.Editable = ValidWorkerBindingName(name) && (variable.Type == "plain_text" || variable.Type == "secret_text") && len(fields) >= 1 && len(fields) <= 2 && (len(fields) == 1 || fields["value"] != nil)
+			if variable.Type == "plain_text" {
+				var value string
+				item.Editable = item.Editable && len(fields["value"]) > 0 && string(fields["value"]) != "null" && json.Unmarshal(fields["value"], &value) == nil && !env.WranglerManaged
+			}
+			env.Variables = append(env.Variables, item)
 		}
 		sort.Slice(env.Variables, func(i, j int) bool { return env.Variables[i].Name < env.Variables[j].Name })
 		if env.Variables == nil {

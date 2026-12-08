@@ -250,7 +250,7 @@ URI 请求示例：
 
 仅已管理、核验完成、无 Functions 的 Direct Upload 项目可部署；Git 集成或函数状态不明时拒绝。生产部署的 branch 必须等于 productionBranch，预览必须不同。上传前后复核指纹，不提交 deployment_configs，保留两环境设置。远端 deploy 阶段 success 才视为成功，返回 `deploymentVerified: true`；build success 不算完成。
 
-所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 基础记录使用 record 8、首次写入升级 config schema 12；配置备份包含记录但不含静态产物。Pages 变量编辑、远端删除及编译 Functions 尚未开放。
+所有写请求先保存本机意图；结果不确定为 `partial`，带 `verifyRequired: true`，record 保持 unknown/deploying。刷新依据部署 ID 或任务标记、产物摘要、分支和环境只读核验，不重放。创建未收到项目 ID 时，不按同名自动认领，可明确 acknowledge 接管。任务 kind 为 `apps.pages.create/refresh/adopt/forget/deploy`，沿用应用日志。Pages 基础记录使用 record 8、首次写入升级 config schema 12；配置备份包含记录但不含静态产物。远端删除及编译 Functions 尚未开放。
 
 ### Pages 域名
 
@@ -267,7 +267,25 @@ URI 请求示例：
 
 变更要求接管的 ready/failed 项目及相同远端 Project ID；支持 Git/Functions 项目。写入使用应用有效 Token，仅调用 Pages domains，不调用 DNS CRUD。`dnsChanged: false` 表示面板未提交 DNS 修改，不保证 Cloudflare 平台内部没有变化。添加/重新验证回读关联后返回 `verified: true`、`domainStatus` 和 `activationPending`；关联已保存但状态不是 active 时不声明域名已生效。
 
-首次域名变更升级 config schema 13 / Pages record 9，独立 `record.pagesDomainIntent` 保存 action、projectId、hostname、fingerprint、accepted、taskId、startedAt，保留既有部署意图和状态。不确定时 `partial` + `verifyRequired: true`，阻止部署、接管、解除本机管理及其他域名写入。刷新仅在同一项目和已接受的域名身份匹配时结束添加/重新验证保护；解绑通过完整列表证明不存在。未接受的同名添加不自动认领，须明确 acknowledge；项目被同名重建时不自动核验或接受。任务 kind 为 `apps.pages.domains.refresh/attach/detach/retry/acknowledge`，归应用日志；备份恢复不重放。
+首次域名变更升级 config schema 13 / Pages record 9，独立 `record.pagesDomainIntent` 保存 action、projectId、hostname、fingerprint、accepted、taskId、startedAt，保留既有部署意图和状态。不确定时 `partial` + `verifyRequired: true`，阻止部署、配置编辑、接管、解除本机管理及其他域名写入。刷新仅在同一项目和已接受的域名身份匹配时结束添加/重新验证保护；解绑通过完整列表证明不存在。未接受的同名添加不自动认领，须明确 acknowledge；项目被同名重建时不自动核验或接受。任务 kind 为 `apps.pages.domains.refresh/attach/detach/retry/acknowledge`，归应用日志；备份恢复不重放。
+
+### Pages 环境配置
+
+使用 `/api/apps/accounts/{id}/pages/{name}` 前缀，沿用管理 Token、CSRF 和任务互斥。
+
+| 接口 | 请求与结果 |
+| --- | --- |
+| `GET .../config` | 返回缓存 `PagesSnapshot`；仅此编辑接口返回普通变量的 value，不返回 Secret 值；cacheMiss 时先提交 refresh |
+| `POST .../config` | `confirmName`、`revision`、当前项目 `fingerprint`、`environment`（production/preview）、`variables` 差量及可选兼容设置，返回 `202 Task` |
+| `POST .../config/acknowledge` | `confirmName`、`revision`、当前项目 `fingerprint`；只读检查相同 Project ID，接受当前配置并解除保护，不重发 PATCH |
+
+变量差量为 `{name, action: "set", type: "plain_text"或"secret_text", value: "..."}` 或 `{name, action: "delete"}`。保留变量不提交；删除不可携带 type/value，set 必须包含 value，允许空字符串。单次最多 100 个变量、每值 16 KiB UTF-8、总值 128 KiB，请求上限 256 KiB；名称需有效且无重复/绑定冲突，未知类型或扩展字段禁止覆盖。
+
+可选 `compatibilityDate` 是合法日期，`compatibilityFlags` 为最多 32 个不同标记，空数组明确清空，`alwaysUseLatest` 为布尔值；未提交的字段保持原样。环境摘要包含 `alwaysUseLatest`、`wranglerManaged` 和变量 `editable`。Wrangler 管理环境仅允许 Secret 编辑，PATCH 保留当前环境 wrangler_config_hash。自动最新日期下回读日期自然推进不视为配置漂移。
+
+写入前保存 config schema 14 / Pages record 10，独立 `pagesConfigIntent` 包含 projectId、environment、配置 fingerprint、secretWrite、accepted、taskId、startedAt，不含变量值或 Secret 摘要。PATCH 仅提交一个环境的差量，删除变量使用对应键 null；完整回读证明其他环境/资源/未知配置保留。Secret 值和掩码不参与核验摘要，Secret 写入需已接受的提交响应才能自动结束保护，否则必须明确接受。普通文本可通过完整回读只读恢复。
+
+成功结果含 `configSaved: true`、`requiresDeployment: true`、`deploymentCreated: false`；不发起新部署。不确定为 partial + verifyRequired，阻止部署、域名变更、重新接管及解除本机管理。任务 kind 为 `apps.pages.config.save/acknowledge`，输入值不进入任务参数/结果；配置记录纳入备份，恢复不重放远端写入。
 
 ## 隧道
 

@@ -50,6 +50,7 @@ type Record struct {
 	Update            *WorkerUpdateState  `json:"update,omitempty"`
 	Pages             *PagesIntent        `json:"pages,omitempty"`
 	PagesDomainIntent *PagesDomainIntent  `json:"pagesDomainIntent,omitempty"`
+	PagesConfigIntent *PagesConfigIntent  `json:"pagesConfigIntent,omitempty"`
 	CreatedAt         time.Time           `json:"createdAt"`
 	UpdatedAt         time.Time           `json:"updatedAt"`
 }
@@ -89,7 +90,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if record.Provider == "pages" {
 		return parsePagesRecord(path, record)
 	}
-	if record.Pages != nil || record.PagesDomainIntent != nil {
+	if record.Pages != nil || record.PagesDomainIntent != nil || record.PagesConfigIntent != nil {
 		return Record{}, ErrRecord
 	}
 	status := record.Status
