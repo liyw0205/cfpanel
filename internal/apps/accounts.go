@@ -489,7 +489,7 @@ func (m *Manager) Refresh(ctx context.Context, id, provider string) (Snapshot, e
 	if profile.AccountID == "" {
 		return Snapshot{}, ErrInput
 	}
-	items, err := m.Client.ListApplications(ctx, credential.Token, profile.AccountID, provider)
+	items, err := m.Client.DiscoverApplications(ctx, credential.Token, profile.AccountID, provider)
 	if err != nil {
 		return Snapshot{}, err
 	}

@@ -29,6 +29,8 @@ func TestScopedTokenRoutesPreserveDisabledValuesAndSeparatePlatforms(t *testing.
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		var result any
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/workers/workers"):
+			result = []any{map[string]string{"id": identity, "name": token}}
 		case strings.HasSuffix(r.URL.Path, "/workers/scripts"):
 			result = []any{map[string]string{"id": token}}
 		case strings.HasSuffix(r.URL.Path, "/pages/projects"):

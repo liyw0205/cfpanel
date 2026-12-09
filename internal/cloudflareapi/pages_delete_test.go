@@ -97,7 +97,7 @@ func TestPagesListWithoutMetadataRequiresLastPage(t *testing.T) {
 				var result any = []any{}
 				if page == 1 {
 					items := []any{}
-					for i := 0; i < 100; i++ {
+					for i := 0; i < 10; i++ {
 						items = append(items, map[string]string{"name": fmt.Sprintf("project-%d", i)})
 					}
 					result = items
@@ -115,7 +115,7 @@ func TestPagesListWithoutMetadataRequiresLastPage(t *testing.T) {
 			client.BaseURL = upstream.URL
 			items, err := client.ListApplications(context.Background(), "fixture-token", strings.Repeat("a", 32), "pages")
 			if mode == "complete" {
-				if err != nil || len(items) != 101 || pages != 2 {
+				if err != nil || len(items) != 11 || pages != 2 {
 					t.Fatal("second page missing", len(items), pages, err)
 				}
 			} else if err == nil || items != nil {

@@ -40,7 +40,9 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
     }
     const body = request.postDataJSON(); calls.push({ path, method, provider: body.provider, automatic: body.automatic });
     if (path === 'apps/accounts/legacy/refresh') {
-      if (!failRefresh) caches.set(body.provider, { items: [{ name: body.provider === 'workers' ? 'generic-worker' : 'generic-pages', provider: body.provider, createdAt: now, modifiedAt: now, domains: ['site.example.com'], url: body.provider === 'pages' ? 'https://example.pages.dev' : undefined }], checkedAt: now, stale: false });
+      if (!failRefresh) caches.set(body.provider, { items: body.provider === 'workers'
+        ? ['generic-worker', 'existing-classic-worker'].map(name => ({ name, provider: 'workers', createdAt: now, modifiedAt: now }))
+        : Array.from({ length: 21 }, (_, i) => ({ name: i ? `existing-pages-${i}` : 'generic-pages', provider: 'pages', createdAt: now, domains: ['site.example.com'], url: 'https://example.pages.dev' })), checkedAt: now, stale: false });
       return send(complete('apps.refresh', { provider: body.provider }, body.automatic, failRefresh), 202);
     }
     if (path === 'apps/accounts/legacy/pages/token' && method === 'PUT') {
@@ -58,11 +60,13 @@ export default async function applicationAccounts(page, { baseURL = 'http://127.
   try {
     await view.goto(`${baseURL}/applications/`);
     await view.getByRole('cell', { name: 'generic-worker', exact: true }).waitFor();
+    await view.getByRole('cell', { name: 'existing-classic-worker', exact: true }).waitFor();
     check(calls.length === 1 && calls[0].automatic, 'Initial list was not automatically loaded');
     await view.reload(); await view.getByRole('cell', { name: 'generic-worker', exact: true }).waitFor();
     check(calls.length === 1, 'Reload failed to reuse cached data');
     await view.getByRole('button', { name: 'Pages', exact: true }).click();
     await view.getByRole('cell', { name: 'generic-pages', exact: true }).waitFor();
+    await view.getByRole('cell', { name: 'existing-pages-20', exact: true }).waitFor();
     check(await view.getByRole('link', { name: '访问 generic-pages', exact: true }).getAttribute('href') === 'https://example.pages.dev', 'Pages URL missing');
     await view.getByRole('button', { name: 'Token', exact: true }).click();
     await view.getByLabel('独立 API Token', { exact: true }).fill('override-fixture-secret');

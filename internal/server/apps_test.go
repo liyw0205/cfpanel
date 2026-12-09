@@ -24,13 +24,17 @@ func TestGlobalTokenUsesEachBoundAccountAndKeepsIndependentOverrides(t *testing.
 	first, second := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(r.URL.Path, "/")
-		if r.Method != "GET" || len(parts) != 5 || parts[1] != "accounts" || parts[3] != "workers" || parts[4] != "scripts" || (parts[2] != first && parts[2] != second) {
+		if r.Method != "GET" || len(parts) != 5 || parts[1] != "accounts" || parts[3] != "workers" || parts[4] != "scripts" && parts[4] != "workers" || (parts[2] != first && parts[2] != second) {
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(400)
 			return
 		}
 		token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []any{map[string]string{"id": parts[2] + ":" + token}}})
+		item := map[string]string{"id": parts[2] + "-" + token}
+		if parts[4] == "workers" {
+			item = map[string]string{"id": parts[2], "name": parts[2] + "-" + token}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []any{item}})
 	}))
 	defer upstream.Close()
 	a.Apps.Client.BaseURL = upstream.URL
@@ -47,7 +51,7 @@ func TestGlobalTokenUsesEachBoundAccountAndKeepsIndependentOverrides(t *testing.
 	check := func(id, identity, token string) {
 		t.Helper()
 		snapshot, err := a.Apps.Refresh(ctx, id, "workers")
-		if err != nil || len(snapshot.Items) != 1 || snapshot.Items[0].Name != identity+":"+token {
+		if err != nil || len(snapshot.Items) != 1 || snapshot.Items[0].Name != identity+"-"+token {
 			t.Fatalf("wrong credential or account for %s: %+v %v", id, snapshot, err)
 		}
 	}

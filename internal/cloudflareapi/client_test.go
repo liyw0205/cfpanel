@@ -45,8 +45,10 @@ func TestDiscoveryReadsAllPagesAndRejectsPartialOrDuplicateResponses(t *testing.
 		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer fixture-token" || r.URL.Path != "/accounts/"+account+"/pages/projects" {
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
-		if r.URL.Query().Get("per_page") != "100" {
-			t.Error("pagination page size changed")
+		if r.URL.Query().Get("per_page") != "10" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":1000}]}`))
+			return
 		}
 		page := 1
 		if r.URL.Query().Get("page") == "2" {

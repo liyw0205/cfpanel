@@ -67,13 +67,13 @@ func (c *Client) PagesDomains(ctx context.Context, token, accountID, name string
 	}
 	items := []PagesDomain{}
 	seenIDs, seenNames := map[string]bool{}, map[string]bool{}
-	for page := 1; page <= 100; page++ {
+	for page := 1; page <= 400; page++ {
 		var batch []json.RawMessage
-		info, err := c.JSON(ctx, token, http.MethodGet, endpoint+"/domains?page="+strconv.Itoa(page)+"&per_page=100", nil, &batch)
+		info, err := c.JSON(ctx, token, http.MethodGet, endpoint+"/domains?page="+strconv.Itoa(page)+"&per_page=25", nil, &batch)
 		if err != nil {
 			return nil, err
 		}
-		if batch == nil || info.Page != 0 && info.Page != page || info.TotalPages < 0 || info.TotalCount < 0 || info.Cursor != "" {
+		if batch == nil || len(batch) > 25 || info.Page != 0 && info.Page != page || info.TotalPages < 0 || info.TotalPages > 400 || info.TotalCount < 0 || info.TotalCount > 10000 || info.Cursor != "" {
 			return nil, &Error{Status: 200}
 		}
 		for _, raw := range batch {
@@ -84,7 +84,7 @@ func (c *Client) PagesDomains(ctx context.Context, token, accountID, name string
 			seenIDs[domain.ID], seenNames[domain.Name] = true, true
 			items = append(items, domain)
 		}
-		if info.TotalPages <= page && info.TotalCount <= len(items) && (info.TotalPages > 0 || len(batch) < 100) {
+		if info.TotalPages <= page && info.TotalCount <= len(items) && (info.TotalPages > 0 || len(batch) < 25) {
 			sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 			return items, nil
 		}

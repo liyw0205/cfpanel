@@ -26,13 +26,65 @@ type Application struct {
 
 func ValidProvider(provider string) bool { return provider == "workers" || provider == "pages" }
 
+// The current Worker index lists account applications by name. Keep the legacy
+// script index separate: its tag/etag are required by deployment safety checks.
+func (c *Client) DiscoverApplications(ctx context.Context, token, accountID, provider string) ([]Application, error) {
+	if provider != "workers" {
+		return c.ListApplications(ctx, token, accountID, provider)
+	}
+	if !ValidAccountID(accountID) {
+		return nil, errors.New("invalid Cloudflare account")
+	}
+	items, seen, seenIDs := []Application{}, map[string]bool{}, map[string]bool{}
+	for page := 1; page <= 100; page++ {
+		var batch []struct {
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Created string `json:"created_on"`
+			Updated string `json:"updated_on"`
+		}
+		endpoint := fmt.Sprintf("/accounts/%s/workers/workers?page=%d&per_page=100&order_by=name&order=asc", accountID, page)
+		info, err := c.JSON(ctx, token, http.MethodGet, endpoint, nil, &batch)
+		if err != nil {
+			var apiErr *Error
+			if page == 1 && errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && !apiErr.InvalidResponse {
+				return c.ListApplications(ctx, token, accountID, provider)
+			}
+			return nil, err
+		}
+		if batch == nil || len(batch) > 100 || info.Page != 0 && info.Page != page || info.TotalCount < 0 || info.TotalCount > 10000 || info.TotalPages < 0 || info.TotalPages > 100 || info.Cursor != "" {
+			return nil, ErrResourceListIncomplete
+		}
+		for _, worker := range batch {
+			if !ValidAccountID(worker.ID) || !ValidWorkerName(worker.Name) || seen[worker.Name] || seenIDs[worker.ID] || len(items) >= 10000 {
+				return nil, ErrResourceListIncomplete
+			}
+			seen[worker.Name] = true
+			seenIDs[worker.ID] = true
+			items = append(items, Application{Name: worker.Name, Provider: provider, CreatedAt: worker.Created, ModifiedAt: worker.Updated})
+		}
+		more := info.TotalPages > page || info.TotalCount > len(items) || info.TotalPages == 0 && info.TotalCount == 0 && len(batch) == 100
+		if !more {
+			return items, nil
+		}
+		if len(batch) == 0 {
+			return nil, ErrResourceListIncomplete
+		}
+	}
+	return nil, ErrResourceListIncomplete
+}
+
 func (c *Client) ListApplications(ctx context.Context, token, accountID, provider string) ([]Application, error) {
 	if !ValidAccountID(accountID) || !ValidProvider(provider) {
 		return nil, errors.New("invalid Cloudflare account or application platform")
 	}
 	items := []Application{}
 	seen := map[string]bool{}
-	for page := 1; page <= 100; page++ {
+	pageSize, maxPages := 100, 100
+	if provider == "pages" {
+		pageSize, maxPages = 10, 1000
+	}
+	for page := 1; page <= maxPages; page++ {
 		var batch []Application
 		var info PageInfo
 		var err error
@@ -69,7 +121,7 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 					Created string `json:"created_on"`
 				} `json:"canonical_deployment"`
 			}
-			info, err = c.JSON(ctx, token, http.MethodGet, fmt.Sprintf("/accounts/%s/pages/projects?page=%d&per_page=100", accountID, page), nil, &projects)
+			info, err = c.JSON(ctx, token, http.MethodGet, fmt.Sprintf("/accounts/%s/pages/projects?page=%d&per_page=%d", accountID, page, pageSize), nil, &projects)
 			if err == nil && projects == nil {
 				return nil, ErrResourceListIncomplete
 			}
@@ -90,7 +142,7 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 		if err != nil {
 			return nil, err
 		}
-		if info.Page != 0 && info.Page != page || info.TotalCount < 0 || info.TotalPages < 0 || info.Cursor != "" {
+		if provider == "pages" && len(batch) > pageSize || info.Page != 0 && info.Page != page || info.TotalCount < 0 || info.TotalCount > 10000 || info.TotalPages < 0 || info.TotalPages > maxPages || info.Cursor != "" {
 			return nil, &Error{Status: 200}
 		}
 		for _, item := range batch {
@@ -106,7 +158,7 @@ func (c *Client) ListApplications(ctx context.Context, token, accountID, provide
 			}
 			continue
 		}
-		if provider == "pages" && info.TotalPages == 0 && info.TotalCount == 0 && len(batch) >= 100 {
+		if provider == "pages" && info.TotalPages == 0 && info.TotalCount == 0 && len(batch) == pageSize {
 			continue
 		}
 		return items, nil

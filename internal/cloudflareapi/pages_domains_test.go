@@ -3,6 +3,7 @@ package cloudflareapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -21,6 +22,11 @@ func TestPagesDomainProtocolAndCompleteLists(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer fixture-token" || r.URL.Path != "/accounts/"+accountID+"/pages/projects/fixture/domains" {
 					t.Error("incorrect account, endpoint or token")
+				}
+				if r.URL.Query().Get("per_page") != "25" {
+					w.WriteHeader(400)
+					_, _ = w.Write([]byte(`{"success":false,"errors":[]}`))
+					return
 				}
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 				if page == 2 && scenario == "second-page-fails" {
@@ -67,6 +73,29 @@ func TestPagesDomainProtocolAndCompleteLists(t *testing.T) {
 				t.Fatal("upstream diagnostics leaked")
 			}
 		})
+	}
+}
+
+func TestPagesDomainsWithoutMetadataReadBeyondOfficialPageSize(t *testing.T) {
+	reads := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads++
+		if r.Method != http.MethodGet || r.URL.Query().Get("per_page") != "25" {
+			t.Error("wrong domain page size or remote mutation")
+		}
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		items := []any{}
+		for i := (page - 1) * 25; i < page*25 && i < 26; i++ {
+			items = append(items, pagesDomainFixture(fmt.Sprintf("id-%d", i), fmt.Sprintf("domain-%d.example.com", i)))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": items})
+	}))
+	defer upstream.Close()
+	client := New()
+	client.BaseURL = upstream.URL
+	items, err := client.PagesDomains(context.Background(), "fixture-token", strings.Repeat("a", 32), "fixture")
+	if err != nil || reads != 2 || len(items) != 26 {
+		t.Fatal("domain list stopped at the first page", len(items), reads, err)
 	}
 }
 
