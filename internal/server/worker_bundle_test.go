@@ -25,11 +25,15 @@ import (
 
 func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T) {
 	for _, linked := range []bool{false, true} {
-		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { workerBundleLifecycle(t, linked) })
+		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { workerBundleLifecycle(t, linked, false) })
 	}
 }
 
-func workerBundleLifecycle(t *testing.T, linked bool) {
+func TestWorkerBundleSourceConsumersPersistWithoutTriggerWrites(t *testing.T) {
+	workerBundleLifecycle(t, true, true)
+}
+
+func workerBundleLifecycle(t *testing.T, linked, consumers bool) {
 	a, s, cookie, csrf := testServer(t)
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
@@ -42,7 +46,11 @@ func workerBundleLifecycle(t *testing.T, linked bool) {
 		{Name: "data/payload.bin", Type: "data", Content: []byte{0, 255, 128, 1}},
 	}}
 	a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
-		return sourcebuild.Result{Receipt: buildReceiptFixture("workers", cloudflareapi.WorkerBundleHash(bundle)), Bundle: &bundle}, nil
+		receipt := buildReceiptFixture("workers", cloudflareapi.WorkerBundleHash(bundle))
+		if consumers {
+			receipt.Params.QueueConsumers = []sourcebuild.QueueConsumerParams{{QueueName: "jobs", Settings: cloudflareapi.QueueConsumerSettings{ConcurrencyAutomatic: true}}}
+		}
+		return sourcebuild.Result{Receipt: receipt, Bundle: &bundle}, nil
 	}
 	kinds := map[string]string{"esm": "application/javascript+module", "text": "text/plain", "data": "application/octet-stream"}
 	var remote cloudflareapi.WorkerBundle
@@ -65,6 +73,9 @@ func workerBundleLifecycle(t *testing.T, linked bool) {
 			}
 			if linked {
 				expectedConfigSchema, expectedRecordSchema = 26, 11
+				if consumers {
+					expectedConfigSchema, expectedRecordSchema = 41, 20
+				}
 				if record.BuildSource == nil || record.BuildSource.Receipt.ArtifactSHA256 != cloudflareapi.WorkerBundleHash(bundle) || record.BuildSource.TaskID != record.TaskID {
 					t.Error("source not recorded before cloud write")
 				}
@@ -260,8 +271,15 @@ func workerBundleLifecycle(t *testing.T, linked bool) {
 		if err != nil || parseErr != nil || record.Status != "unknown" || record.Update.BundleSHA256 != cloudflareapi.WorkerBundleHash(bundle) {
 			t.Fatal("backup lost pending artifact identity")
 		}
+		if consumers && (record.Schema != 20 || len(record.BuildSource.Receipt.Params.QueueConsumers) != 1 || !record.BuildSource.Receipt.Params.QueueConsumers[0].Settings.ConcurrencyAutomatic) {
+			t.Fatal("backup lost consumer source metadata")
+		}
 		cfg := a.Config()
-		cfg.SchemaVersion = 6
+		if consumers {
+			cfg.SchemaVersion = 40
+		} else {
+			cfg.SchemaVersion = 6
+		}
 		files["config.json"], _ = json.Marshal(cfg)
 		incompatible, _ := backup.Pack(files, "v0.16.0")
 		if _, err := a.ValidateBackup(incompatible); err == nil {

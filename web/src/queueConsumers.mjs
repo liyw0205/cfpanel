@@ -49,3 +49,29 @@ export function queueConsumerMessageRisk(configuration, previous) {
     !!previous.dead_letter_queue && previous.dead_letter_queue !== configuration.dead_letter_queue ||
     previous.settings.max_retries !== undefined && (configuration.settings.max_retries === undefined || configuration.settings.max_retries < previous.settings.max_retries))
 }
+
+export function queueConsumerSourceConflict(source, workerName, snapshot) {
+  if (!source || !workerName || !snapshot) return '源码草稿或消费者列表尚未更新'
+  if (source.queueName !== snapshot.queue.queue_name) return '源码队列名称与当前队列不一致'
+  if (snapshot.items.length > 1) return '队列存在多个消费者，不能载入源码配置'
+  const consumer = snapshot.items[0]
+  if (consumer && (consumer.type !== 'worker' || consumer.script_name !== workerName)) return '队列已关联其他 Worker 或 HTTP 消费者'
+  if (consumer && !consumer.editable) return '已有消费者包含未支持的扩展，保持只读'
+  return ''
+}
+
+export function queueConsumerSourceDraft(source, workerName, snapshot, targets) {
+  const conflict = queueConsumerSourceConflict(source, workerName, snapshot)
+  if (conflict) throw new Error(conflict)
+  if (!targets || !targets.workers.some(worker => worker.name === workerName)) throw new Error('当前账号未找到已部署的消费 Worker')
+  const queues = targets.queues.filter(queue => queue.queue_name === snapshot.queue.queue_name)
+  if (queues.length !== 1 || queues[0].queue_id !== snapshot.queue.queue_id) throw new Error('当前账号队列名称不唯一或身份已变化')
+  const deadLetters = targets.queues.filter(queue => queue.queue_name === source.deadLetterQueue)
+  if (source.deadLetterQueue && (deadLetters.length !== 1 || deadLetters[0].queue_id === snapshot.queue.queue_id)) throw new Error('源码死信队列未找到、不唯一或指向自身')
+  const settings = source.settings
+  const supported = consumerNumberFields.filter(field => field.type !== 'http_pull').map(field => field.key).concat('max_concurrency')
+  if (!settings || Object.entries(settings).some(([key, value]) => !supported.includes(key) || value === null && key !== 'max_concurrency')) throw new Error('源码消费者设置包含未支持的字段')
+  const draft = queueConsumerDraft({ type: 'worker', script_name: workerName, dead_letter_queue: source.deadLetterQueue, settings }, targets.queues)
+  queueConsumerConfiguration(draft, targets, snapshot.queue.queue_id)
+  return { draft, consumer: snapshot.items[0] }
+}

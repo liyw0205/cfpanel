@@ -203,6 +203,7 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 	if err != nil {
 		return nil, err
 	}
+	params.QueueConsumers = inspection.Params.QueueConsumers
 	if err := validateParams(params); err != nil {
 		return nil, err
 	}

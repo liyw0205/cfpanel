@@ -9,8 +9,9 @@ import { activeTaskStates } from '../taskFeedback'
 import { queueSettingsDraft, queueSettingsPatch, queueRetentionRisk, queueDeleteReady } from '../queueSettings.mjs'
 import EditorDialog from './EditorDialog.vue'
 import QueueConsumersPane from './QueueConsumersPane.vue'
+import type { SourceBuildQueueConsumer } from '../sourceBuildTypes'
 
-const props = defineProps<{ accountId: string; provider: 'workers' | 'pages'; tasks?: Task[]; disabled?: boolean }>()
+const props = defineProps<{ accountId: string; provider: 'workers' | 'pages'; tasks?: Task[]; disabled?: boolean; initialQueue?: Queue; workerName?: string; sourceDraft?: SourceBuildQueueConsumer }>()
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string] }>()
 const items = ref<Queue[]>([]), selected = ref<Queue>(), query = ref(''), loading = ref(false), loaded = ref(false), checkedAt = ref('')
 const filtered = computed(() => items.value.filter(item => `${item.queue_name} ${item.queue_id}`.toLowerCase().includes(query.value.trim().toLowerCase())))
@@ -124,7 +125,7 @@ async function submit(action: 'create' | 'update' | 'delete' | 'resolve' | 'acce
 }
 watch(task, value => { if (value && !activeTaskStates.includes(value.state)) void finish(value) })
 watch(operationID, () => { candidates.value = []; consumerCandidates.value = []; candidateID.value = ''; confirmation.value = ''; abandonConfirmed.value = false }, { flush: 'sync' })
-onMounted(async () => { await load(); await loadOperations() })
+onMounted(async () => { await load(props.initialQueue?.queue_id); await loadOperations() })
 onUnmounted(() => { disposed = true; epoch++; controller?.abort(); lifetime.abort(); requestBody = '' })
 </script>
 
@@ -182,7 +183,7 @@ onUnmounted(() => { disposed = true; epoch++; controller?.abort(); lifetime.abor
           <div class="table-scroll"><table><thead><tr><th>类型</th><th>目标</th></tr></thead><tbody><tr v-for="(item, index) in selected.producers || []" :key="index"><td>{{ item.type }}</td><td class="mono">{{ item.script || item.bucket_name || '未知' }}</td></tr><tr v-if="!selected.producers?.length"><td colspan="2" class="meta">{{ selected.producers_total_count === 0 ? '暂无生产者' : '未返回生产者详情' }}</td></tr></tbody></table></div>
         </template>
         <div v-else class="table-scroll"><table class="application-table"><thead><tr><th>队列</th><th>投递状态</th><th>生产者</th><th>消费者</th><th>操作</th></tr></thead><tbody><tr v-for="item in filtered" :key="item.queue_id"><td><span class="mono">{{ item.queue_name }}</span><div class="meta">{{ item.queue_id }}</div></td><td>{{ item.settings.delivery_paused === undefined ? '未知' : item.settings.delivery_paused ? '已暂停' : '正常' }}</td><td>{{ item.producers_total_count ?? '未知' }}</td><td>{{ item.consumers_total_count ?? '未知' }}</td><td><button class="icon-button quiet" :title="`查看 ${item.queue_name}`" :aria-label="`查看队列 ${item.queue_name}`" :disabled="loading" @click="load(item.queue_id)"><Eye :size="18"/></button></td></tr><tr v-if="!filtered.length && !loading"><td colspan="5" class="meta">{{ loaded ? query ? '没有匹配的队列' : '当前账号暂无队列' : '队列列表尚未同步' }}</td></tr></tbody></table></div>
-        <QueueConsumersPane v-if="selected" v-show="mode === 'browse'" :key="`${selected.queue_id}:${consumerEpoch}`" :account-id="accountId" :provider="provider" :queue="selected" :tasks="tasks" :disabled="disabled || submitting || pending" @busy="consumerBusy = $event" @changed="consumerChanged"/>
+        <QueueConsumersPane v-if="selected" v-show="mode === 'browse'" :key="`${selected.queue_id}:${consumerEpoch}`" :account-id="accountId" :provider="provider" :queue="selected" :tasks="tasks" :worker-name="workerName" :source-draft="sourceDraft?.queueName === selected.queue_name ? sourceDraft : undefined" :disabled="disabled || submitting || pending" @busy="consumerBusy = $event" @changed="consumerChanged"/>
       </div>
     </EditorDialog>
   </Teleport>

@@ -77,6 +77,9 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.Queues) > 0 {
 		record.Schema = max(record.Schema, 19)
 	}
+	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.QueueConsumers) > 0 {
+		record.Schema = max(record.Schema, 20)
+	}
 	data, err := json.Marshal(record)
 	if err != nil || len(data) > 64<<10 || !validBuildSource(record.BuildSource, record.Provider) {
 		return ErrBuildSource
@@ -93,6 +96,11 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	}
 	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.Queues) > 0 && m.BeforeBuildQueues != nil {
 		if err := m.BeforeBuildQueues(); err != nil {
+			return err
+		}
+	}
+	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.QueueConsumers) > 0 && m.BeforeBuildQueueConsumers != nil {
+		if err := m.BeforeBuildQueueConsumers(); err != nil {
 			return err
 		}
 	}

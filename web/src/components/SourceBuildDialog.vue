@@ -186,6 +186,7 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
             <div class="source-build-grid"><label>兼容日期<input v-model="params.compatibilityDate" type="date" required/></label><label>兼容标记<input v-model="flags" autocomplete="off" spellcheck="false"/></label></div>
             <div v-if="params.services?.length" class="form-stack"><h3 class="subsection-title">源码服务绑定</h3><p v-for="item in params.services" :key="item.name" class="meta">{{ item.name }} → {{ item.service }}{{ item.entrypoint ? ` / ${item.entrypoint}` : '' }}</p></div>
             <div v-if="params.queues?.length" class="form-stack"><h3 class="subsection-title">源码队列绑定</h3><p v-for="item in params.queues" :key="item.name" class="meta">{{ item.name }} → {{ item.queueName }}</p></div>
+            <div v-if="params.queueConsumers?.length" class="form-stack"><h3 class="subsection-title">源码队列消费者草稿</h3><p v-for="item in params.queueConsumers" :key="item.queueName" class="meta">{{ item.queueName }}{{ item.deadLetterQueue ? ` · 死信 ${item.deadLetterQueue}` : '' }}</p></div>
             <p v-for="item in inspection?.blocked" :key="item" class="notice" role="status">{{ item }}</p>
             <div v-if="inspection?.review.length" class="source-build-review"><h3 class="subsection-title">部署配置待核对</h3><ul><li v-for="item in inspection.review" :key="item">{{ item }}</li></ul></div>
             <button type="submit" class="primary" :disabled="!valid || disabled"><Hammer :size="18"/>开始独立构建</button>

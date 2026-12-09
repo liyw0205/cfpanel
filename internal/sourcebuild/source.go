@@ -43,20 +43,21 @@ type Source struct {
 	Origin  *Origin  `json:"origin,omitempty"`
 }
 type Params struct {
-	SourceID           string          `json:"sourceId"`
-	Target             string          `json:"target"`
-	Root               string          `json:"root"`
-	Config             string          `json:"config"`
-	Environment        string          `json:"environment"`
-	Command            string          `json:"command"`
-	Install            bool            `json:"install"`
-	Entry              string          `json:"entry"`
-	Output             string          `json:"output"`
-	CompatibilityDate  string          `json:"compatibilityDate"`
-	CompatibilityFlags []string        `json:"compatibilityFlags"`
-	Assets             *AssetsParams   `json:"assets,omitempty"`
-	Services           []ServiceParams `json:"services,omitempty"`
-	Queues             []QueueParams   `json:"queues,omitempty"`
+	SourceID           string                `json:"sourceId"`
+	Target             string                `json:"target"`
+	Root               string                `json:"root"`
+	Config             string                `json:"config"`
+	Environment        string                `json:"environment"`
+	Command            string                `json:"command"`
+	Install            bool                  `json:"install"`
+	Entry              string                `json:"entry"`
+	Output             string                `json:"output"`
+	CompatibilityDate  string                `json:"compatibilityDate"`
+	CompatibilityFlags []string              `json:"compatibilityFlags"`
+	Assets             *AssetsParams         `json:"assets,omitempty"`
+	Services           []ServiceParams       `json:"services,omitempty"`
+	Queues             []QueueParams         `json:"queues,omitempty"`
+	QueueConsumers     []QueueConsumerParams `json:"queueConsumers,omitempty"`
 }
 type Inspection struct {
 	Params       Params          `json:"params"`
@@ -217,6 +218,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 	result.Name = stringValue(selected["name"])
 	result.Params.Services = nil
 	result.Params.Queues = nil
+	result.Params.QueueConsumers = nil
 	if params.Target == "workers" {
 		if value, exists := selected["services"]; exists {
 			result.Params.Services, result.Blocked = inspectServices(value)
@@ -226,6 +228,11 @@ func inspect(files []File, params Params) (Inspection, error) {
 			result.Params.Queues = queues
 			result.Review = append(result.Review, review...)
 			result.Blocked = append(result.Blocked, blocked...)
+			if consumers, exists := object(value)["consumers"]; exists {
+				var blocked []string
+				result.Params.QueueConsumers, blocked = inspectQueueConsumers(consumers)
+				result.Blocked = append(result.Blocked, blocked...)
+			}
 		}
 		if !validQueues(result.Params.Queues, result.Params.Services, nil) {
 			result.Blocked = append(result.Blocked, "队列与服务绑定名称冲突或超过数量限制")
@@ -303,6 +310,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 }
 
 func validateParams(params Params) error {
+	if len(params.QueueConsumers) > 0 && params.Target != "workers" || !validQueueConsumers(params.QueueConsumers) {
+		return ErrInput
+	}
 	if len(params.Queues) > 0 && params.Target != "workers" || !validQueues(params.Queues, params.Services, params.Assets) {
 		return ErrInput
 	}

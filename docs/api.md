@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.62.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.63.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -357,7 +357,11 @@ Worker 新建的 `bindings` 支持 `{ "name": "JOBS", "type": "queue", "queueNam
 
 创建幂等身份包含队列名称与 ID；首次保存队列变更或带队列默认值的构建来源升级 config38 / Worker19。`update.queues` 保存非敏感的明确意图，写前快照、strict inherit 和 active/latest 守卫保持。成功前核对部署、完整设置及队列身份；未知只读恢复也重新核对 ID，不自动重放。配置备份不包含消息，旧格式备份携带新状态拒绝。
 
-源码构建 `params.queues` 为 `{ name, queueName }` 数组，从所选 Wrangler 环境的 `queues.producers` 中 `binding`/`queue` 识别，命名环境不继承顶层。生产者未知字段阻止自动载入，消费者配置列入 review。默认值不参与代码摘要、不代表线上绑定；前端明确勾选后转换为上述 Worker 参数，并从当前账号列表取得核验 ID。服务、队列及 Assets 名称冲突拒绝整套载入，不自动创建队列。不包含消费者自动载入；消费者独立管理见上述接口。
+源码构建 `params.queues` 为 `{ name, queueName }` 数组，从所选 Wrangler 环境的 `queues.producers` 中 `binding`/`queue` 识别，命名环境不继承顶层。生产者未知字段阻止自动载入。默认值不参与代码摘要、不代表线上绑定；前端明确勾选后转换为上述 Worker 参数，并从当前账号列表取得核验 ID。服务、队列及 Assets 名称冲突拒绝整套载入，不自动创建队列。
+
+`params.queueConsumers` 为 `{ queueName, deadLetterQueue?, settings }` 数组，从所选环境 `queues.consumers` 读取，最多100项且队列名称不重复。支持 `queue`、可选 `type:"worker"`、`dead_letter_queue`、`max_batch_size`、`max_batch_timeout`、`max_retries`、`retry_delay` 和 `max_concurrency`；等待秒数转换为 `max_wait_time_ms`，并发保留缺失、null、整数三态。未知字段、HTTP类型、无效值或自指死信列入 blocked，不静默省略。构建重新读取所选源码环境，以实际识别值覆盖客户端消费者参数；回执保留草稿，不参与代码/Assets摘要，不增加云写。
+
+Worker详情明确载入时复用消费者接口，核实当前账号、已部署 Worker、精确队列和死信名称及ID；已有其他Worker/HTTP消费者、多个消费者或不支持扩展时拒绝覆盖。载入只替换表单，名称、投递影响与必要的消息损失确认仍必需。含非空消费者来源首次保存使用 config41 / Worker20，旧格式备份拒绝，不降级；部署与备份恢复不应用消费者或消费消息。
 
 ### Worker 监控
 

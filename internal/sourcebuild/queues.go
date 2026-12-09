@@ -35,7 +35,7 @@ func inspectQueues(value any) ([]QueueParams, []string, []string) {
 	review := []string{}
 	for key := range config {
 		if key == "consumers" {
-			review = append(review, "queues.consumers：消费者配置未自动载入，请单独核对")
+			review = append(review, "queues.consumers：消费者仅保存为草稿，部署后需单独确认应用")
 		} else if key != "producers" {
 			return nil, nil, []string{"queues." + key + " 暂不支持自动载入"}
 		}

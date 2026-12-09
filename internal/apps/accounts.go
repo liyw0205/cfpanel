@@ -51,65 +51,66 @@ type Snapshot struct {
 }
 
 type Manager struct {
-	Store                    *store.Store
-	Accounts                 *cloudflared.AccountRegistry
-	Client                   *cloudflareapi.Client
-	BeforeWrite              func() error
-	BeforeTokenWrite         func() error
-	BeforeGlobalWrite        func() error
-	BeforeRecordWrite        func() error
-	BeforeDomainWrite        func() error
-	BeforeWorkerUpdate       func() error
-	BeforeWorkerBundle       func() error
-	BeforeWorkerResources    func() error
-	BeforeWorkerServices     func() error
-	BeforeWorkerQueues       func() error
-	BeforeWorkerDO           func() error
-	BeforeWorkerClasses      func() error
-	BeforeWorkerLiveExports  func() error
-	BeforeWorkerClassUpdate  func() error
-	BeforeResourceCreate     func() error
-	BeforeQueueWrite         func() error
-	BeforeQueueConsumerWrite func() error
-	BeforeResourceInventory  func() error
-	BeforeKVWrite            func() error
-	BeforeD1Write            func() error
-	BeforeR2Write            func() error
-	BeforeWorkerAccess       func() error
-	BeforeWorkerDelete       func() error
-	BeforeWorkerDeletePlan   func() error
-	BeforeWorkerRollback     func() error
-	BeforeWorkerHistory      func() error
-	BeforeWorkerAssets       func() error
-	BeforePagesWrite         func() error
-	BeforePagesDomainWrite   func() error
-	BeforePagesConfigWrite   func() error
-	BeforePagesResources     func() error
-	BeforePagesFunctions     func() error
-	BeforePagesDelete        func() error
-	BeforePagesBuild         func() error
-	BeforePagesOperation     func() error
-	BeforePagesDomainDNS     func() error
-	BeforeBuildSource        func() error
-	BeforeBuildAssets        func() error
-	BeforeBuildServices      func() error
-	BeforeBuildQueues        func() error
-	ResolveBuild             func(string) (sourcebuild.Result, error)
-	mu                       sync.Mutex
-	cache                    map[string]Snapshot
-	workers                  map[string]WorkerSnapshot
-	domains                  map[string]WorkerDomainsSnapshot
-	zones                    map[string]WorkerZonesSnapshot
-	access                   map[string]WorkerAccessSnapshot
-	deletions                map[string]WorkerDeleteSnapshot
-	pages                    map[string]PagesSnapshot
-	pagesDomains             map[string]PagesDomainsSnapshot
-	pagesDeletions           map[string]PagesDeleteSnapshot
-	pagesHistory             map[string]PagesHistorySnapshot
-	pagesLogs                map[string]PagesLogsSnapshot
-	analytics                map[string]*workerAnalyticsCache
-	analyticsRunning         int
-	analyticsRetryAfter      time.Time
+	Store                     *store.Store
+	Accounts                  *cloudflared.AccountRegistry
+	Client                    *cloudflareapi.Client
+	BeforeWrite               func() error
+	BeforeTokenWrite          func() error
+	BeforeGlobalWrite         func() error
+	BeforeRecordWrite         func() error
+	BeforeDomainWrite         func() error
+	BeforeWorkerUpdate        func() error
+	BeforeWorkerBundle        func() error
+	BeforeWorkerResources     func() error
+	BeforeWorkerServices      func() error
+	BeforeWorkerQueues        func() error
+	BeforeWorkerDO            func() error
+	BeforeWorkerClasses       func() error
+	BeforeWorkerLiveExports   func() error
+	BeforeWorkerClassUpdate   func() error
+	BeforeResourceCreate      func() error
+	BeforeQueueWrite          func() error
+	BeforeQueueConsumerWrite  func() error
+	BeforeResourceInventory   func() error
+	BeforeKVWrite             func() error
+	BeforeD1Write             func() error
+	BeforeR2Write             func() error
+	BeforeWorkerAccess        func() error
+	BeforeWorkerDelete        func() error
+	BeforeWorkerDeletePlan    func() error
+	BeforeWorkerRollback      func() error
+	BeforeWorkerHistory       func() error
+	BeforeWorkerAssets        func() error
+	BeforePagesWrite          func() error
+	BeforePagesDomainWrite    func() error
+	BeforePagesConfigWrite    func() error
+	BeforePagesResources      func() error
+	BeforePagesFunctions      func() error
+	BeforePagesDelete         func() error
+	BeforePagesBuild          func() error
+	BeforePagesOperation      func() error
+	BeforePagesDomainDNS      func() error
+	BeforeBuildSource         func() error
+	BeforeBuildAssets         func() error
+	BeforeBuildServices       func() error
+	BeforeBuildQueues         func() error
+	BeforeBuildQueueConsumers func() error
+	ResolveBuild              func(string) (sourcebuild.Result, error)
+	mu                        sync.Mutex
+	cache                     map[string]Snapshot
+	workers                   map[string]WorkerSnapshot
+	domains                   map[string]WorkerDomainsSnapshot
+	zones                     map[string]WorkerZonesSnapshot
+	access                    map[string]WorkerAccessSnapshot
+	deletions                 map[string]WorkerDeleteSnapshot
+	pages                     map[string]PagesSnapshot
+	pagesDomains              map[string]PagesDomainsSnapshot
+	pagesDeletions            map[string]PagesDeleteSnapshot
+	pagesHistory              map[string]PagesHistorySnapshot
+	pagesLogs                 map[string]PagesLogsSnapshot
+	analytics                 map[string]*workerAnalyticsCache
+	analyticsRunning          int
+	analyticsRetryAfter       time.Time
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {

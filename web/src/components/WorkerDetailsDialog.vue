@@ -7,7 +7,8 @@ import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import type { WorkerSnapshot } from '../appTypes'
-import type { GitHubSelection } from '../sourceBuildTypes'
+import type { GitHubSelection, SourceBuildQueueConsumer } from '../sourceBuildTypes'
+import type { Queue } from '../queueTypes'
 import EditorDialog from './EditorDialog.vue'
 import WorkerDomainsPane from './WorkerDomainsPane.vue'
 import WorkerAccessPane from './WorkerAccessPane.vue'
@@ -16,6 +17,8 @@ import WorkerDeletePane from './WorkerDeletePane.vue'
 import WorkerHistoryPane from './WorkerHistoryPane.vue'
 import WorkerDeploymentsPane from './WorkerDeploymentsPane.vue'
 import WorkerAnalyticsPane from './WorkerAnalyticsPane.vue'
+import WorkerQueueConsumersPane from './WorkerQueueConsumersPane.vue'
+import QueueManagerDialog from './QueueManagerDialog.vue'
 
 const props = defineProps<{
   accountId: string
@@ -26,7 +29,9 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
 
 const snapshot = ref<WorkerSnapshot>()
-const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history' | 'deployments' | 'analytics'>('configuration')
+const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history' | 'deployments' | 'analytics' | 'consumers'>('configuration')
+const consumerBusy = ref(false), consumerQueue = ref<Queue>(), consumerSource = ref<SourceBuildQueueConsumer>()
+function selectConsumerQueue(queue: Queue, source?: SourceBuildQueueConsumer) { consumerQueue.value = queue; consumerSource.value = source }
 const domainBusy = ref(false)
 const accessBusy = ref(false)
 const updateBusy = ref(false)
@@ -47,7 +52,7 @@ const pending = ref(false)
 const error = ref('')
 const handled = ref('')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value || historyBusy.value || deploymentsBusy.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value || historyBusy.value || deploymentsBusy.value || consumerBusy.value)
 const rollbackPending = computed(() => snapshot.value?.record?.rollback?.status === 'unknown')
 const canEdit = computed(() => !deleted.value && !rollbackPending.value && snapshot.value?.record?.status === 'ready' && !snapshot.value.record.domainIntent && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
 function handleDeleted() { deleted.value = true; editorOpen.value = false; snapshot.value = undefined }
@@ -138,7 +143,8 @@ onMounted(async () => {
 </script>
 
 <template>
-  <EditorDialog :title="`Worker：${workerName}`" :busy="busy" wide @close="emit('close')">
+  <QueueManagerDialog v-if="consumerQueue" :account-id="accountId" provider="workers" :initial-queue="consumerQueue" :worker-name="workerName" :source-draft="consumerSource" :tasks="tasks" :disabled="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="consumerQueue = undefined; consumerSource = undefined"/>
+  <EditorDialog v-else :title="`Worker：${workerName}`" :busy="busy" wide @close="emit('close')">
     <div class="tunnel-modes" role="tablist" aria-label="Worker 详情">
       <button role="tab" :aria-selected="tab === 'configuration'" :class="{ selected: tab === 'configuration' }" :disabled="busy || deleted" @click="tab = 'configuration'">配置</button>
       <button role="tab" :aria-selected="tab === 'update'" :class="{ selected: tab === 'update' }" :disabled="busy || !canEdit" @click="editorOpen = true; tab = 'update'">代码与配置</button>
@@ -148,6 +154,7 @@ onMounted(async () => {
       <button role="tab" :aria-selected="tab === 'history'" :class="{ selected: tab === 'history' }" :disabled="busy" @click="tab = 'history'">历史</button>
       <button role="tab" :aria-selected="tab === 'deployments'" :class="{ selected: tab === 'deployments' }" :disabled="busy || deleted" @click="tab = 'deployments'">云端部署</button>
       <button role="tab" :aria-selected="tab === 'analytics'" :class="{ selected: tab === 'analytics' }" :disabled="busy || deleted" @click="tab = 'analytics'">监控</button>
+      <button role="tab" :aria-selected="tab === 'consumers'" :class="{ selected: tab === 'consumers' }" :disabled="busy || deleted || editorOpen" @click="tab = 'consumers'">队列消费者</button>
       <button role="tab" :aria-selected="tab === 'deletion'" :class="{ selected: tab === 'deletion' }" :disabled="busy" @click="tab = 'deletion'"><Trash2 :size="16"/>删除</button>
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
@@ -156,6 +163,7 @@ onMounted(async () => {
     <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode"/>
     <WorkerDeploymentsPane v-if="tab === 'deployments'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deploymentsBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAnalyticsPane v-if="tab === 'analytics'" :account-id="accountId" :worker-name="workerName" :maintenance="maintenance"/>
+    <WorkerQueueConsumersPane v-if="tab === 'consumers'" :account-id="accountId" :worker-name="workerName" :source="snapshot?.record?.buildSource?.receipt.params.queueConsumers" :disabled="maintenance" @busy="consumerBusy = $event" @select="selectConsumerQueue"/>
     <p v-if="deleted" class="notice" role="status">Worker 已删除，数据资源保留。删除前快照仍可在历史中查看和下载。</p>
     <WorkerDeletePane v-if="tab === 'deletion'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deleteBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load" @deleted="handleDeleted"/>
     <template v-if="tab === 'configuration'">
