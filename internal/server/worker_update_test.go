@@ -34,7 +34,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 		"observability": json.RawMessage(`{"enabled":false,"logs":{"enabled":false,"invocation_logs":false,"persist":false}}`),
 	}
 	mode := "success"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-update-token" {
 			t.Error("update did not use the effective application credential")
 			w.WriteHeader(http.StatusForbidden)

@@ -102,7 +102,7 @@ func testWorkerAssetsCreationUpdateAndBackupRecovery(t *testing.T, built, servic
 	version, mutations, sessions, uploads, failedReads := 0, 0, 0, 0, 0
 	mode := "success"
 	var bindings []map[string]string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/accounts/"+accountID+"/") {
 			t.Error("escaped selected account")
 			w.WriteHeader(404)

@@ -52,7 +52,7 @@ func testWorkerLiveExportsUpdate(t *testing.T, adding bool) {
 			failReads := 0
 			assetUploads := 0
 			withAssets := strings.HasPrefix(mode, "assets-")
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 				if strings.Contains(r.URL.Path, "/workers/assets/upload") {
 					assetUploads++
 					if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer fixture-assets-upload-jwt" {

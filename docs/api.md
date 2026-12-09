@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.61.1` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.61.2` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -247,6 +247,8 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 带 `services` 的全局保存任务结果包含 `saved`、实际可用的 `services`、`invalidToken`、`checks`、`readAccessVerified` 与 `writeAccessVerified: false`。`checks` 逐项记录 `service`、`state`（`verified` / `denied` / `invalid` / `unavailable`）及去敏 `message`。新 Token 验证全部所选范围；留空保存只核验新启用范围或变更后的验证账号。明确拒绝某些服务而其他服务可用时任务成功，只保存可用范围。所有服务拒绝、Token 无效或任何服务暂时无法验证时任务失败，`saved: false`，原配置不变；失败结果里的 `services` 只是本次确认可用的候选，不是已保存范围。网络、限流、资源不存在及不完整响应不自动认定为权限不足。
 
 核验只读取所选账号、平台的资源，不推定其他服务或写入权限；继承的 DNS Token 首次读取区域前为 `unverified`。全局 Token 改变后旧应用/DNS 缓存及权限证据失效；已有单独配置继续有效。存在待核验 DNS 写入时拒绝全局 Token 变更。
+
+Workers Token 保存、账号绑定与应用刷新采用同一发现策略。当前列表首个结构化 `404`，或首个结构化 `403` 且错误码含 `10000` 时，使用同一账号与同一 Token 尝试旧 Scripts 列表，只有完整读取成功才返回兼容结果；无效 Token、其他错误及后页失败不回退。旧接口失败仍按其真实错误分类，临时故障或无效 Token 不作为缺权限保存。应用缓存与刷新任务包含 `discoverySource`（`workers` / `scripts` / `pages`）和 `discoveryLimited`；`scripts` 为有限的已部署脚本列表，不代表完整当前应用索引。全局保存的相应 `checks` 可含 `discoveryLimited: true` 及兼容说明，不改变单独 Token 覆盖规则或推定写权限。
 
 应用列表项包含 `name`、`provider` 及可选 `createdAt`、`modifiedAt`、`domains`、`url`、`deployment`、`source` 和 Workers 的 `etag`、`tag`、模块/资源标记。读取失败保留已有列表，不能把部分分页当完整成功。Worker 详情包含兼容配置、普通 `plain_text` 变量和已识别资源 ID；Secret、JSON 与未知绑定只返回名称/类型及敏感标记。配置指纹排除 Secret/JSON 原值，供接管时检测远端变化。单文件新建限 16 MiB UTF-8 JavaScript，实际部署还受 Cloudflare 套餐限制。普通变量与 Secret 随代码一次上传；创建前核对同名应用，创建后回读列表、设置和代码摘要，成功结果包含 `sourceVerified: true`。写入结果不确定时保留本机待核验记录并阻止重复部署。含 Secret 且未收到上传成功响应的任务不能仅靠回读自动确认，须明确接受当前远端配置并接管。此接口不支持覆盖已有 Worker。
 

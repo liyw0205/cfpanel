@@ -48,7 +48,7 @@ func workerBundleLifecycle(t *testing.T, linked bool) {
 	var remote cloudflareapi.WorkerBundle
 	version, mutations := 0, 0
 	mode := "success"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer bundle-fixture-token" {
 			t.Error("wrong effective application credential")
 			w.WriteHeader(http.StatusForbidden)

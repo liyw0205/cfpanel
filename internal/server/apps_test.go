@@ -81,7 +81,7 @@ func TestAPIOnlyAccountGlobalTokenOverridesAndBackup(t *testing.T) {
 	a, s, cookie, csrf := testServer(t)
 	identity := strings.Repeat("a", 32)
 	var reads atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
 		if r.Method != "GET" || r.URL.Path != "/accounts/"+identity+"/workers/scripts" {
 			t.Errorf("unexpected cloud mutation or scope %s %s", r.Method, r.URL.Path)

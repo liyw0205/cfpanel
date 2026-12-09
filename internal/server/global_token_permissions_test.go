@@ -100,8 +100,12 @@ func TestGlobalTokenPermissionsCollectAllScopesAndPreservePreviousOnFailure(t *t
 				t.Fatalf("incomplete scope result: %s", encoded)
 			}
 			for _, service := range []string{"dns", "pages", "workers"} {
-				if seen[service] != 1 {
-					t.Fatalf("scope %s was not checked exactly once: %v", service, seen)
+				expected := 1
+				if service == "workers" && tc.statuses[2] == http.StatusForbidden && !tc.malformed {
+					expected = 2 // Both current and legacy indexes must independently reject access.
+				}
+				if seen[service] != expected {
+					t.Fatalf("scope %s discovery requests: want %d, got %v", service, expected, seen)
 				}
 			}
 			for i, check := range result.Checks {

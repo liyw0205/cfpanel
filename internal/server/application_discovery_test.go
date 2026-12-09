@@ -31,6 +31,11 @@ func TestFullGlobalTokenKeepsPagesAndDiscoversExistingWorkers(t *testing.T) {
 			return
 		case "/accounts/" + identity + "/workers/scripts":
 			// The legacy index may be empty while the current index has applications.
+			if failWorker {
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
+				return
+			}
 		case "/accounts/" + identity + "/workers/workers":
 			workerRead++
 			if failWorker {
@@ -103,7 +108,7 @@ func TestFullGlobalTokenKeepsPagesAndDiscoversExistingWorkers(t *testing.T) {
 			t.Fatal("Worker IDs were confused with application names")
 		}
 	}
-	if pagesRead != 6 || workerRead != 1 {
+	if pagesRead != 6 || workerRead != 2 {
 		t.Fatal("unexpected pagination or Worker index", pagesRead, workerRead)
 	}
 	failWorker = true

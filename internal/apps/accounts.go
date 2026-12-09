@@ -40,12 +40,14 @@ type Account struct {
 }
 
 type Snapshot struct {
-	Items       []cloudflareapi.Application `json:"items"`
-	Records     []Record                    `json:"records,omitempty"`
-	CheckedAt   time.Time                   `json:"checkedAt"`
-	Stale       bool                        `json:"stale"`
-	CacheMiss   bool                        `json:"cacheMiss"`
-	fingerprint string
+	Items            []cloudflareapi.Application `json:"items"`
+	Records          []Record                    `json:"records,omitempty"`
+	CheckedAt        time.Time                   `json:"checkedAt"`
+	Stale            bool                        `json:"stale"`
+	CacheMiss        bool                        `json:"cacheMiss"`
+	DiscoverySource  string                      `json:"discoverySource,omitempty"`
+	DiscoveryLimited bool                        `json:"discoveryLimited,omitempty"`
+	fingerprint      string
 }
 
 type Manager struct {
@@ -215,12 +217,12 @@ func (m *Manager) Configure(ctx context.Context, id, accountID, token, provider 
 		return err
 	}
 	// Verify read access to the chosen account without requiring cert, DNS or account-list permissions.
-	var items []cloudflareapi.Application
+	var discovery cloudflareapi.ApplicationDiscovery
 	var err error
 	if provider == "dns" {
 		err = m.Accounts.VerifyDNSAccess(ctx, id, accountID, token)
 	} else {
-		items, err = m.Client.ListApplications(ctx, token, accountID, provider)
+		discovery, err = m.Client.DiscoverApplicationList(ctx, token, accountID, provider)
 	}
 	if err != nil {
 		return err
@@ -279,7 +281,7 @@ func (m *Manager) Configure(ctx context.Context, id, accountID, token, provider 
 		}
 		_, effective, _, _, err := m.resolve(id)
 		if err == nil && provider != "dns" && effective.Token == token {
-			m.cache[id+":"+provider] = Snapshot{Items: items, CheckedAt: now, fingerprint: tokenFingerprint(effective)}
+			m.cache[id+":"+provider] = Snapshot{Items: discovery.Items, DiscoverySource: discovery.Source, DiscoveryLimited: discovery.Limited, CheckedAt: now, fingerprint: tokenFingerprint(effective)}
 		}
 		return nil
 	})
@@ -340,7 +342,7 @@ func (m *Manager) Bind(ctx context.Context, id, accountID, provider string) erro
 	if provider == "dns" {
 		err = m.Accounts.VerifyDNSAccess(ctx, id, accountID, credential.Token)
 	} else {
-		_, err = m.Client.ListApplications(ctx, credential.Token, accountID, provider)
+		_, err = m.Client.DiscoverApplications(ctx, credential.Token, accountID, provider)
 	}
 	if err != nil {
 		return err
@@ -489,7 +491,7 @@ func (m *Manager) Refresh(ctx context.Context, id, provider string) (Snapshot, e
 	if profile.AccountID == "" {
 		return Snapshot{}, ErrInput
 	}
-	items, err := m.Client.DiscoverApplications(ctx, credential.Token, profile.AccountID, provider)
+	discovery, err := m.Client.DiscoverApplicationList(ctx, credential.Token, profile.AccountID, provider)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -502,7 +504,7 @@ func (m *Manager) Refresh(ctx context.Context, id, provider string) (Snapshot, e
 	if current.Revision != credential.Revision || current.Token != credential.Token {
 		return Snapshot{}, ErrRevision
 	}
-	result := Snapshot{Items: items, CheckedAt: time.Now().UTC(), fingerprint: tokenFingerprint(credential)}
+	result := Snapshot{Items: discovery.Items, DiscoverySource: discovery.Source, DiscoveryLimited: discovery.Limited, CheckedAt: time.Now().UTC(), fingerprint: tokenFingerprint(credential)}
 	m.cache[id+":"+provider] = result
 	return result, nil
 }

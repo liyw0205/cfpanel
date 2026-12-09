@@ -24,7 +24,7 @@ func TestWorkerAccessLifecycleAndRecovery(t *testing.T) {
 	mode, expectedToken := "", "global-access-fixture"
 	mutations, zoneReads := 0, 0
 	recordPath := apps.RecordPath("legacy", "workers", "fixture-worker")
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+expectedToken {
 			t.Error("wrong effective token")
 			w.WriteHeader(403)

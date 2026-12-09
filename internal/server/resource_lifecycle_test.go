@@ -37,7 +37,7 @@ func TestResourceLifecycleConfirmationReferencesAndUnknownRecovery(t *testing.T)
 			return map[string]string{"name": resource.Name, "jurisdiction": resource.Jurisdiction, "creation_date": resource.CreatedAt}
 		}
 	}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token || !strings.HasPrefix(r.URL.Path, "/accounts/"+accountID+"/") {
 			t.Error("wrong resource token/account")
 			w.WriteHeader(403)

@@ -28,7 +28,7 @@ func TestWorkerSQLiteClassCreationAndReadOnlyRecovery(t *testing.T) {
 			source := "export class $ChatRoom {}\nexport default {}"
 			bindings := []map[string]string{}
 			current := mode
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer fixture-class-token" || !strings.HasPrefix(r.URL.Path, "/accounts/"+account+"/workers/") {
 					t.Error("wrong credential/scope")
 					w.WriteHeader(403)

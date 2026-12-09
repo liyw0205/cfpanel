@@ -27,7 +27,7 @@ func TestWorkerDomainsLifecycleAndUncertainWrites(t *testing.T) {
 	domains := []cloudflareapi.WorkerDomain{domain(otherID, "occupied.example.com", "other-worker"), domain(originalID, "old.example.com", "fixture-worker")}
 	mode, expectedToken := "", "global-fixture"
 	mutations := 0
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+expectedToken {
 			t.Error("domain operation did not use the effective application token")
 			w.WriteHeader(403)

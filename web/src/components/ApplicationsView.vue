@@ -123,9 +123,10 @@ onUnmounted(() => { disposed = true; generation++; controller?.abort(); clearInt
     <p v-else-if="!account.accountId" class="notice">请先绑定此账号的 Account ID。</p>
     <p v-else-if="refreshTask || loading" class="meta" role="status">正在读取应用列表</p>
     <p v-else-if="failed" class="meta">列表暂未更新，可重试刷新；详情见日志。</p>
+    <p v-if="snapshot?.discoveryLimited" class="meta">兼容列表 · 仅包含已部署脚本</p>
     <div v-if="snapshot && (!snapshot.cacheMiss || records.size)" class="table-scroll"><table class="application-table"><thead><tr><th>应用</th><th>{{ provider === 'pages' ? '域名' : '最近修改' }}</th><th>创建时间</th><th>操作</th></tr></thead><tbody>
       <tr v-for="item in items" :key="item.name"><td><span class="mono">{{ item.name }}</span><div v-if="records.has(item.name)" class="meta">{{ statusLabel(records.get(item.name)) }}</div><SourceUpdatesButton :origin="records.get(item.name)?.buildSource?.receipt.origin" :disabled="blocked" configure @configure="provider === 'workers' ? selectedWorker = item.name : selectedPages = item.name"/></td><td>{{ provider === 'pages' ? item.domains?.join('、') || '尚未配置' : item.modifiedAt ? new Date(item.modifiedAt).toLocaleString() : '未同步' }}</td><td>{{ item.createdAt ? new Date(item.createdAt).toLocaleString() : '未知' }}</td><td><div class="row"><button class="icon-button quiet" type="button" :title="provider === 'workers' ? '查看 Worker 配置' : '查看 Pages 项目'" :aria-label="`查看 ${item.name} 配置`" :disabled="blocked" @click="provider === 'workers' ? selectedWorker = item.name : selectedPages = item.name"><Settings2 :size="18"/></button><a v-if="provider === 'pages' && item.url" class="icon-button quiet action-link" :title="`访问 ${item.name}`" :aria-label="`访问 ${item.name}`" :href="item.url" target="_blank" rel="noopener noreferrer"><ExternalLink :size="18"/></a></div></td></tr>
-      <tr v-if="!items.length"><td colspan="4" class="meta">{{ query ? '没有匹配的应用' : '此账号暂无应用' }}</td></tr>
+      <tr v-if="!items.length"><td colspan="4" class="meta">{{ query ? '没有匹配的应用' : snapshot?.discoveryLimited ? '兼容接口未返回已部署脚本' : '此账号暂无应用' }}</td></tr>
     </tbody></table></div>
   </div></section>
   <WorkerCreateDialog v-if="createWorker" :account-id="selectedId" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="createWorker = false"/>

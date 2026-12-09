@@ -23,7 +23,7 @@ func TestWorkerDeleteLifecycleAndRecovery(t *testing.T) {
 	tag, etag, expectedToken := strings.Repeat("b", 32), "original-etag", "global-delete-fixture"
 	visible, listFailed, writes, mode := true, false, 0, ""
 	recordPath := apps.RecordPath("legacy", "workers", name)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+expectedToken {
 			t.Error("wrong effective token")
 			w.WriteHeader(403)

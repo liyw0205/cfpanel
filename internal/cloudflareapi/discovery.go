@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -29,11 +30,23 @@ func ValidProvider(provider string) bool { return provider == "workers" || provi
 // The current Worker index lists account applications by name. Keep the legacy
 // script index separate: its tag/etag are required by deployment safety checks.
 func (c *Client) DiscoverApplications(ctx context.Context, token, accountID, provider string) ([]Application, error) {
+	result, err := c.DiscoverApplicationList(ctx, token, accountID, provider)
+	return result.Items, err
+}
+
+type ApplicationDiscovery struct {
+	Items   []Application
+	Source  string
+	Limited bool
+}
+
+func (c *Client) DiscoverApplicationList(ctx context.Context, token, accountID, provider string) (ApplicationDiscovery, error) {
 	if provider != "workers" {
-		return c.ListApplications(ctx, token, accountID, provider)
+		items, err := c.ListApplications(ctx, token, accountID, provider)
+		return ApplicationDiscovery{Items: items, Source: provider}, err
 	}
 	if !ValidAccountID(accountID) {
-		return nil, errors.New("invalid Cloudflare account")
+		return ApplicationDiscovery{}, errors.New("invalid Cloudflare account")
 	}
 	items, seen, seenIDs := []Application{}, map[string]bool{}, map[string]bool{}
 	for page := 1; page <= 100; page++ {
@@ -47,17 +60,23 @@ func (c *Client) DiscoverApplications(ctx context.Context, token, accountID, pro
 		info, err := c.JSON(ctx, token, http.MethodGet, endpoint, nil, &batch)
 		if err != nil {
 			var apiErr *Error
-			if page == 1 && errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && !apiErr.InvalidResponse {
-				return c.ListApplications(ctx, token, accountID, provider)
+			if page == 1 && errors.As(err, &apiErr) && !apiErr.InvalidResponse && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusForbidden && slices.Contains(apiErr.Codes, 10000)) {
+				// The legacy endpoint must independently authorize the same token/account.
+				legacy, legacyErr := c.ListApplications(ctx, token, accountID, provider)
+				if legacyErr == nil {
+					return ApplicationDiscovery{Items: legacy, Source: "scripts", Limited: true}, nil
+				}
+				// Preserve temporary/invalid-token failures instead of misclassifying them as a scope denial.
+				return ApplicationDiscovery{}, legacyErr
 			}
-			return nil, err
+			return ApplicationDiscovery{}, err
 		}
 		if batch == nil || len(batch) > 100 || info.Page != 0 && info.Page != page || info.TotalCount < 0 || info.TotalCount > 10000 || info.TotalPages < 0 || info.TotalPages > 100 || info.Cursor != "" {
-			return nil, ErrResourceListIncomplete
+			return ApplicationDiscovery{}, ErrResourceListIncomplete
 		}
 		for _, worker := range batch {
 			if !ValidAccountID(worker.ID) || !ValidWorkerName(worker.Name) || seen[worker.Name] || seenIDs[worker.ID] || len(items) >= 10000 {
-				return nil, ErrResourceListIncomplete
+				return ApplicationDiscovery{}, ErrResourceListIncomplete
 			}
 			seen[worker.Name] = true
 			seenIDs[worker.ID] = true
@@ -65,13 +84,13 @@ func (c *Client) DiscoverApplications(ctx context.Context, token, accountID, pro
 		}
 		more := info.TotalPages > page || info.TotalCount > len(items) || info.TotalPages == 0 && info.TotalCount == 0 && len(batch) == 100
 		if !more {
-			return items, nil
+			return ApplicationDiscovery{Items: items, Source: "workers"}, nil
 		}
 		if len(batch) == 0 {
-			return nil, ErrResourceListIncomplete
+			return ApplicationDiscovery{}, ErrResourceListIncomplete
 		}
 	}
-	return nil, ErrResourceListIncomplete
+	return ApplicationDiscovery{}, ErrResourceListIncomplete
 }
 
 func (c *Client) ListApplications(ctx context.Context, token, accountID, provider string) ([]Application, error) {

@@ -35,7 +35,7 @@ func testDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T, firstCla
 	version, writes, mode := 0, 0, "success"
 	source := "export default {}"
 	bindings := []map[string]string{}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-do-token" || !strings.HasPrefix(r.URL.Path, "/accounts/"+account+"/workers/") {
 			t.Error("wrong scope/credential")
 			w.WriteHeader(403)

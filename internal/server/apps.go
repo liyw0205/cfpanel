@@ -283,7 +283,7 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return map[string]any{"profileId": id, "provider": body.Provider}, err
 			}
-			return map[string]any{"profileId": id, "provider": body.Provider, "count": len(result.Items), "checkedAt": result.CheckedAt}, nil
+			return map[string]any{"profileId": id, "provider": body.Provider, "count": len(result.Items), "checkedAt": result.CheckedAt, "discoverySource": result.DiscoverySource, "discoveryLimited": result.DiscoveryLimited}, nil
 		})
 		return
 	}

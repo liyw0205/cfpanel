@@ -32,6 +32,8 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
 - [Cloudflare Queues](usage.md#cloudflare-queues)：队列新建、设置、引用预览与删除、只读恢复、Worker 生产者绑定及源码配置草稿。
+- [v0.61.2 更新日志](releases/v0.61.2.md)：统一 Workers Token 验证与刷新，兼容权限错误及有限列表提示。
+- [v0.61.1 更新日志](releases/v0.61.1.md)：Pages 官方分页参数及当前 Workers 应用发现修复。
 - [v0.61.0 更新日志](releases/v0.61.0.md)：队列生命周期管理与操作记录保护。
 - [v0.60.0 更新日志](releases/v0.60.0.md)：Worker 队列生产者绑定及 Wrangler 配置载入。
 - [v0.59.0 更新日志](releases/v0.59.0.md)：Queues 只读发现与详情。

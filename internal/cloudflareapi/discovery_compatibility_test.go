@@ -12,7 +12,7 @@ import (
 )
 
 func TestWorkerDiscoveryUsesCurrentNamesAndReadsEveryPage(t *testing.T) {
-	for _, mode := range []string{"complete", "no-metadata", "duplicate", "null", "later-failure"} {
+	for _, mode := range []string{"complete", "no-metadata", "duplicate", "null", "later-failure", "later-permission"} {
 		t.Run(mode, func(t *testing.T) {
 			reads := 0
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -21,9 +21,13 @@ func TestWorkerDiscoveryUsesCurrentNamesAndReadsEveryPage(t *testing.T) {
 					t.Errorf("unexpected discovery request %s", r.URL)
 				}
 				page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-				if page == 2 && mode == "later-failure" {
-					w.WriteHeader(503)
-					_, _ = w.Write([]byte(`{"success":false,"errors":[]}`))
+				if page == 2 && (mode == "later-failure" || mode == "later-permission") {
+					status := http.StatusServiceUnavailable
+					if mode == "later-permission" {
+						status = http.StatusForbidden
+					}
+					w.WriteHeader(status)
+					_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
 					return
 				}
 				batch := []any{}
@@ -62,6 +66,78 @@ func TestWorkerDiscoveryUsesCurrentNamesAndReadsEveryPage(t *testing.T) {
 				}
 			} else if err == nil || items != nil {
 				t.Fatal("partial or malformed discovery was accepted", mode)
+			}
+		})
+	}
+}
+
+func TestWorkerDiscoveryPermissionCompatibilityRequiresCompleteAuthorizedLegacyList(t *testing.T) {
+	for _, mode := range []string{"authorized", "empty", "denied", "invalid-token", "malformed", "null", "later-failure"} {
+		t.Run(mode, func(t *testing.T) {
+			accountID := strings.Repeat("a", 32)
+			currentReads, legacyReads := 0, 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer account-token-fixture" {
+					t.Error("compatibility used a different credential or a mutation")
+				}
+				switch r.URL.Path {
+				case "/accounts/" + accountID + "/workers/workers":
+					currentReads++
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
+				case "/accounts/" + accountID + "/workers/scripts":
+					legacyReads++
+					switch mode {
+					case "empty":
+						_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+					case "denied", "invalid-token":
+						status := http.StatusForbidden
+						if mode == "invalid-token" {
+							status = http.StatusUnauthorized
+						}
+						w.WriteHeader(status)
+						_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
+					case "malformed":
+						_, _ = w.Write([]byte(`{"success":`))
+					case "null":
+						_, _ = w.Write([]byte(`{"success":true,"result":null}`))
+					default:
+						if mode == "later-failure" {
+							if r.URL.Query().Get("page") == "2" {
+								w.WriteHeader(http.StatusServiceUnavailable)
+								_, _ = w.Write([]byte(`{"success":false}`))
+								return
+							}
+							_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"classic-worker"}],"result_info":{"page":1,"total_pages":2,"total_count":2}}`))
+							return
+						}
+						_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"classic-worker","tag":"legacy-tag","etag":"legacy-etag","has_modules":true}]}`))
+					}
+				default:
+					t.Error("compatibility changed the selected account", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer upstream.Close()
+			client := New()
+			client.BaseURL = upstream.URL
+			result, err := client.DiscoverApplicationList(context.Background(), "account-token-fixture", accountID, "workers")
+			expectedLegacyReads := 1
+			if mode == "later-failure" {
+				expectedLegacyReads = 2
+			}
+			if currentReads != 1 || legacyReads != expectedLegacyReads {
+				t.Fatal("unexpected compatibility requests", currentReads, legacyReads)
+			}
+			if mode == "authorized" || mode == "empty" {
+				if err != nil || result.Items == nil || result.Source != "scripts" || !result.Limited {
+					t.Fatal("authorized legacy index not identified", result, err)
+				}
+				if mode == "authorized" && (len(result.Items) != 1 || result.Items[0].Name != "classic-worker" || result.Items[0].Tag != "legacy-tag" || result.Items[0].ETag != "legacy-etag") {
+					t.Fatal("legacy identity was lost", result.Items)
+				}
+			} else if err == nil || result.Items != nil || result.Source != "" || result.Limited {
+				t.Fatal("failed or partial legacy list was accepted", result, err)
 			}
 		})
 	}

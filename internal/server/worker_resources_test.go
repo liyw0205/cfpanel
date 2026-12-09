@@ -31,7 +31,7 @@ func TestWorkerResourceCreationUpdateAndRecovery(t *testing.T) {
 	mode := "success"
 	var bindings []map[string]string
 	source := "export default {}"
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("wrong resource/application credential")
 			w.WriteHeader(403)

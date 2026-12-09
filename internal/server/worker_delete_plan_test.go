@@ -36,7 +36,7 @@ func TestWorkerDeletionPlanSnapshotAndRecovery(t *testing.T) {
 				scriptType = "service_worker"
 			}
 			recordPath := apps.RecordPath("legacy", "workers", name)
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+token {
 					t.Error("wrong token")
 					w.WriteHeader(403)

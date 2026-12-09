@@ -4,6 +4,18 @@ import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskF
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('compatible application discovery reports scope without claiming a complete modern index', () => {
+  const result = { discoverySource: 'scripts', discoveryLimited: true, count: 1 };
+  assert.equal(taskCategory('apps.refresh'), 'applications');
+  const tracker = createTaskFeedbackTracker();
+  const finished = task('succeeded', 'apps.refresh', 'compatible', { result });
+  assert.match(tracker.accept(finished).message, /刷新成功.*兼容列表.*仅包含已部署脚本.*应用日志/);
+  assert.equal(tracker.accept(finished), undefined);
+  assert.equal(createTaskFeedbackTracker().accept({ ...finished, automatic: true }), undefined);
+  assert.doesNotMatch(createTaskFeedbackTracker().accept({ ...finished, state: 'failed' }).message, /刷新成功/);
+  assert.doesNotMatch(createTaskFeedbackTracker().accept({ ...finished, result: {} }).message, /兼容列表/);
+});
+
 test('queue lifecycle feedback separates verified writes, unknown results and local acceptance', () => {
   for (const kind of ['apps.queues.create', 'apps.queues.update', 'apps.queues.delete', 'apps.queues.resolve']) {
     assert.equal(taskCategory(kind), 'applications');

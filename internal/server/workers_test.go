@@ -23,7 +23,7 @@ func TestWorkerRefreshAndExplicitAdoption(t *testing.T) {
 	a, s, cookie, csrf := testServer(t)
 	legacyID, secondID := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	var mutations int
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			mutations++
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -51,6 +51,9 @@ func TestWorkerRefreshAndExplicitAdoption(t *testing.T) {
 	ctx := context.Background()
 	if err := a.Apps.Configure(ctx, "legacy", legacyID, "global-worker-token", "workers", 0, true); err != nil {
 		t.Fatal(err)
+	}
+	if cached, err := a.Apps.Cached("legacy", "workers"); err != nil || !cached.DiscoveryLimited || cached.DiscoverySource != "scripts" {
+		t.Fatal("legacy configuration cache lost its discovery scope", cached, err)
 	}
 	profile, err := a.Accounts.Create("Worker account")
 	if err != nil {
@@ -181,7 +184,7 @@ func TestWorkerCreationVerifiesResultAndKeepsUncertainDeploymentsLocked(t *testi
 	}
 	created := map[string]uploadedWorker{}
 	var mutations int
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer global-worker-token" {
 			t.Errorf("unexpected token on %s", r.URL.Path)
 			w.WriteHeader(http.StatusForbidden)

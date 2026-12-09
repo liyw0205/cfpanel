@@ -97,6 +97,7 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.kind === 'apps.refresh' && task.state === 'succeeded' && task.result?.discoveryLimited === true) return { kind: 'status', message: '应用刷新成功，已使用兼容列表；仅包含已部署脚本，详情见应用日志。' }
   if (task.kind.startsWith('apps.queues.')) {
     if (task.result?.abandoned === true) return { kind: 'alert', message: '已放弃本地队列核验，不代表云端操作成功；未重复提交或删除消息。' }
     if (task.result?.queueDeleted === true) return { kind: 'status', message: '队列删除并核验成功。' }

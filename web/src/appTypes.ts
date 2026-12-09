@@ -17,7 +17,7 @@ export type AppAccount = {
 }
 export type AppAccounts = { items: AppAccount[]; global: AppAccount }
 export type CloudApplication = { name: string; provider: string; modifiedAt?: string; createdAt?: string; domains?: string[]; url?: string; deployment?: string; source?: string; etag?: string; tag?: string; hasModules?: boolean; hasAssets?: boolean }
-export type AppSnapshot = { items: CloudApplication[]; records?: WorkerRecord[]; checkedAt: string; stale: boolean; cacheMiss: boolean }
+export type AppSnapshot = { items: CloudApplication[]; records?: WorkerRecord[]; checkedAt: string; stale: boolean; cacheMiss: boolean; discoverySource?: string; discoveryLimited?: boolean }
 export type WorkerBinding = { name: string; type: string; text?: string; value?: unknown; resource?: string; jurisdiction?: string; resourceEditable?: boolean; service?: string; entrypoint?: string; serviceEditable?: boolean; queueName?: string; queueEditable?: boolean; namespaceId?: string; className?: string; scriptName?: string; durableObjectEditable?: boolean; sensitive: boolean }
 export type WorkerNamespace = { id: string; name: string; class: string; script: string }
 export type WorkerDurableObjectRow = { name: string; namespaceId: string; className: string; scriptName: string; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }

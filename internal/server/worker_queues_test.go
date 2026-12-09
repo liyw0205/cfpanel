@@ -23,7 +23,7 @@ func TestWorkerQueuesCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
 	base, statePath := "/api/apps/accounts/legacy/workers", apps.RecordPath("legacy", "workers", "producer")
 	version, writes, mode := 0, 0, "success"
 	source, bindings := "export default {}", []map[string]string{}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fixture-queue-token" || !strings.HasPrefix(r.URL.Path, "/accounts/"+account+"/") {
 			t.Error("wrong scope/token")
 			w.WriteHeader(403)

@@ -38,3 +38,14 @@ test('independent Token configurations do not inherit global permission handling
   assert.deepEqual(deniedTokenServices(independent), []);
   assert.equal(partialTokenMessage(independent), undefined);
 });
+
+test('compatible Worker verification keeps scopes and describes the deployed-script limitation', () => {
+  const checks = [{ service: 'dns', state: 'verified' }, { service: 'workers', state: 'verified', message: '已通过兼容脚本列表验证', discoveryLimited: true }];
+  const finished = task({ saved: true, services: ['dns', 'workers'], checks });
+  assert.deepEqual(deniedTokenServices(finished), []);
+  assert.match(partialTokenMessage(finished), /可用于 DNS、Workers.*兼容接口.*仅包含已部署脚本/);
+  assert.deepEqual(createTaskFeedbackTracker().accept(finished), { kind: 'status', message: partialTokenMessage(finished) });
+  assert.equal(partialTokenMessage(task({ saved: false, services: [], checks }, 'failed')), undefined);
+  const partial = task({ saved: true, services: ['workers'], checks: [...checks, { service: 'pages', state: 'denied' }] });
+  assert.match(partialTokenMessage(partial), /Pages.*取消勾选.*Workers.*兼容接口/);
+});

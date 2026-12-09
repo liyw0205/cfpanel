@@ -29,7 +29,7 @@ func TestWorkerRollbackLifecycle(t *testing.T) {
 				{ID: "deployment-1", Versions: []cloudflareapi.WorkerTraffic{{VersionID: "version-1", Percentage: 100}}},
 			}
 			writes, blockedReads, secretRejected := 0, false, false
-			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer "+token {
 					t.Error("rollback did not use the effective credential")
 					w.WriteHeader(403)

@@ -21,9 +21,10 @@ type TokenStatus struct {
 }
 
 type TokenScopeCheck struct {
-	Service string `json:"service"`
-	State   string `json:"state"`
-	Message string `json:"message,omitempty"`
+	Service          string `json:"service"`
+	State            string `json:"state"`
+	Message          string `json:"message,omitempty"`
+	DiscoveryLimited bool   `json:"discoveryLimited,omitempty"`
 }
 
 type TokenConfiguration struct {
@@ -133,15 +134,22 @@ func (m *Manager) configureToken(ctx context.Context, id, accountID, token, serv
 	var unavailable error
 	for _, provider := range verify {
 		if replaced || global && (previous.AccountID != accountID || !previous.Allows(provider)) {
+			limited := false
 			if provider == "dns" {
 				err = m.Accounts.VerifyDNSAccess(ctx, id, accountID, token)
 			} else {
-				_, err = m.Client.ListApplications(ctx, token, accountID, provider)
+				var discovery cloudflareapi.ApplicationDiscovery
+				discovery, err = m.Client.DiscoverApplicationList(ctx, token, accountID, provider)
+				limited = discovery.Limited
 			}
 			if err != nil && !global {
 				return err
 			}
 			check := tokenScopeCheck(provider, err)
+			if err == nil && limited {
+				check.Message = "已通过兼容脚本列表验证；当前新接口不可用，列表仅包含已部署脚本"
+				check.DiscoveryLimited = true
+			}
 			result.Checks = append(result.Checks, check)
 			switch check.State {
 			case "denied":
