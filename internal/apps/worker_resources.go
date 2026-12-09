@@ -64,6 +64,37 @@ func serviceUploads(changes []cloudflareapi.WorkerServiceChange) []cloudflareapi
 	return items
 }
 
+func durableObjectUploads(changes []cloudflareapi.WorkerDurableObjectChange) []cloudflareapi.UploadBinding {
+	items := []cloudflareapi.UploadBinding{}
+	for _, change := range changes {
+		if change.Action == "set" {
+			items = append(items, cloudflareapi.UploadBinding{Name: change.Name, Type: "durable_object_namespace", NamespaceID: change.NamespaceID, ClassName: change.ClassName, ScriptName: change.ScriptName})
+		}
+	}
+	return items
+}
+
+func (m *Manager) ListWorkerDurableObjects(ctx context.Context, id string) ([]cloudflareapi.WorkerNamespace, error) {
+	profile, credential, err := m.workerCredential(id)
+	if err != nil {
+		return nil, err
+	}
+	items, err := m.Client.WorkerNamespaces(ctx, credential.Token, profile.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	currentProfile, current, _, _, err := m.resolve(id)
+	if err != nil {
+		return nil, err
+	}
+	if currentProfile.AccountID != profile.AccountID || tokenFingerprint(current) != tokenFingerprint(credential) {
+		return nil, ErrRevision
+	}
+	return items, nil
+}
+
 func (m *Manager) ListWorkerServices(ctx context.Context, id string) ([]cloudflareapi.Application, error) {
 	profile, credential, err := m.workerCredential(id)
 	if err != nil {

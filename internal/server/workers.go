@@ -68,6 +68,11 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 			item["service"] = binding.Service
 			item["entrypoint"] = binding.Entrypoint
 		}
+		if binding.Type == "durable_object_namespace" {
+			item["namespaceId"] = binding.NamespaceID
+			item["className"] = binding.ClassName
+			item["scriptName"] = binding.ScriptName
+		}
 		bindingsForLog = append(bindingsForLog, item)
 	}
 	params := map[string]any{"name": body.Name, "sourceSha256": hex.EncodeToString(sourceHash[:]), "compatibilityDate": body.CompatibilityDate, "compatibilityFlags": body.CompatibilityFlags, "bindings": bindingsForLog}

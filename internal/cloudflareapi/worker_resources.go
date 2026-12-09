@@ -272,6 +272,11 @@ func (c *Client) VerifyWorkerResources(ctx context.Context, token, accountID str
 func uploadBindingMetadata(binding UploadBinding) map[string]string {
 	value := map[string]string{"name": binding.Name, "type": binding.Type}
 	switch binding.Type {
+	case "durable_object_namespace":
+		value["class_name"] = binding.ClassName
+		if binding.ScriptName != "" {
+			value["script_name"] = binding.ScriptName
+		}
 	case "service":
 		value["service"] = binding.Service
 		if binding.Entrypoint != "" {
@@ -293,6 +298,12 @@ func uploadBindingMetadata(binding UploadBinding) map[string]string {
 }
 
 func validUploadBinding(binding UploadBinding) bool {
+	if binding.Type == "durable_object_namespace" {
+		return binding.Value == "" && binding.Resource == "" && binding.Jurisdiction == "" && binding.Service == "" && binding.Entrypoint == "" && ValidWorkerDurableObject(binding.NamespaceID, binding.ClassName, binding.ScriptName)
+	}
+	if binding.NamespaceID != "" || binding.ClassName != "" || binding.ScriptName != "" {
+		return false
+	}
 	if binding.Type == "service" {
 		return binding.Value == "" && binding.Resource == "" && binding.Jurisdiction == "" && ValidWorkerService(binding.Service, binding.Entrypoint)
 	}

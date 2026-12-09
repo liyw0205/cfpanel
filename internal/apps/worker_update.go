@@ -20,20 +20,21 @@ type WorkerVersionSnapshot struct {
 }
 
 type WorkerUpdateState struct {
-	Before             WorkerVersionSnapshot                `json:"before"`
-	ModuleName         string                               `json:"moduleName"`
-	SourceSHA256       string                               `json:"sourceSha256"`
-	SettingsSHA256     string                               `json:"settingsSha256"`
-	BundleSHA256       string                               `json:"bundleSha256,omitempty"`
-	HadAssets          bool                                 `json:"hadAssets"`
-	NeedsAcceptance    bool                                 `json:"needsAcceptance"`
-	UploadAccepted     bool                                 `json:"uploadAccepted"`
-	ResultVersionID    string                               `json:"resultVersionId,omitempty"`
-	ResultDeploymentID string                               `json:"resultDeploymentId,omitempty"`
-	ResolvedBy         string                               `json:"resolvedBy,omitempty"`
-	StartedAt          time.Time                            `json:"startedAt"`
-	Resources          []cloudflareapi.WorkerResourceChange `json:"resources,omitempty"`
-	Assets             *cloudflareapi.WorkerAssetsSummary   `json:"assets,omitempty"`
+	Before             WorkerVersionSnapshot                     `json:"before"`
+	ModuleName         string                                    `json:"moduleName"`
+	SourceSHA256       string                                    `json:"sourceSha256"`
+	SettingsSHA256     string                                    `json:"settingsSha256"`
+	BundleSHA256       string                                    `json:"bundleSha256,omitempty"`
+	HadAssets          bool                                      `json:"hadAssets"`
+	NeedsAcceptance    bool                                      `json:"needsAcceptance"`
+	UploadAccepted     bool                                      `json:"uploadAccepted"`
+	ResultVersionID    string                                    `json:"resultVersionId,omitempty"`
+	ResultDeploymentID string                                    `json:"resultDeploymentId,omitempty"`
+	ResolvedBy         string                                    `json:"resolvedBy,omitempty"`
+	StartedAt          time.Time                                 `json:"startedAt"`
+	Resources          []cloudflareapi.WorkerResourceChange      `json:"resources,omitempty"`
+	Assets             *cloudflareapi.WorkerAssetsSummary        `json:"assets,omitempty"`
+	DurableObjects     []cloudflareapi.WorkerDurableObjectChange `json:"durableObjects,omitempty"`
 }
 
 func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
@@ -41,6 +42,9 @@ func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
 }
 
 func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if len(update.DurableObjects) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{DurableObjects: update.DurableObjects}) != nil {
+		return false
+	}
 	if update.Assets != nil && (!validWorkerAssetsSummary(update.Assets) || !update.NeedsAcceptance) {
 		return false
 	}
@@ -183,6 +187,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := m.Client.VerifyWorkerServices(ctx, credential.Token, profile.AccountID, serviceUploads(request.Services)); err != nil {
 		return *record, err
 	}
+	if err := m.Client.VerifyWorkerDurableObjects(ctx, credential.Token, profile.AccountID, name, durableObjectUploads(request.DurableObjects)); err != nil {
+		return *record, err
+	}
 	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
 	if err != nil {
 		return *record, err
@@ -223,6 +230,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if len(request.Services) > 0 {
 		record.Schema = max(record.Schema, 13)
 	}
+	if len(request.DurableObjects) > 0 {
+		record.Schema = max(record.Schema, 15)
+	}
 	if built != nil {
 		record.BuildSource, record.Schema = built, max(record.Schema, 11)
 	}
@@ -236,8 +246,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		Before:     WorkerVersionSnapshot{VersionID: state.VersionID, DeploymentID: state.DeploymentID, SourceSHA256: state.SourceSHA256, SettingsSHA256: state.SettingsSHA256, BundleSHA256: state.BundleSHA256},
 		ModuleName: plan.MainModule, SourceSHA256: plan.SourceSHA256, SettingsSHA256: plan.SettingsSHA256, BundleSHA256: plan.BundleSHA256,
 		HadAssets: state.Worker.HasAssets, NeedsAcceptance: plan.NeedsAcceptance, StartedAt: time.Now().UTC(),
-		Resources: request.Resources,
-		Assets:    plan.Assets,
+		Resources:      request.Resources,
+		Assets:         plan.Assets,
+		DurableObjects: request.DurableObjects,
 	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
 		return *record, err

@@ -197,6 +197,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/forget` | revision、confirmName；仅解除本机记录，未决删除拒绝解除，不发送云请求，返回 `202 Task` |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
 | `GET /api/apps/accounts/{id}/worker-services` | 使用当前账号 Workers 有效 Token 完整读取目标 Worker 列表，返回 `{ "items": [...] }`，需登录且禁止缓存；不调用目标业务接口 |
+| `GET /api/apps/accounts/{id}/worker-durable-objects` | 使用当前账号 Workers 有效 Token 完整读取已有 DO 命名空间，返回 `{ "items": [{ "id": "32位ID", "name": "命名空间名称", "class": "ChatRoom", "script": "rooms" }] }`；需登录且禁止缓存，不读写 DO 数据 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
 | `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改/删除前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含用途、身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
@@ -268,6 +269,8 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 新建 `bindings` 可传 `{ "name": "API", "type": "service", "service": "internal-api", "entrypoint": "Api" }`，不得携带 value/resource/jurisdiction。`entrypoint` 可省略或为空，使用默认入口。更新通过 `services` 传 `{ "name": "API", "action": "set", "service": "internal-api", "entrypoint": "Api" }`，解除为 `{ "name": "API", "action": "delete" }`，解除项不得携带目标或入口。名称须为1至64位字母、数字或下划线，不能以数字开头；入口使用相同规则。变量、资源、服务及 Assets 名称不可重复，更新变更合计最多100项。
 
 服务目标在当前账号的完整 Workers 列表中验证，仅读取元数据；解除不删除目标。旧式非空 environment、未知扩展或其他类型拒绝改写，未提交时按 strict inherit 原样保留。`worker.bindings` 返回 service、可选 entrypoint 和 serviceEditable，不返回扩展字段。服务变化纳入创建幂等身份、写前意图和设置摘要；首次写入至少 config32 / Worker13，旧格式备份携带新记录拒绝，未知结果只读核验不重放。目标无效或无法安全编辑为 `422 worker_service_invalid`（任务内失败归应用日志）。不包含 Pages 服务绑定；Wrangler 服务默认值通过源码构建接口识别，由前端明确选择后转换为原部署参数。
+
+Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_namespace", "namespaceId": "32位ID", "className": "ChatRoom", "scriptName": "rooms" }`；更新使用 `durableObjects` 数组，设置项为上述字段去掉 type 并增加 `action: "set"`，解除仅 `{ "name": "ROOM", "action": "delete" }`。scriptName 省略表示当前 Worker。后端完整核对账号命名空间的 ID、class 和 script，不根据类名创建或猜测新命名空间。云端上传仅 class_name/script_name，namespace_id 为回读核验字段。详情绑定返回 namespaceId、className、scriptName 和 durableObjectEditable；未知字段或非空旧环境只读继承。首次保存使用 config34 / Worker15，update.durableObjects 保存非敏感引用，旧格式备份携带新记录拒绝。无效引用为 `422 worker_durable_object_invalid`，任务失败归应用日志。历史载入只生成引用草稿，不迁移或恢复 DO 数据；未修改的 Secret 与扩展继续 strict inherit，active/latest 守卫不变。
 
 详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
 

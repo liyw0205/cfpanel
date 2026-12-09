@@ -65,7 +65,7 @@ onUnmounted(() => { disposed = true; controller.abort(); detail.value = undefine
       <details><summary>可回读配置（含普通变量）</summary><pre class="history-settings mono">{{ JSON.stringify(detail.settings, null, 2) }}</pre></details>
       <details v-if="detail.deletion"><summary>删除前关联预览</summary><pre class="history-settings mono">{{ JSON.stringify(detail.deletion, null, 2) }}</pre></details>
       <label class="check-label"><input v-model="restoreConfig" type="checkbox" :disabled="busy || !canEdit || detail.scriptType === 'service_worker'"/>同时载入支持的历史配置</label>
-      <p class="meta">载入会替换未提交草稿，确认部署后才生效。{{ restoreConfig ? '载入普通变量、兼容配置及支持的脚本设置；Secret、资源绑定及未支持字段保留当前值，类型冲突不自动替换。' : '只载入代码，所有配置保留当前值。' }}快照记录操作前状态，不表示关联任务已成功。</p>
+      <p class="meta">载入会替换未提交草稿，确认部署后才生效。{{ restoreConfig ? '载入普通变量、服务及 DO 绑定、兼容配置及支持的脚本设置；Secret、KV/D1/R2 绑定及未支持字段保留当前值，类型冲突不自动替换。' : '只载入代码，所有配置保留当前值。' }}快照记录操作前状态，不表示关联任务已成功。</p>
       <button type="button" class="quiet" :disabled="busy || !canEdit || detail.scriptType === 'service_worker'" @click="emit('loadCode', detail.id, restoreConfig)"><FileCode :size="18"/>{{ restoreConfig ? '载入历史配置草稿' : '载入历史代码草稿' }}</button>
     </section>
   </div>

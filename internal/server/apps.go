@@ -13,6 +13,17 @@ import (
 func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/apps/"), "/"), "/")
 	manager := s.App.Apps
+	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "worker-durable-objects" && r.Method == http.MethodGet {
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+		items, err := manager.ListWorkerDurableObjects(ctx, parts[1])
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, http.StatusOK, map[string]any{"items": items})
+		return
+	}
 	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "worker-services" && r.Method == http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()

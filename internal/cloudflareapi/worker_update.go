@@ -37,6 +37,7 @@ type WorkerUpdateInput struct {
 	Bindings       []WorkerBindingChange       `json:"bindings"`
 	Resources      []WorkerResourceChange      `json:"resources,omitempty"`
 	Services       []WorkerServiceChange       `json:"services,omitempty"`
+	DurableObjects []WorkerDurableObjectChange `json:"durableObjects,omitempty"`
 	Assets         *WorkerAssets               `json:"assets,omitempty"`
 	Compatibility  *WorkerCompatibility        `json:"compatibility,omitempty"`
 	ScriptSettings *WorkerScriptSettingsChange `json:"scriptSettings,omitempty"`
@@ -91,7 +92,7 @@ type WorkerUpdatePlan struct {
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && len(input.Services) == 0 && input.Assets == nil && input.Compatibility == nil && input.ScriptSettings == nil || len(input.Bindings)+len(input.Resources)+len(input.Services) > 100 {
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && len(input.Services) == 0 && len(input.DurableObjects) == 0 && input.Assets == nil && input.Compatibility == nil && input.ScriptSettings == nil || len(input.Bindings)+len(input.Resources)+len(input.Services)+len(input.DurableObjects) > 100 {
 		return errors.New("请填写要更新的代码或配置")
 	}
 	if input.Compatibility != nil && validateWorkerCompatibility(input.Compatibility.Date, input.Compatibility.Flags) != nil {
@@ -200,6 +201,19 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 			}
 		} else if change.Action != "delete" || change.Service != "" || change.Entrypoint != "" {
 			return ErrWorkerService
+		}
+	}
+	for _, change := range input.DurableObjects {
+		if !ValidWorkerBindingName(change.Name) || seen[change.Name] {
+			return ErrWorkerDurableObject
+		}
+		seen[change.Name] = true
+		if change.Action == "set" {
+			if !ValidWorkerDurableObject(change.NamespaceID, change.ClassName, change.ScriptName) {
+				return ErrWorkerDurableObject
+			}
+		} else if change.Action != "delete" || change.NamespaceID != "" || change.ClassName != "" || change.ScriptName != "" {
+			return ErrWorkerDurableObject
 		}
 	}
 	return nil
@@ -567,6 +581,17 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		}
 		serviceChanges[change.Name] = change
 	}
+	durableObjectChanges := map[string]WorkerDurableObjectChange{}
+	for _, change := range input.DurableObjects {
+		if previous := bindings[change.Name]; previous != nil {
+			if !EditableWorkerDurableObject(previous) {
+				return WorkerUpdatePlan{}, ErrWorkerDurableObject
+			}
+		} else if change.Action == "delete" {
+			return WorkerUpdatePlan{}, ErrWorkerUpdateChanged
+		}
+		durableObjectChanges[change.Name] = change
+	}
 	bundle := state.Bundle
 	if len(bundle.Modules) == 0 {
 		bundle = SingleWorkerBundle(state.ModuleName, state.Source)
@@ -621,11 +646,26 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			names = append(names, name)
 		}
 	}
+	for name := range durableObjectChanges {
+		if bindings[name] == nil {
+			names = append(names, name)
+		}
+	}
 	slices.Sort(names)
 	for _, name := range names {
 		if plan.Assets != nil && name == plan.Assets.Binding {
 			uploadBindings = append(uploadBindings, map[string]string{"name": name, "type": "assets"})
 			expectedBindings[name] = bindings[name]
+		} else if change, ok := durableObjectChanges[name]; ok {
+			if change.Action == "delete" {
+				continue
+			}
+			binding := uploadBindingMetadata(durableObjectUpload(change))
+			uploadBindings = append(uploadBindings, binding)
+			// The API resolves this read-only identifier from class/script; verify the selected namespace too.
+			binding = uploadBindingMetadata(durableObjectUpload(change))
+			binding["namespace_id"] = change.NamespaceID
+			expectedBindings[name], _ = json.Marshal(binding)
 		} else if change, ok := serviceChanges[name]; ok {
 			if change.Action == "delete" {
 				continue

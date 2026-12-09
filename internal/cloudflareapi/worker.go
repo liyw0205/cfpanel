@@ -28,17 +28,21 @@ func ValidWorkerName(name string) bool        { return workerNamePattern.MatchSt
 func ValidWorkerBindingName(name string) bool { return workerBindingNamePattern.MatchString(name) }
 
 type WorkerBinding struct {
-	Name             string          `json:"name"`
-	Type             string          `json:"type"`
-	Text             *string         `json:"text,omitempty"`
-	Value            json.RawMessage `json:"value,omitempty"`
-	Resource         string          `json:"resource,omitempty"`
-	Jurisdiction     string          `json:"jurisdiction,omitempty"`
-	ResourceEditable bool            `json:"resourceEditable,omitempty"`
-	Service          string          `json:"service,omitempty"`
-	Entrypoint       string          `json:"entrypoint,omitempty"`
-	ServiceEditable  bool            `json:"serviceEditable,omitempty"`
-	Sensitive        bool            `json:"sensitive"`
+	Name                  string          `json:"name"`
+	Type                  string          `json:"type"`
+	Text                  *string         `json:"text,omitempty"`
+	Value                 json.RawMessage `json:"value,omitempty"`
+	Resource              string          `json:"resource,omitempty"`
+	Jurisdiction          string          `json:"jurisdiction,omitempty"`
+	ResourceEditable      bool            `json:"resourceEditable,omitempty"`
+	Service               string          `json:"service,omitempty"`
+	Entrypoint            string          `json:"entrypoint,omitempty"`
+	ServiceEditable       bool            `json:"serviceEditable,omitempty"`
+	NamespaceID           string          `json:"namespaceId,omitempty"`
+	ClassName             string          `json:"className,omitempty"`
+	ScriptName            string          `json:"scriptName,omitempty"`
+	DurableObjectEditable bool            `json:"durableObjectEditable,omitempty"`
+	Sensitive             bool            `json:"sensitive"`
 }
 
 type Worker struct {
@@ -89,6 +93,9 @@ type UploadBinding struct {
 	Jurisdiction string `json:"jurisdiction,omitempty"`
 	Service      string `json:"service,omitempty"`
 	Entrypoint   string `json:"entrypoint,omitempty"`
+	NamespaceID  string `json:"namespaceId,omitempty"`
+	ClassName    string `json:"className,omitempty"`
+	ScriptName   string `json:"scriptName,omitempty"`
 }
 
 const MaxWorkerSourceSize = 16 << 20
@@ -289,6 +296,8 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 			Jurisdiction  string          `json:"jurisdiction"`
 			Service       string          `json:"service"`
 			Entrypoint    string          `json:"entrypoint"`
+			ClassName     string          `json:"class_name"`
+			ScriptName    string          `json:"script_name"`
 		}
 		if json.Unmarshal(raw, &binding) != nil || binding.Name == "" || binding.Type == "" || seen[binding.Name] {
 			return Worker{}, &Error{Status: 200}
@@ -333,6 +342,12 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 				fingerprintBinding["service"], fingerprintBinding["entrypoint"] = binding.Service, binding.Entrypoint
 			}
 			view.ServiceEditable = EditableWorkerService(raw)
+		case "durable_object_namespace":
+			if ValidWorkerDurableObject(binding.NamespaceID, binding.ClassName, binding.ScriptName) {
+				view.NamespaceID, view.ClassName, view.ScriptName = binding.NamespaceID, binding.ClassName, binding.ScriptName
+				fingerprintBinding["namespace_id"], fingerprintBinding["class_name"], fingerprintBinding["script_name"] = binding.NamespaceID, binding.ClassName, binding.ScriptName
+			}
+			view.DurableObjectEditable = EditableWorkerDurableObject(raw)
 		default:
 			// Unknown bindings can contain credentials; show only their name and type.
 			view.Sensitive = true
