@@ -10,6 +10,36 @@ import (
 	"testing"
 )
 
+func TestDurableObjectClassNamesDoNotUseBindingNameLimits(t *testing.T) {
+	id := strings.Repeat("d", 32)
+	for _, name := range []string{"ChatRoom", "Room" + strings.Repeat("x", 61), "Room" + strings.Repeat("x", 124), "$Room", "Room$Instance", "_Room"} {
+		t.Run(name, func(t *testing.T) {
+			binding := UploadBinding{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: id, ClassName: name, ScriptName: "rooms"}
+			if err := ValidateWorkerUpload("caller", "export default {}", "2026-01-01", nil, []UploadBinding{binding}); err != nil {
+				t.Fatal("supported exported class rejected by upload", err)
+			}
+			change := WorkerDurableObjectChange{Name: "ROOM", Action: "set", NamespaceID: id, ClassName: name, ScriptName: "rooms"}
+			if err := ValidateWorkerUpdate(WorkerUpdateInput{DurableObjects: []WorkerDurableObjectChange{change}}); err != nil {
+				t.Fatal("supported exported class rejected by update", err)
+			}
+			raw, _ := json.Marshal(map[string]string{"name": "ROOM", "type": "durable_object_namespace", "namespace_id": id, "class_name": name, "script_name": "rooms"})
+			if !EditableWorkerDurableObject(raw) {
+				t.Fatal("supported exported class became read-only")
+			}
+		})
+	}
+	for _, name := range []string{"", strings.Repeat("x", 129), "1Room", "bad.class", "bad-class", "Room ", " Room", "Room\n", "Room\x00"} {
+		if ValidWorkerDurableObject(id, name, "rooms") {
+			t.Errorf("invalid class accepted: %q", name)
+		}
+	}
+	for _, name := range []string{"$ROOM", strings.Repeat("R", 65)} {
+		if ValidWorkerBindingName(name) {
+			t.Errorf("class compatibility widened binding variable names: %q", name)
+		}
+	}
+}
+
 func TestDurableObjectBindingsValidationAndSafeEdits(t *testing.T) {
 	id := strings.Repeat("d", 32)
 	good := UploadBinding{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: id, ClassName: "ChatRoom", ScriptName: "rooms"}

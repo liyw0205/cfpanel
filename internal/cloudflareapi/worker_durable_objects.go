@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 )
 
 var ErrWorkerDurableObject = errors.New("Durable Object 绑定无效或命名空间已变化，请重新选择当前账号的已有命名空间")
+var workerDurableObjectClassPattern = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]{0,127}$`)
 
 type WorkerDurableObjectChange struct {
 	Name        string `json:"name"`
@@ -17,7 +19,7 @@ type WorkerDurableObjectChange struct {
 }
 
 func ValidWorkerDurableObject(namespaceID, className, scriptName string) bool {
-	return ValidAccountID(namespaceID) && ValidWorkerBindingName(className) && (scriptName == "" || ValidWorkerName(scriptName))
+	return ValidAccountID(namespaceID) && workerDurableObjectClassPattern.MatchString(className) && (scriptName == "" || ValidWorkerName(scriptName))
 }
 
 func EditableWorkerDurableObject(raw json.RawMessage) bool {

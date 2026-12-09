@@ -17,6 +17,18 @@ import (
 )
 
 func TestDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
+	for _, fixture := range []struct{ name, firstClass, secondClass string }{
+		{"ordinary", "ChatRoom", "NextRoom"},
+		{"long-class", "Room" + strings.Repeat("x", 124), "Next" + strings.Repeat("x", 124)},
+		{"dollar-class", "$ChatRoom", "Next$Room"},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			testDurableObjectCreateEditUnbindAndReadOnlyRecovery(t, fixture.firstClass, fixture.secondClass)
+		})
+	}
+}
+
+func testDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T, firstClass, secondClass string) {
 	a, s, cookie, csrf := testServer(t)
 	ctx, account, first, second := context.Background(), strings.Repeat("c", 32), strings.Repeat("d", 32), strings.Repeat("e", 32)
 	base, statePath := "/api/apps/accounts/legacy/workers", apps.RecordPath("legacy", "workers", "caller")
@@ -83,9 +95,9 @@ func TestDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
 						t.Error("read-only namespace ID uploaded")
 					}
 					switch item["class_name"] {
-					case "ChatRoom":
+					case firstClass:
 						item["namespace_id"] = first
-					case "NextRoom":
+					case secondClass:
 						item["namespace_id"] = second
 					default:
 						t.Error("unexpected class")
@@ -119,7 +131,7 @@ func TestDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
 				w.WriteHeader(403)
 				return
 			}
-			_, _ = fmt.Fprintf(w, `{"success":true,"result":[{"id":"%s","name":"rooms/ChatRoom","script":"rooms","class":"ChatRoom"},{"id":"%s","name":"rooms/NextRoom","script":"rooms","class":"NextRoom"}]}`, first, second)
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []map[string]string{{"id": first, "name": "rooms/" + firstClass, "script": "rooms", "class": firstClass}, {"id": second, "name": "rooms/" + secondClass, "script": "rooms", "class": secondClass}}})
 		case strings.HasSuffix(r.URL.Path, "/scripts"):
 			items := []map[string]any{{"id": "rooms", "has_modules": true}}
 			if version > 0 {
@@ -160,7 +172,7 @@ func TestDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
 		}
 		return waitForTask(t, a.Tasks, task.ID)
 	}
-	create := map[string]any{"name": "caller", "confirmName": "caller", "source": source, "compatibilityDate": "2026-01-01", "bindings": []cloudflareapi.UploadBinding{{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: "ChatRoom", ScriptName: "rooms"}}}
+	create := map[string]any{"name": "caller", "confirmName": "caller", "source": source, "compatibilityDate": "2026-01-01", "bindings": []cloudflareapi.UploadBinding{{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: firstClass, ScriptName: "rooms"}}}
 	mode = "denied"
 	if task := submit(base, create); task.State != "failed" || writes != 0 {
 		t.Fatal("denied namespace reached upload", task)
@@ -173,9 +185,9 @@ func TestDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
 	}
 	waitForTask(t, a.Tasks, keyedTask.ID)
 	for _, changed := range []cloudflareapi.UploadBinding{
-		{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: second, ClassName: "ChatRoom", ScriptName: "rooms"},
-		{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: "NextRoom", ScriptName: "rooms"},
-		{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: "ChatRoom", ScriptName: "other"},
+		{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: second, ClassName: firstClass, ScriptName: "rooms"},
+		{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: secondClass, ScriptName: "rooms"},
+		{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: firstClass, ScriptName: "other"},
 	} {
 		create["bindings"] = []cloudflareapi.UploadBinding{changed}
 		changedBody, _ := json.Marshal(create)
@@ -183,7 +195,7 @@ func TestDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
 			t.Fatalf("changed DO reference reused task identity: %d", response.Code)
 		}
 	}
-	create["bindings"] = []cloudflareapi.UploadBinding{{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: "ChatRoom", ScriptName: "rooms"}}
+	create["bindings"] = []cloudflareapi.UploadBinding{{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: first, ClassName: firstClass, ScriptName: "rooms"}}
 	mode = "success"
 	if task := submit(base, create); task.State != "succeeded" || writes != 1 {
 		t.Fatal("DO creation not verified", task)
@@ -218,14 +230,14 @@ func TestDurableObjectCreateEditUnbindAndReadOnlyRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !editor.Worker.Bindings[0].DurableObjectEditable || editor.Worker.Bindings[0].ClassName != "ChatRoom" {
+	if !editor.Worker.Bindings[0].DurableObjectEditable || editor.Worker.Bindings[0].ClassName != firstClass {
 		t.Fatal("DO editor missing")
 	}
 	request := apps.WorkerUpdateRequest{ConfirmName: "caller", Revision: editor.Revision, Fingerprint: editor.Fingerprint, WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{DurableObjects: []cloudflareapi.WorkerDurableObjectChange{{Name: "ROOM", Action: "set", NamespaceID: second, ClassName: "WrongClass", ScriptName: "rooms"}}}}
 	if task := submit(base+"/caller/update", request); task.State != "failed" || writes != 1 {
 		t.Fatal("wrong namespace/class submitted")
 	}
-	request.DurableObjects[0].ClassName = "NextRoom"
+	request.DurableObjects[0].ClassName = secondClass
 	mode = "lost"
 	if task := submit(base+"/caller/update", request); task.State != "partial" || writes != 2 {
 		t.Fatal("lost DO response reported success", task)

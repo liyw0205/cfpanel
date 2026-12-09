@@ -1,9 +1,9 @@
-const bindingName = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const classNamePattern = /^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/
 const scriptName = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/
 const namespaceID = /^[a-f0-9]{32}$/
 
 export function validWorkerDurableObject(id, className, script = '') {
-  return typeof id === 'string' && namespaceID.test(id) && typeof className === 'string' && bindingName.test(className) && typeof script === 'string' && (!script || scriptName.test(script))
+  return typeof id === 'string' && namespaceID.test(id) && typeof className === 'string' && classNamePattern.exec(className)?.[0] === className && typeof script === 'string' && (!script || scriptName.test(script))
 }
 
 export function workerDurableObjectRows(current) {

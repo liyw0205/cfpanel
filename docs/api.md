@@ -272,6 +272,8 @@ D1 SQL 文本最多1MiB，文件最多64MiB，必须为非空UTF-8；label最多
 
 Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_namespace", "namespaceId": "32位ID", "className": "ChatRoom", "scriptName": "rooms" }`；更新使用 `durableObjects` 数组，设置项为上述字段去掉 type 并增加 `action: "set"`，解除仅 `{ "name": "ROOM", "action": "delete" }`。scriptName 省略表示当前 Worker。后端完整核对账号命名空间的 ID、class 和 script，不根据类名创建或猜测新命名空间。云端上传仅 class_name/script_name，namespace_id 为回读核验字段。详情绑定返回 namespaceId、className、scriptName 和 durableObjectEditable；未知字段或非空旧环境只读继承。首次保存使用 config34 / Worker15，update.durableObjects 保存非敏感引用，旧格式备份携带新记录拒绝。无效引用为 `422 worker_durable_object_invalid`，任务失败归应用日志。历史载入只生成引用草稿，不迁移或恢复 DO 数据；未修改的 Secret 与扩展继续 strict inherit，active/latest 守卫不变。
 
+`className` 使用独立规则 `[A-Za-z_$][A-Za-z0-9_$]{0,127}`，完整匹配且不接受尾随换行；`name` 仍使用最多64字符的绑定变量名规则，不扩展为DO类名规则。此修正不新增字段或改变config34 / Worker15格式。
+
 详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
 
 编辑和更新要求最近上传版本正以 100% 流量部署；草稿、分流或不支持的代码/设置返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。

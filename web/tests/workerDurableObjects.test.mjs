@@ -5,6 +5,16 @@ import { createWorkerHistoryDraft } from '../src/workerHistoryDraft.mjs'
 import { workerSourceDraft } from '../src/workerSourceDraft.mjs'
 
 const id = 'd'.repeat(32), next = 'e'.repeat(32)
+test('DO class names support 128 ASCII identifier characters and $ independently of binding names', () => {
+  for (const className of ['ChatRoom', 'Room' + 'x'.repeat(61), 'Room' + 'x'.repeat(124), '$Room', 'Room$Instance', '_Room']) {
+    assert.ok(validWorkerDurableObject(id, className, 'rooms'), className)
+    const draft = createWorkerHistoryDraft([], { compatibility_date: '2026-01-01', bindings: [{ name: 'ROOM', type: 'durable_object_namespace', namespace_id: id, class_name: className, script_name: 'rooms' }] })
+    assert.deepEqual(draft.skipped, [])
+    assert.deepEqual(workerDurableObjectChanges(draft.durableObjects), [{ name: 'ROOM', action: 'set', namespaceId: id, className, scriptName: 'rooms' }])
+  }
+  for (const className of ['', 'x'.repeat(129), '1Room', 'bad.class', 'bad-class', 'Room ', ' Room', 'Room\n', 'Room\0']) assert.equal(validWorkerDurableObject(id, className, 'rooms'), false, JSON.stringify(className))
+})
+
 test('DO namespace validation and explicit changes omit retained values', () => {
   assert.ok(validWorkerDurableObject(id, 'ChatRoom', 'rooms'))
   assert.ok(validWorkerDurableObject(id, 'ChatRoom'))
