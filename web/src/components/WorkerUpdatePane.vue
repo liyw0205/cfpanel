@@ -65,6 +65,7 @@ const services = ref<WorkerServiceRow[]>([]), servicesValid = ref(true)
 const serviceChanges = computed(() => workerServiceChanges(services.value))
 const durableObjects = ref<WorkerDurableObjectRow[]>([]), durableObjectsValid = ref(true)
 const durableObjectChanges = computed(() => workerDurableObjectChanges(durableObjects.value))
+const liveExports = computed(() => Object.entries(state.value?.liveExports || {}).sort(([a], [b]) => a.localeCompare(b)))
 const extensions = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'service', 'durable_object_namespace', 'assets'].includes(binding.type)) || [])
 const durableObjectReserved = computed(() => [...bindings.value, ...resources.value, ...services.value, ...extensions.value].filter(row => !('action' in row) || row.action !== 'delete').map(row => row.name.trim()).concat(assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name || '').filter(Boolean))
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
@@ -292,7 +293,15 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
     </div>
     <WorkerResourceBindings v-show="mode === 'resources'" v-model="resources" :account-id="accountId" :tasks="tasks" :disabled="busy" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
     <WorkerServiceBindings v-show="mode === 'services'" v-model="services" :account-id="accountId" :disabled="busy" @valid="servicesValid = $event"/>
-    <WorkerDurableObjectBindings v-show="mode === 'durableObjects'" v-model="durableObjects" :account-id="accountId" :worker-name="workerName" :reserved="durableObjectReserved" :disabled="busy" @valid="durableObjectsValid = $event"/>
+    <div v-show="mode === 'durableObjects'" class="form-stack">
+      <div v-if="liveExports.length" class="worker-live-exports">
+        <h3>当前导出声明</h3>
+        <dl>
+          <div v-for="([name, entry]) in liveExports" :key="name"><dt>{{ name }}</dt><dd>{{ entry.type === 'durable-object' ? `Durable Object · ${entry.storage === 'sqlite' ? 'SQLite' : 'Legacy KV'}` : `Worker 入口${entry.cache ? entry.cache.enabled ? ' · 缓存开启' : ' · 缓存关闭' : ''}` }}</dd></div>
+        </dl>
+      </div>
+      <WorkerDurableObjectBindings v-model="durableObjects" :account-id="accountId" :worker-name="workerName" :reserved="durableObjectReserved" :disabled="busy" @valid="durableObjectsValid = $event"/>
+    </div>
     <WorkerAssetsInput v-show="mode === 'assets'" v-model="assets" :disabled="busy" :existing="state.worker.hasAssets" :existing-binding="state.worker.bindings.find(binding => binding.type === 'assets')?.name" @update:model-value="buildReceipt?.params.assets && (buildReceipt = undefined)" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
     <div v-show="mode === 'compatibility'" class="form-stack worker-compatibility">
       <label class="check-label"><input v-model="editCompatibility" type="checkbox"/>修改兼容配置</label>
@@ -346,5 +355,10 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
 .worker-runtime-group { display: grid; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .worker-tail-consumer { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) 40px; gap: 12px; align-items: end; }
 .worker-tail-consumer > label { min-width: 0; }
+.worker-live-exports h3 { font-size: 16px; line-height: 24px; }
+.worker-live-exports dl { display: grid; gap: 12px; margin: 12px 0 0; }
+.worker-live-exports dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+.worker-live-exports dt, .worker-live-exports dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.worker-live-exports dd { color: var(--muted); }
 @media (max-width: 600px) { .worker-update-binding { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .worker-tail-consumer { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 </style>

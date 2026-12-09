@@ -87,6 +87,7 @@ type WorkerUpdatePlan struct {
 	BundleSHA256    string
 	MainModule      string
 	Assets          *WorkerAssetsSummary
+	LiveExports     map[string]WorkerLiveExport
 	bundle          WorkerBundle
 	metadata        map[string]json.RawMessage
 }
@@ -519,11 +520,15 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		return WorkerUpdatePlan{}, err
 	}
 	metadata := map[string]json.RawMessage{}
+	liveExports, err := ReadWorkerLiveExports(state.Worker.Settings)
+	if err != nil {
+		return WorkerUpdatePlan{}, err
+	}
 	for key, value := range settings {
 		switch key {
 		case "bindings", "migration_tag", "preview_urls", "workers_dev":
 			// Migration state and routing are not script-upload inputs.
-		case "compatibility_date", "compatibility_flags", "usage_model", "logpush", "tail_consumers", "limits", "placement", "observability", "tags", "annotations", "cache_options":
+		case "compatibility_date", "compatibility_flags", "usage_model", "logpush", "tail_consumers", "limits", "placement", "observability", "tags", "annotations", "cache_options", "exports":
 			metadata[key] = value
 		default:
 			// Unknown settings must not be silently reset by a full script upload.
@@ -610,7 +615,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	if err := ValidateWorkerBundle(bundle); err != nil {
 		return WorkerUpdatePlan{}, err
 	}
-	plan := WorkerUpdatePlan{bundle: bundle, metadata: metadata, MainModule: bundle.MainModule, BundleSHA256: WorkerBundleHash(bundle)}
+	plan := WorkerUpdatePlan{bundle: bundle, metadata: metadata, MainModule: bundle.MainModule, BundleSHA256: WorkerBundleHash(bundle), LiveExports: liveExports}
 	if input.Assets != nil {
 		summary := SummarizeWorkerAssets(*input.Assets)
 		plan.Assets, plan.NeedsAcceptance = &summary, true
@@ -724,14 +729,19 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 }
 
 func (c *Client) UploadWorkerUpdate(ctx context.Context, token, accountID, name string, plan WorkerUpdatePlan, assetsJWT ...string) error {
+	_, err := c.UploadWorkerUpdateWithExports(ctx, token, accountID, name, plan, assetsJWT...)
+	return err
+}
+
+func (c *Client) UploadWorkerUpdateWithExports(ctx context.Context, token, accountID, name string, plan WorkerUpdatePlan, assetsJWT ...string) (*WorkerExportsReconciliation, error) {
 	endpoint, err := workerEndpoint(accountID, name)
 	if err != nil || token == "" || len(plan.metadata) == 0 {
-		return ErrWorkerUpdateUnsupported
+		return nil, ErrWorkerUpdateUnsupported
 	}
 	metadata := plan.metadata
 	if plan.Assets != nil {
 		if len(assetsJWT) != 1 || !validAssetsJWT(assetsJWT[0]) {
-			return ErrWorkerAssets
+			return nil, ErrWorkerAssets
 		}
 		metadata = make(map[string]json.RawMessage, len(plan.metadata))
 		for key, value := range plan.metadata {
@@ -741,7 +751,35 @@ func (c *Client) UploadWorkerUpdate(ctx context.Context, token, accountID, name 
 		metadata["assets"], _ = json.Marshal(map[string]any{"jwt": assetsJWT[0], "config": plan.Assets.Config})
 	}
 	// Strict inheritance makes missing bindings a rejection rather than a silent deletion.
-	return c.uploadWorkerBundle(ctx, token, endpoint+"?bindings_inherit=strict", metadata, plan.bundle, nil)
+	var result struct {
+		Reconciliation *WorkerExportsReconciliation `json:"exports_reconciliation"`
+	}
+	if err := c.uploadWorkerBundleResult(ctx, token, endpoint+"?bindings_inherit=strict", metadata, plan.bundle, nil, &result); err != nil {
+		return nil, err
+	}
+	if plan.LiveExports == nil {
+		return nil, nil
+	}
+	if !ValidWorkerPreservedExportsReconciliation(result.Reconciliation, plan.LiveExports) {
+		return nil, invalidWorkerExportsResponse()
+	}
+	var bindings []map[string]string
+	_ = json.Unmarshal(metadata["bindings"], &bindings)
+	secrets := []UploadBinding{}
+	for _, binding := range bindings {
+		if binding["type"] == "secret_text" {
+			secrets = append(secrets, UploadBinding{Type: "secret_text", Value: binding["text"]})
+		}
+	}
+	jwt := ""
+	if len(assetsJWT) == 1 {
+		jwt = assetsJWT[0]
+	}
+	redactWorkerExportsNotices(result.Reconciliation, token, jwt, secrets)
+	if !ValidWorkerPreservedExportsReconciliation(result.Reconciliation, plan.LiveExports) {
+		return nil, invalidWorkerExportsResponse()
+	}
+	return result.Reconciliation, nil
 }
 
 func WorkerUpdateMatches(state WorkerEditState, sourceSHA256, settingsSHA256 string) bool {

@@ -56,6 +56,13 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 			}
 			return map[string]any{"profileId": id, "name": name}, err
 		}
-		return map[string]any{"profileId": id, "name": name, "revision": record.Revision, "versionId": record.Update.ResultVersionID, "deploymentId": record.Update.ResultDeploymentID, "snapshotId": run.ID(), "settingsVerified": true, "sourceVerified": true, "assetsAccepted": body.Assets != nil}, nil
+		result := map[string]any{"profileId": id, "name": name, "revision": record.Revision, "versionId": record.Update.ResultVersionID, "deploymentId": record.Update.ResultDeploymentID, "snapshotId": run.ID(), "settingsVerified": true, "sourceVerified": true, "assetsAccepted": body.Assets != nil}
+		if record.Update.LiveExports != nil {
+			result["liveExportsPreserved"] = true
+			result["liveExports"] = record.Update.LiveExports.Exports
+			result["liveNamespaces"] = record.Update.LiveExports.Namespaces
+			result["exportsReconciliation"] = record.Update.LiveExports.Reconciliation
+		}
+		return result, nil
 	})
 }

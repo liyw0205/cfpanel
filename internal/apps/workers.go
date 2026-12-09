@@ -117,7 +117,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 16) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 17) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -186,6 +186,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && len(record.Update.DurableObjects) > 0 && record.Schema < 15 {
+		return Record{}, ErrRecord
+	}
+	if record.Update != nil && record.Update.LiveExports != nil && record.Schema < 17 {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && record.Update.Assets != nil && record.Schema < 8 {
@@ -903,6 +906,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 17 && m.BeforeWorkerLiveExports != nil {
+			if err := m.BeforeWorkerLiveExports(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -931,6 +939,11 @@ func (m *Manager) markWorkerOutcomeUnknown(record *Record, credential Credential
 	if record.Intent != nil && len(record.Intent.DurableObjectClasses) > 0 {
 		result["durableObjectClasses"] = record.Intent.DurableObjectClasses
 		result["exportsReconciliation"] = record.Intent.ExportsReconciliation
+	}
+	if record.Update != nil && record.Update.LiveExports != nil {
+		result["liveExports"] = record.Update.LiveExports.Exports
+		result["liveNamespaces"] = record.Update.LiveExports.Namespaces
+		result["exportsReconciliation"] = record.Update.LiveExports.Reconciliation
 	}
 	return tasks.Partial(cause, result)
 }

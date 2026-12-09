@@ -131,6 +131,8 @@ function terminalFeedback(task: Task): TaskFeedback | undefined {
     const reconciliation = task.result?.exportsReconciliation as { warnings?: unknown[]; info?: unknown[] } | undefined
     if (task.kind === 'apps.worker.create' && reconciliation?.warnings?.length) return { kind: 'alert', message: 'Worker 与 SQLite DO 类创建并核验成功，Cloudflare 返回警告，请查看应用日志。' }
     if (task.kind === 'apps.worker.create' && reconciliation?.info?.length) return { kind: 'status', message: 'Worker 与 SQLite DO 类创建并核验成功，Cloudflare 返回补充信息，详情见应用日志。' }
+    if (task.kind === 'apps.worker.update' && reconciliation?.warnings?.length) return { kind: 'alert', message: 'Worker 更新并核验成功，已有导出声明保持不变；Cloudflare 返回警告，请查看应用日志。' }
+    if (task.kind === 'apps.worker.update' && reconciliation?.info?.length) return { kind: 'status', message: 'Worker 更新并核验成功，Cloudflare 返回补充信息，详情见应用日志。' }
     const tokenMessage = partialTokenMessage(task)
     if (tokenMessage) return { kind: 'status', message: tokenMessage }
     if (task.result?.dnsVerified === true && task.result?.dnsOperation) return { kind: task.result.cacheRefreshed === false ? 'alert' : 'status', message: `Pages 域名 DNS 联动成功，${task.result.dnsOperation === 'delete' ? '所选 CNAME 已删除' : task.result.dnsOperation === 'keep' ? '已有 CNAME 保留' : 'CNAME 已创建'}${task.result?.activationPending ? '，域名仍待 DNS 或证书验证' : ''}${task.result.cacheRefreshed === false ? '，列表尚未刷新，请刷新域名' : ''}。` }

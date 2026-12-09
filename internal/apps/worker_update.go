@@ -35,6 +35,7 @@ type WorkerUpdateState struct {
 	Resources          []cloudflareapi.WorkerResourceChange      `json:"resources,omitempty"`
 	Assets             *cloudflareapi.WorkerAssetsSummary        `json:"assets,omitempty"`
 	DurableObjects     []cloudflareapi.WorkerDurableObjectChange `json:"durableObjects,omitempty"`
+	LiveExports        *WorkerLiveExportsState                   `json:"liveExports,omitempty"`
 }
 
 func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
@@ -42,6 +43,9 @@ func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
 }
 
 func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if !validWorkerLiveExportsState(update.LiveExports) || update.LiveExports != nil && (update.LiveExports.Reconciliation != nil) != update.UploadAccepted {
+		return false
+	}
 	if len(update.DurableObjects) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{DurableObjects: update.DurableObjects}) != nil {
 		return false
 	}
@@ -75,7 +79,8 @@ func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
 
 type WorkerEditor struct {
 	cloudflareapi.WorkerEditState
-	Revision int64 `json:"revision"`
+	Revision    int64                                     `json:"revision"`
+	LiveExports map[string]cloudflareapi.WorkerLiveExport `json:"liveExports,omitempty"`
 }
 
 func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (WorkerEditor, error) {
@@ -106,6 +111,10 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 	if err != nil {
 		return WorkerEditor{}, err
 	}
+	exports, err := cloudflareapi.ReadWorkerLiveExports(state.Worker.Settings)
+	if err != nil {
+		return WorkerEditor{}, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	_, current, _, _, err := m.resolve(id)
@@ -119,7 +128,7 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 	if tokenFingerprint(current) != tokenFingerprint(credential) || latest == nil || latest.Revision != record.Revision {
 		return WorkerEditor{}, ErrRevision
 	}
-	return WorkerEditor{WorkerEditState: state, Revision: record.Revision}, nil
+	return WorkerEditor{WorkerEditState: state, Revision: record.Revision, LiveExports: exports}, nil
 }
 
 type WorkerUpdateRequest struct {
@@ -201,6 +210,14 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err != nil {
 		return *record, err
 	}
+	var liveExports *WorkerLiveExportsState
+	if plan.LiveExports != nil {
+		namespaces, err := m.Client.ReadWorkerLiveNamespaces(ctx, credential.Token, profile.AccountID, name, plan.LiveExports)
+		if err != nil {
+			return *record, err
+		}
+		liveExports = &WorkerLiveExportsState{Exports: plan.LiveExports, Namespaces: namespaces}
+	}
 	if err := run.Phase("saving_worker_snapshot", true); err != nil {
 		return *record, err
 	}
@@ -222,6 +239,11 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		if latest.Fingerprint != state.Fingerprint {
 			return *record, cloudflareapi.ErrWorkerUpdateChanged
 		}
+		if liveExports != nil {
+			if err := m.Client.VerifyWorkerLiveNamespaces(ctx, credential.Token, profile.AccountID, name, liveExports.Exports, liveExports.Namespaces); err != nil {
+				return *record, err
+			}
+		}
 	}
 	if err := run.Phase("updating_worker", false); err != nil {
 		return *record, err
@@ -232,6 +254,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	if len(request.DurableObjects) > 0 {
 		record.Schema = max(record.Schema, 15)
+	}
+	if liveExports != nil {
+		record.Schema = max(record.Schema, 17)
 	}
 	if built != nil {
 		record.BuildSource, record.Schema = built, max(record.Schema, 11)
@@ -249,11 +274,13 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		Resources:      request.Resources,
 		Assets:         plan.Assets,
 		DurableObjects: request.DurableObjects,
+		LiveExports:    liveExports,
 	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
 		return *record, err
 	}
-	if err := m.Client.UploadWorkerUpdate(ctx, credential.Token, profile.AccountID, name, plan, assetsJWT); err != nil {
+	receipt, err := m.Client.UploadWorkerUpdateWithExports(ctx, credential.Token, profile.AccountID, name, plan, assetsJWT)
+	if err != nil {
 		if isDefiniteWorkerRejection(err) {
 			record.Status, record.TaskID, record.Update.ResolvedBy = "ready", "", "rejected"
 			return *record, errors.Join(err, m.saveWorkerOutcome(record, credential))
@@ -261,6 +288,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		return *record, m.markWorkerOutcomeUnknown(record, credential, err)
 	}
 	record.Update.UploadAccepted = true
+	if liveExports != nil {
+		liveExports.Reconciliation = receipt
+	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
 		return *record, m.markWorkerOutcomeUnknown(record, credential, err)
 	}
@@ -290,6 +320,11 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 	}
 	if update.BundleSHA256 != "" && state.BundleSHA256 != update.BundleSHA256 || update.BundleSHA256 == "" && len(state.Bundle.Modules) != 1 {
 		return nil, cloudflareapi.ErrWorkerUpdateChanged
+	}
+	if update.LiveExports != nil {
+		if err := m.Client.VerifyWorkerLiveNamespaces(ctx, credential.Token, record.AccountID, record.Name, update.LiveExports.Exports, update.LiveExports.Namespaces); err != nil {
+			return nil, err
+		}
 	}
 	next := *record
 	nextUpdate := *update

@@ -278,7 +278,11 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 
 任务参数包含完整类名和绑定名，幂等键对应的类或绑定改变返回409。写前持久化 config35 / Worker16 的 `intent.durableObjectClasses`，通过单次带 `If-None-Match: *` 的脚本上传提交 `metadata.exports`（type为durable-object、storage为sqlite），不使用versions upload或旧migrations。先完整读取命名空间并拒绝仍属于新Worker名称的旧命名空间；写后核对官方九数组回执、created精确匹配且无迁移/删除、代码与本机绑定、ID/class/script及use_sqlite。
 
-成功结果增加 `durableObjectsVerified: true`、`durableObjectClasses` 和 `exportsReconciliation`，有界去敏回执也保存于意图；warnings突出提醒，info进入低优先级提醒，完整结果在应用日志。缺少/异常回执、响应丢失或回读失败返回partial/verifyRequired并阻止重放；刷新仅验证当前最终状态，不补造原回执。新格式备份不能携带旧config版本。此接口不支持已有Worker的live exports保留/新增、类迁移/重命名/转移/删除及DO数据恢复，原严格继承、active/latest守卫和Worker删除保护不变。
+成功结果增加 `durableObjectsVerified: true`、`durableObjectClasses` 和 `exportsReconciliation`，有界去敏回执也保存于意图；warnings突出提醒，info进入低优先级提醒，完整结果在应用日志。缺少/异常回执、响应丢失或回读失败返回partial/verifyRequired并阻止重放；刷新仅验证当前最终状态，不补造原回执。新格式备份不能携带旧config版本。此创建接口不用于已有Worker的类新增、迁移/重命名/转移/删除及DO数据恢复，原严格继承、active/latest守卫和Worker删除保护不变。
+
+已有 Worker 的 `/edit` 返回安全的 `liveExports` 映射：`{ "Room": { "type": "durable-object", "storage": "sqlite", "state": "created" }, "default": { "type": "worker", "cache": { "enabled": false } } }`。DO 的 state 可省略，storage 支持 sqlite 或已有 legacy-kv；Worker 入口只可带 cache.enabled。最多100条，名称沿用128位ASCII标识符规则。容器、tombstone、transfer及未知字段拒绝编辑，不能从GET重放write-only目标。
+
+`/update` 不接受 exports 修改参数，保留本次读取的完整声明，使用原单次脚本上传和strict inherit。每个live DO类写前必须找到唯一的已有命名空间且存储相符，config36 / Worker17 的 `update.liveExports` 保存声明、原 namespaceId/className/storage 和去敏回执，不包含源码或Secret。成功结果增加 `liveExportsPreserved: true`、`liveExports`、`liveNamespaces`、`exportsReconciliation`；created/updated/deleted/renamed/transferred/transfer_pending/removable_entries 必须全空，九数组必须存在。完整源码/设置摘要及原命名空间ID和存储联合核验，不能隐式接管或新建类。异常返回partial并只读恢复；可读状态完全一致时允许核验恢复，但原缺失回执保持缺失，不可读Secret/Assets接受保护不放宽。新格式记录拒绝混入config35及更早备份。
 
 详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
 

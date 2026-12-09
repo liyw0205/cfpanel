@@ -4,6 +4,21 @@ import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskF
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('preserved live exports update notices belong in application logs and toasts', () => {
+  assert.equal(taskCategory('apps.worker.update'), 'applications');
+  const feedback = result => createTaskFeedbackTracker().accept(task('succeeded', 'apps.worker.update', 'live', { result }));
+  const warning = feedback({ liveExportsPreserved: true, exportsReconciliation: { warnings: [{}], info: [] } });
+  assert.equal(warning.kind, 'alert');
+  assert.match(warning.message, /更新并核验成功.*警告.*应用日志/);
+  const info = feedback({ exportsReconciliation: { warnings: [], info: [{}] } });
+  assert.equal(info.kind, 'status');
+  assert.match(info.message, /补充信息.*应用日志/);
+  assert.doesNotMatch(feedback({ exportsReconciliation: { warnings: [], info: [] } }).message, /警告|补充信息/);
+  const unknown = createTaskFeedbackTracker().accept(task('partial', 'apps.worker.update', 'unknown', { result: { verifyRequired: true, exportsReconciliation: { warnings: [{}] } } }));
+  assert.match(unknown.message, /尚未核验/);
+  assert.doesNotMatch(unknown.message, /核验成功/);
+});
+
 test('GitHub source imports remain application logs and never imply deployment', () => {
   assert.equal(taskCategory('apps.source.github'), 'applications');
   const result = createTaskFeedbackTracker().accept(task('succeeded', 'apps.source.github'));

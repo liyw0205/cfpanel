@@ -65,7 +65,11 @@ func (c *Client) CreateWorkerBundleWithDurableObjects(ctx context.Context, token
 }
 
 func ValidWorkerExportsReconciliation(receipt *WorkerExportsReconciliation, classes []WorkerDurableObjectClass) bool {
-	if receipt == nil || receipt.Created == nil || receipt.Updated == nil || receipt.Deleted == nil || receipt.Renamed == nil || receipt.Transferred == nil || receipt.TransferPending == nil || receipt.Warnings == nil || receipt.Info == nil || receipt.RemovableEntries == nil || len(receipt.Created) != len(classes) || len(classes) == 0 || len(receipt.Updated)+len(receipt.Deleted)+len(receipt.Renamed)+len(receipt.Transferred)+len(receipt.TransferPending)+len(receipt.RemovableEntries) != 0 || len(receipt.Warnings)+len(receipt.Info) > 100 {
+	return len(classes) > 0 && validWorkerExportsReconciliation(receipt, classes)
+}
+
+func validWorkerExportsReconciliation(receipt *WorkerExportsReconciliation, classes []WorkerDurableObjectClass) bool {
+	if receipt == nil || receipt.Created == nil || receipt.Updated == nil || receipt.Deleted == nil || receipt.Renamed == nil || receipt.Transferred == nil || receipt.TransferPending == nil || receipt.Warnings == nil || receipt.Info == nil || receipt.RemovableEntries == nil || len(receipt.Created) != len(classes) || len(receipt.Updated)+len(receipt.Deleted)+len(receipt.Renamed)+len(receipt.Transferred)+len(receipt.TransferPending)+len(receipt.RemovableEntries) != 0 || len(receipt.Warnings)+len(receipt.Info) > 100 {
 		return false
 	}
 	expected := map[string]bool{}
