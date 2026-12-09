@@ -46,6 +46,9 @@ func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
 	if !validWorkerLiveExportsState(update.LiveExports) || update.LiveExports != nil && (update.LiveExports.Reconciliation != nil) != update.UploadAccepted {
 		return false
 	}
+	if update.LiveExports != nil && len(update.LiveExports.AddedClasses) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{DurableObjectClasses: update.LiveExports.AddedClasses, DurableObjects: update.DurableObjects, Resources: update.Resources}) != nil {
+		return false
+	}
 	if len(update.DurableObjects) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{DurableObjects: update.DurableObjects}) != nil {
 		return false
 	}
@@ -212,11 +215,16 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	var liveExports *WorkerLiveExportsState
 	if plan.LiveExports != nil {
-		namespaces, err := m.Client.ReadWorkerLiveNamespaces(ctx, credential.Token, profile.AccountID, name, plan.LiveExports)
+		var namespaces []cloudflareapi.WorkerLiveNamespace
+		if len(plan.DurableObjectClasses) > 0 {
+			namespaces, err = m.Client.ReadWorkerClassUpdateNamespaces(ctx, credential.Token, profile.AccountID, name, plan.LiveExports, plan.DurableObjectClasses)
+		} else {
+			namespaces, err = m.Client.ReadWorkerLiveNamespaces(ctx, credential.Token, profile.AccountID, name, plan.LiveExports)
+		}
 		if err != nil {
 			return *record, err
 		}
-		liveExports = &WorkerLiveExportsState{Exports: plan.LiveExports, Namespaces: namespaces}
+		liveExports = &WorkerLiveExportsState{Exports: plan.LiveExports, Namespaces: namespaces, AddedClasses: plan.DurableObjectClasses}
 	}
 	if err := run.Phase("saving_worker_snapshot", true); err != nil {
 		return *record, err
@@ -240,7 +248,7 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 			return *record, cloudflareapi.ErrWorkerUpdateChanged
 		}
 		if liveExports != nil {
-			if err := m.Client.VerifyWorkerLiveNamespaces(ctx, credential.Token, profile.AccountID, name, liveExports.Exports, liveExports.Namespaces); err != nil {
+			if err := m.verifyWorkerUpdateNamespaces(ctx, credential.Token, profile.AccountID, latest.Worker, liveExports, true); err != nil {
 				return *record, err
 			}
 		}
@@ -257,6 +265,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	if liveExports != nil {
 		record.Schema = max(record.Schema, 17)
+		if len(liveExports.AddedClasses) > 0 {
+			record.Schema = max(record.Schema, 18)
+		}
 	}
 	if built != nil {
 		record.BuildSource, record.Schema = built, max(record.Schema, 11)
@@ -312,7 +323,11 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 	if err != nil {
 		return nil, err
 	}
-	if state.ModuleName != update.ModuleName || state.VersionID == update.Before.VersionID || update.HadAssets && !state.Worker.HasAssets || !cloudflareapi.WorkerUpdateMatches(state, update.SourceSHA256, update.SettingsSHA256) {
+	var addedClasses []cloudflareapi.WorkerDurableObjectClass
+	if update.LiveExports != nil {
+		addedClasses = update.LiveExports.AddedClasses
+	}
+	if state.ModuleName != update.ModuleName || state.VersionID == update.Before.VersionID || update.HadAssets && !state.Worker.HasAssets || !cloudflareapi.WorkerClassUpdateMatches(state, update.SourceSHA256, update.SettingsSHA256, addedClasses) {
 		return nil, cloudflareapi.ErrWorkerUpdateChanged
 	}
 	if update.Assets != nil && !state.Worker.HasAssets {
@@ -322,7 +337,7 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 		return nil, cloudflareapi.ErrWorkerUpdateChanged
 	}
 	if update.LiveExports != nil {
-		if err := m.Client.VerifyWorkerLiveNamespaces(ctx, credential.Token, record.AccountID, record.Name, update.LiveExports.Exports, update.LiveExports.Namespaces); err != nil {
+		if err := m.verifyWorkerUpdateNamespaces(ctx, credential.Token, record.AccountID, state.Worker, update.LiveExports, false); err != nil {
 			return nil, err
 		}
 	}
@@ -340,4 +355,11 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 	m.workers[record.ProfileID+":"+record.Name] = WorkerSnapshot{Worker: &state.Worker, Record: record, CheckedAt: time.Now().UTC(), fingerprint: tokenFingerprint(credential)}
 	m.mu.Unlock()
 	return &state, nil
+}
+
+func (m *Manager) verifyWorkerUpdateNamespaces(ctx context.Context, token, accountID string, worker cloudflareapi.Worker, state *WorkerLiveExportsState, beforeUpload bool) error {
+	if len(state.AddedClasses) > 0 {
+		return m.Client.VerifyWorkerClassUpdateNamespaces(ctx, token, accountID, worker, state.Exports, state.AddedClasses, state.Namespaces, beforeUpload)
+	}
+	return m.Client.VerifyWorkerLiveNamespaces(ctx, token, accountID, worker.Name, state.Exports, state.Namespaces)
 }

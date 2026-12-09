@@ -58,6 +58,7 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 		}
 		result := map[string]any{"profileId": id, "name": name, "revision": record.Revision, "versionId": record.Update.ResultVersionID, "deploymentId": record.Update.ResultDeploymentID, "snapshotId": run.ID(), "settingsVerified": true, "sourceVerified": true, "assetsAccepted": body.Assets != nil}
 		if record.Update.LiveExports != nil {
+			result["durableObjectClasses"] = record.Update.LiveExports.AddedClasses
 			result["liveExportsPreserved"] = true
 			result["liveExports"] = record.Update.LiveExports.Exports
 			result["liveNamespaces"] = record.Update.LiveExports.Namespaces

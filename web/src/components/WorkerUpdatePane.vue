@@ -6,10 +6,12 @@ import { presentError } from '../errors'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow, WorkerDurableObjectRow } from '../appTypes'
+import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import WorkerDurableObjectBindings from './WorkerDurableObjectBindings.vue'
+import WorkerDurableObjectClasses from './WorkerDurableObjectClasses.vue'
+import { workerDurableObjectClasses } from '../workerDurableObjectClasses.mjs'
 import { workerDurableObjectRows, workerDurableObjectChanges } from '../workerDurableObjects.mjs'
 import { workerServiceRows, workerServiceChanges } from '../workerServices.mjs'
 import { workerSourceDraft } from '../workerSourceDraft.mjs'
@@ -64,10 +66,15 @@ const resourcesBusy = ref(false)
 const services = ref<WorkerServiceRow[]>([]), servicesValid = ref(true)
 const serviceChanges = computed(() => workerServiceChanges(services.value))
 const durableObjects = ref<WorkerDurableObjectRow[]>([]), durableObjectsValid = ref(true)
+const newClasses = ref<WorkerDurableObjectClass[]>([]), newClassesValid = ref(true)
 const durableObjectChanges = computed(() => workerDurableObjectChanges(durableObjects.value))
 const liveExports = computed(() => Object.entries(state.value?.liveExports || {}).sort(([a], [b]) => a.localeCompare(b)))
 const extensions = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'service', 'durable_object_namespace', 'assets'].includes(binding.type)) || [])
-const durableObjectReserved = computed(() => [...bindings.value, ...resources.value, ...services.value, ...extensions.value].filter(row => !('action' in row) || row.action !== 'delete').map(row => row.name.trim()).concat(assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name || '').filter(Boolean))
+const durableObjectReserved = computed(() => [...bindings.value, ...resources.value, ...services.value, ...extensions.value, ...newClasses.value].filter(row => !('action' in row) || row.action !== 'delete').map(row => row.name.trim()).concat(assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name || '').filter(Boolean))
+const classBindingRows = computed(() => [...bindings.value, ...resources.value, ...services.value, ...durableObjects.value, ...extensions.value])
+const classReserved = computed(() => [...(state.value?.worker.bindings.map(row => row.name) || []), ...classBindingRows.value.map(row => row.name.trim()), assets.value?.binding || ''].filter(Boolean))
+const classBindingCount = computed(() => new Set(classBindingRows.value.filter(row => !('action' in row) || row.action !== 'delete').map(row => row.name.trim()).concat(assets.value?.binding || state.value?.worker.bindings.find(row => row.type === 'assets')?.name || '').filter(Boolean)).size)
+const classNamesReserved = computed(() => [...liveExports.value.map(([name]) => name), ...(state.value?.worker.bindings.filter(row => row.type === 'durable_object_namespace' && (!row.scriptName || row.scriptName === props.workerName)).map(row => row.className || '') || [])])
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
 const resourceChanges = computed(()=>resources.value.filter(row=>row.action!=='keep'))
 const fileInput = ref<HTMLInputElement>()
@@ -75,7 +82,7 @@ const task = computed(() => props.tasks.find(item => item.taskId === taskId.valu
 const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
-const changed = computed(() => codeChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || serviceChanges.value.length > 0 || durableObjectChanges.value.length > 0 || !!assets.value || compatibilityChanged.value || !!scriptSettingsPatch.value)
+const changed = computed(() => codeChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || serviceChanges.value.length > 0 || durableObjectChanges.value.length > 0 || newClasses.value.length > 0 || !!assets.value || compatibilityChanged.value || !!scriptSettingsPatch.value)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
 const resourceCount = computed(() => extensions.value.length)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
@@ -91,7 +98,7 @@ function openBundle() {
 
 function acceptBuild(result: SourceBuildResult, includeServices = false) {
   try {
-    const draft = workerSourceDraft(result, includeServices, { services: services.value, bindings: [...bindings.value, ...resources.value, ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...extensions.value], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name })
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, bindings: [...bindings.value, ...resources.value, ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...newClasses.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...extensions.value], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name })
     bundle.value = draft.bundle
     services.value = draft.services
     if (draft.assets) assets.value = draft.assets
@@ -184,7 +191,7 @@ function showInvalid(event: Event) {
   if (element.closest('.worker-update-binding')) mode.value = 'bindings'
   else if (element.closest('.worker-resource-bindings')) mode.value = 'resources'
   else if (element.closest('.worker-service-bindings')) mode.value = 'services'
-  else if (element.closest('.worker-durable-object-bindings')) mode.value = 'durableObjects'
+  else if (element.closest('.worker-durable-object-bindings') || element.closest('.worker-do-classes')) mode.value = 'durableObjects'
   else if (element.closest('.worker-assets-input')) mode.value = 'assets'
   else if (element.closest('.worker-compatibility')) mode.value = 'compatibility'
   else if (element.closest('.worker-runtime-settings')) mode.value = 'runtime'
@@ -192,7 +199,7 @@ function showInvalid(event: Event) {
 }
 
 async function submit() {
-  if (busy.value || !resourcesValid.value || !servicesValid.value || !durableObjectsValid.value || !assetsValid.value || !!compatibilityError.value || !!scriptSettingsError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
+  if (busy.value || !resourcesValid.value || !servicesValid.value || !durableObjectsValid.value || !newClassesValid.value || !assetsValid.value || !!compatibilityError.value || !!scriptSettingsError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -204,6 +211,7 @@ async function submit() {
     resources: resourceChanges.value.map(row=>row.action==='delete' ? {name:row.name,type:row.type,action:'delete'} : {name:row.name.trim(),type:row.type,action:'set',resource:row.resource,jurisdiction:row.jurisdiction}),
     ...(serviceChanges.value.length ? { services: serviceChanges.value } : {}),
     ...(durableObjectChanges.value.length ? { durableObjects: durableObjectChanges.value } : {}),
+    ...(newClasses.value.length ? { durableObjectClasses: workerDurableObjectClasses(newClasses.value) } : {}),
     ...(assets.value ? { assets: assets.value } : {}),
     ...(compatibilityChanged.value ? { compatibility: compatibility.value } : {}),
     ...(scriptSettingsPatch.value ? { scriptSettings: scriptSettingsPatch.value } : {}),
@@ -248,13 +256,13 @@ function finish(result: Task) {
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) finish(result) })
 watch(busy, value => emit('busy', value), { immediate: true })
 onMounted(load)
-onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; compatibilityFlags.value = ''; skipped.value = []; requestBody = ''; emit('busy', false) })
+onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; newClasses.value = []; compatibilityFlags.value = ''; skipped.value = []; requestBody = ''; emit('busy', false) })
 </script>
 
 <template>
   <div class="worker-detail-toolbar">
     <p class="meta">{{ loading ? '正在读取线上代码和配置' : state ? `当前版本 ${state.versionId}` : '尚未读取可编辑配置' }}</p>
-    <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || changed" @click="load"><RefreshCw :size="18"/></button>
+    <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || !!state && changed" @click="load"><RefreshCw :size="18"/></button>
   </div>
   <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
   <p v-if="state && historyVersion" class="notice">代码草稿来自历史版本 {{ historyVersion }}；{{ restoreConfig ? '普通变量、服务及 DO 绑定、兼容配置和支持的脚本设置已载入历史值，请核对更改。Secret、其他资源绑定及未支持字段保留当前线上值。' : '变量、Secret、服务及 DO 绑定、资源绑定和其他配置默认使用当前线上值。' }}</p>
@@ -301,6 +309,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
         </dl>
       </div>
       <WorkerDurableObjectBindings v-model="durableObjects" :account-id="accountId" :worker-name="workerName" :reserved="durableObjectReserved" :disabled="busy" @valid="durableObjectsValid = $event"/>
+      <WorkerDurableObjectClasses v-model="newClasses" :reserved="classReserved" :reserved-classes="classNamesReserved" :binding-count="classBindingCount" :exports-count="liveExports.length" :disabled="busy" @valid="newClassesValid = $event"/>
     </div>
     <WorkerAssetsInput v-show="mode === 'assets'" v-model="assets" :disabled="busy" :existing="state.worker.hasAssets" :existing-binding="state.worker.bindings.find(binding => binding.type === 'assets')?.name" @update:model-value="buildReceipt?.params.assets && (buildReceipt = undefined)" @busy="assetsBusy = $event" @valid="assetsValid = $event"/>
     <div v-show="mode === 'compatibility'" class="form-stack worker-compatibility">
@@ -342,9 +351,10 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
     <p v-if="removed.length" class="notice">将删除：{{ removed.join('、') }}</p>
     <p v-if="serviceChanges.length" class="meta">{{ serviceChanges.length }} 项服务绑定更改</p>
     <p v-if="durableObjectChanges.length" class="meta">{{ durableObjectChanges.length }} 项 DO 绑定更改</p>
+    <p v-if="newClasses.length" class="meta">{{ newClasses.length }} 个新增 SQLite DO 类</p>
     <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · {{ compatibilityChanged ? `兼容配置改为 ${compatibility.date}` : `兼容日期 ${state.worker.compatibilityDate}` }} · {{ scriptSettingsPatch ? '包含脚本设置更改' : '脚本设置保持不变' }}</p>
     <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !servicesValid || !durableObjectsValid || !assetsValid || !!compatibilityError || !!scriptSettingsError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !servicesValid || !durableObjectsValid || !newClassesValid || !assetsValid || !!compatibilityError || !!scriptSettingsError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
   </fieldset></form>
 </template>
 

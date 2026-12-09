@@ -32,15 +32,16 @@ type WorkerBindingChange struct {
 }
 
 type WorkerUpdateInput struct {
-	Source         *string                     `json:"source,omitempty"`
-	Bundle         *WorkerBundle               `json:"bundle,omitempty"`
-	Bindings       []WorkerBindingChange       `json:"bindings"`
-	Resources      []WorkerResourceChange      `json:"resources,omitempty"`
-	Services       []WorkerServiceChange       `json:"services,omitempty"`
-	DurableObjects []WorkerDurableObjectChange `json:"durableObjects,omitempty"`
-	Assets         *WorkerAssets               `json:"assets,omitempty"`
-	Compatibility  *WorkerCompatibility        `json:"compatibility,omitempty"`
-	ScriptSettings *WorkerScriptSettingsChange `json:"scriptSettings,omitempty"`
+	Source               *string                     `json:"source,omitempty"`
+	Bundle               *WorkerBundle               `json:"bundle,omitempty"`
+	Bindings             []WorkerBindingChange       `json:"bindings"`
+	Resources            []WorkerResourceChange      `json:"resources,omitempty"`
+	Services             []WorkerServiceChange       `json:"services,omitempty"`
+	DurableObjects       []WorkerDurableObjectChange `json:"durableObjects,omitempty"`
+	DurableObjectClasses []WorkerDurableObjectClass  `json:"durableObjectClasses,omitempty"`
+	Assets               *WorkerAssets               `json:"assets,omitempty"`
+	Compatibility        *WorkerCompatibility        `json:"compatibility,omitempty"`
+	ScriptSettings       *WorkerScriptSettingsChange `json:"scriptSettings,omitempty"`
 }
 
 type WorkerScriptSettingsChange struct {
@@ -81,19 +82,20 @@ type WorkerEditState struct {
 
 // This contains plaintext inputs and must never be serialized to tasks or state files.
 type WorkerUpdatePlan struct {
-	SourceSHA256    string
-	SettingsSHA256  string
-	NeedsAcceptance bool
-	BundleSHA256    string
-	MainModule      string
-	Assets          *WorkerAssetsSummary
-	LiveExports     map[string]WorkerLiveExport
-	bundle          WorkerBundle
-	metadata        map[string]json.RawMessage
+	SourceSHA256         string
+	SettingsSHA256       string
+	NeedsAcceptance      bool
+	BundleSHA256         string
+	MainModule           string
+	Assets               *WorkerAssetsSummary
+	LiveExports          map[string]WorkerLiveExport
+	DurableObjectClasses []WorkerDurableObjectClass
+	bundle               WorkerBundle
+	metadata             map[string]json.RawMessage
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && len(input.Services) == 0 && len(input.DurableObjects) == 0 && input.Assets == nil && input.Compatibility == nil && input.ScriptSettings == nil || len(input.Bindings)+len(input.Resources)+len(input.Services)+len(input.DurableObjects) > 100 {
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && len(input.Services) == 0 && len(input.DurableObjects) == 0 && len(input.DurableObjectClasses) == 0 && input.Assets == nil && input.Compatibility == nil && input.ScriptSettings == nil || len(input.Bindings)+len(input.Resources)+len(input.Services)+len(input.DurableObjects)+len(input.DurableObjectClasses) > 100 {
 		return errors.New("请填写要更新的代码或配置")
 	}
 	if input.Compatibility != nil && validateWorkerCompatibility(input.Compatibility.Date, input.Compatibility.Flags) != nil {
@@ -215,6 +217,15 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 			}
 		} else if change.Action != "delete" || change.NamespaceID != "" || change.ClassName != "" || change.ScriptName != "" {
 			return ErrWorkerDurableObject
+		}
+	}
+	if len(input.DurableObjectClasses) > 0 {
+		reserved := make([]UploadBinding, 0, len(seen))
+		for name := range seen {
+			reserved = append(reserved, UploadBinding{Name: name})
+		}
+		if err := ValidateWorkerDurableObjectClasses(input.DurableObjectClasses, reserved, ""); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -524,6 +535,32 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	if err != nil {
 		return WorkerUpdatePlan{}, err
 	}
+	newClasses := map[string]WorkerDurableObjectClass{}
+	if len(input.DurableObjectClasses) > 0 {
+		originalExports := liveExports
+		liveExports = WorkerOriginalLiveExports(liveExports, nil)
+		for _, class := range input.DurableObjectClasses {
+			if _, exists := originalExports[class.ClassName]; exists || bindings[class.Name] != nil {
+				return WorkerUpdatePlan{}, ErrWorkerDurableObjectClass
+			}
+			for _, raw := range bindings {
+				var binding struct {
+					Type       string
+					ClassName  string `json:"class_name"`
+					ScriptName string `json:"script_name"`
+				}
+				_ = json.Unmarshal(raw, &binding)
+				if binding.Type == "durable_object_namespace" && binding.ClassName == class.ClassName && (binding.ScriptName == "" || binding.ScriptName == state.Worker.Name) {
+					return WorkerUpdatePlan{}, ErrWorkerDurableObjectClass
+				}
+			}
+			liveExports[class.ClassName] = WorkerLiveExport{Type: "durable-object", Storage: "sqlite"}
+			newClasses[class.Name] = class
+		}
+		if !ValidWorkerClassUpdate(liveExports, input.DurableObjectClasses) {
+			return WorkerUpdatePlan{}, ErrWorkerDurableObjectClass
+		}
+	}
 	for key, value := range settings {
 		switch key {
 		case "bindings", "migration_tag", "preview_urls", "workers_dev":
@@ -537,6 +574,10 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	}
 	if state.Worker.CompatibilityDate == "" {
 		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
+	}
+	if len(newClasses) > 0 {
+		metadata["exports"], _ = json.Marshal(liveExports)
+		settings["exports"] = metadata["exports"]
 	}
 	if input.Compatibility != nil {
 		metadata["compatibility_date"], _ = json.Marshal(input.Compatibility.Date)
@@ -615,7 +656,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	if err := ValidateWorkerBundle(bundle); err != nil {
 		return WorkerUpdatePlan{}, err
 	}
-	plan := WorkerUpdatePlan{bundle: bundle, metadata: metadata, MainModule: bundle.MainModule, BundleSHA256: WorkerBundleHash(bundle), LiveExports: liveExports}
+	plan := WorkerUpdatePlan{bundle: bundle, metadata: metadata, MainModule: bundle.MainModule, BundleSHA256: WorkerBundleHash(bundle), LiveExports: liveExports, DurableObjectClasses: append([]WorkerDurableObjectClass(nil), input.DurableObjectClasses...)}
 	if input.Assets != nil {
 		summary := SummarizeWorkerAssets(*input.Assets)
 		plan.Assets, plan.NeedsAcceptance = &summary, true
@@ -656,9 +697,16 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			names = append(names, name)
 		}
 	}
+	for name := range newClasses {
+		names = append(names, name)
+	}
 	slices.Sort(names)
 	for _, name := range names {
-		if plan.Assets != nil && name == plan.Assets.Binding {
+		if class, ok := newClasses[name]; ok {
+			binding := map[string]string{"name": name, "type": "durable_object_namespace", "class_name": class.ClassName}
+			uploadBindings = append(uploadBindings, binding)
+			expectedBindings[name], _ = json.Marshal(binding)
+		} else if plan.Assets != nil && name == plan.Assets.Binding {
 			uploadBindings = append(uploadBindings, map[string]string{"name": name, "type": "assets"})
 			expectedBindings[name] = bindings[name]
 		} else if change, ok := durableObjectChanges[name]; ok {
@@ -709,6 +757,9 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	if len(uploadBindings) > 1000 {
 		return WorkerUpdatePlan{}, ErrWorkerUpdateUnsupported
 	}
+	if len(newClasses) > 0 && len(uploadBindings) > 100 {
+		return WorkerUpdatePlan{}, ErrWorkerDurableObjectClass
+	}
 	metadata["bindings"], _ = json.Marshal(uploadBindings)
 	metadata["main_module"], _ = json.Marshal(bundle.MainModule)
 	metadata["keep_assets"] = json.RawMessage("true")
@@ -720,7 +771,11 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	}
 	settings["bindings"], _ = json.Marshal(expected)
 	expectedSettings, _ := json.Marshal(settings)
-	plan.SettingsSHA256, err = workerSettingsDigest(expectedSettings)
+	if len(newClasses) > 0 {
+		plan.SettingsSHA256, err = workerClassUpdateDigest(expectedSettings, state.Worker.Name, input.DurableObjectClasses)
+	} else {
+		plan.SettingsSHA256, err = workerSettingsDigest(expectedSettings)
+	}
 	if err != nil {
 		return WorkerUpdatePlan{}, err
 	}
@@ -760,7 +815,7 @@ func (c *Client) UploadWorkerUpdateWithExports(ctx context.Context, token, accou
 	if plan.LiveExports == nil {
 		return nil, nil
 	}
-	if !ValidWorkerPreservedExportsReconciliation(result.Reconciliation, plan.LiveExports) {
+	if !ValidWorkerUpdateExportsReconciliation(result.Reconciliation, plan.LiveExports, plan.DurableObjectClasses) {
 		return nil, invalidWorkerExportsResponse()
 	}
 	var bindings []map[string]string
@@ -776,7 +831,7 @@ func (c *Client) UploadWorkerUpdateWithExports(ctx context.Context, token, accou
 		jwt = assetsJWT[0]
 	}
 	redactWorkerExportsNotices(result.Reconciliation, token, jwt, secrets)
-	if !ValidWorkerPreservedExportsReconciliation(result.Reconciliation, plan.LiveExports) {
+	if !ValidWorkerUpdateExportsReconciliation(result.Reconciliation, plan.LiveExports, plan.DurableObjectClasses) {
 		return nil, invalidWorkerExportsResponse()
 	}
 	return result.Reconciliation, nil

@@ -31,6 +31,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [下载与更新](usage.md#下载与更新)：`cloudflared` 与 CFPanel 分别更新。
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
+- [v0.58.0 更新日志](releases/v0.58.0.md)：已有 Worker 新增 SQLite DO 类与本机绑定。
 - [v0.57.0 更新日志](releases/v0.57.0.md)：已有 Worker 的 live exports 保留、编辑与命名空间身份核验。
 - [v0.56.0 更新日志](releases/v0.56.0.md)：新 Worker 的 SQLite Durable Object 类创建与 CLI 帮助/参数修复。
 - [v0.55.1 更新日志](releases/v0.55.1.md)：修正 Durable Objects 长类名及 `$` 标识符兼容。

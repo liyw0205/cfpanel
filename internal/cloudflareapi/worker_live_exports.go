@@ -139,6 +139,17 @@ func (c *Client) ReadWorkerLiveNamespaces(ctx context.Context, token, accountID,
 	if err != nil {
 		return nil, err
 	}
+	return workerLiveNamespaces(name, exports, items)
+}
+
+func workerLiveNamespaces(name string, exports map[string]WorkerLiveExport, items []WorkerNamespace) ([]WorkerLiveNamespace, error) {
+	expected := map[string]string{}
+	for class, entry := range exports {
+		if entry.Type == "durable-object" {
+			expected[class] = entry.Storage
+		}
+	}
+	result := []WorkerLiveNamespace{}
 	for _, item := range items {
 		storage, exists := expected[item.Class]
 		if item.Script != name || !exists {
@@ -163,6 +174,13 @@ func (c *Client) VerifyWorkerLiveNamespaces(ctx context.Context, token, accountI
 	current, err := c.ReadWorkerLiveNamespaces(ctx, token, accountID, name, exports)
 	if err != nil {
 		return err
+	}
+	return compareWorkerLiveNamespaces(current, expected)
+}
+
+func compareWorkerLiveNamespaces(current, expected []WorkerLiveNamespace) error {
+	if len(current) != len(expected) {
+		return ErrWorkerUpdateChanged
 	}
 	byClass := map[string]WorkerLiveNamespace{}
 	for _, item := range expected {

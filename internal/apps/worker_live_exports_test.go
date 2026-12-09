@@ -61,3 +61,34 @@ func TestWorkerLiveExportsRecordGuardsAndLegacyCompatibility(t *testing.T) {
 		t.Fatal("opaque Secret accepted without upload response")
 	}
 }
+
+func TestWorkerClassUpdateRecordGuards(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	now := time.Now().UTC()
+	path := RecordPath("legacy", "workers", "fixture")
+	record := Record{Schema: 18, ProfileID: "legacy", AccountID: strings.Repeat("c", 32), Provider: "workers", Name: "fixture", Ownership: "adopted", Status: "unknown", Revision: 1, Fingerprint: hash, CreatedAt: now, UpdatedAt: now,
+		Update: &WorkerUpdateState{Before: WorkerVersionSnapshot{VersionID: "v1", DeploymentID: "d1", SourceSHA256: hash, SettingsSHA256: hash}, ModuleName: "index.js", SourceSHA256: hash, SettingsSHA256: hash, StartedAt: now,
+			LiveExports: &WorkerLiveExportsState{Exports: map[string]cloudflareapi.WorkerLiveExport{"Room": {Type: "durable-object", Storage: "sqlite"}}, Namespaces: []cloudflareapi.WorkerLiveNamespace{}, AddedClasses: []cloudflareapi.WorkerDurableObjectClass{{Name: "ROOM", ClassName: "Room"}}}}}
+	data, _ := json.Marshal(record)
+	if _, err := ParseRecord(path, data); err != nil {
+		t.Fatal("new class update with no old namespace rejected", err)
+	}
+	for _, mutate := range []func(*Record){
+		func(r *Record) { r.Schema = 17 },
+		func(r *Record) { r.Update.LiveExports.AddedClasses[0].ClassName = "Other" },
+		func(r *Record) { r.Update.LiveExports.AddedClasses[0].Name = "$INVALID" },
+		func(r *Record) {
+			r.Update.LiveExports.Exports["Room"] = cloudflareapi.WorkerLiveExport{Type: "durable-object", Storage: "legacy-kv"}
+		},
+		func(r *Record) { r.Update.LiveExports.AddedClasses = nil },
+		func(r *Record) { r.Update.UploadAccepted = true },
+	} {
+		var bad Record
+		_ = json.Unmarshal(data, &bad)
+		mutate(&bad)
+		raw, _ := json.Marshal(bad)
+		if _, err := ParseRecord(path, raw); err == nil {
+			t.Fatal("invalid class-update intent accepted")
+		}
+	}
+}

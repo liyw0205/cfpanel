@@ -33,3 +33,14 @@ test('DO creation advisories surface once and unknown outcomes never imply succe
   assert.match(unknown.message, /不要重复提交/)
   assert.doesNotMatch(unknown.message, /成功/)
 })
+
+test('existing Worker class additions reserve original declarations and limit both exports and bindings', () => {
+  const row = { name: 'NEW_ROOM', className: 'NewRoom' }
+  assert.equal(validateWorkerDurableObjectClasses([row], ['ROOM'], 1, ['Room', 'default'], 2), '')
+  assert.ok(validateWorkerDurableObjectClasses([row], [], 0, ['NewRoom'], 1))
+  assert.equal(validateWorkerDurableObjectClasses([row], [], 0, [], 99), '')
+  assert.ok(validateWorkerDurableObjectClasses([row], [], 0, [], 100))
+  const advisory = createTaskFeedbackTracker().accept({ taskId: 'update', kind: 'apps.worker.update', state: 'succeeded', result: { exportsReconciliation: { warnings: [{ message: 'fixture' }] } } })
+  assert.equal(advisory.kind, 'alert')
+  assert.match(advisory.message, /日志/)
+})

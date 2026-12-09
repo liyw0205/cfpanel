@@ -64,6 +64,7 @@ type Manager struct {
 	BeforeWorkerDO          func() error
 	BeforeWorkerClasses     func() error
 	BeforeWorkerLiveExports func() error
+	BeforeWorkerClassUpdate func() error
 	BeforeResourceCreate    func() error
 	BeforeResourceInventory func() error
 	BeforeKVWrite           func() error
