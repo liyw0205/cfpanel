@@ -37,7 +37,12 @@ func TestWorkerBundleSourceProducerDelayPersistsWithoutQueueWrites(t *testing.T)
 	workerBundleLifecycle(t, true, false, true)
 }
 
-func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool) {
+func TestWorkerBundleSourceResourcesPersistWithoutResourceWrites(t *testing.T) {
+	workerBundleLifecycle(t, true, false, false, true)
+}
+
+func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resourceSource ...bool) {
+	resources := len(resourceSource) > 0 && resourceSource[0]
 	a, s, cookie, csrf := testServer(t)
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
@@ -57,6 +62,9 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool) {
 		if delayed {
 			zero := 0
 			receipt.Params.Queues = []sourcebuild.QueueParams{{Name: "JOBS", QueueName: "jobs", DeliveryDelay: &zero}}
+		}
+		if resources {
+			receipt.Params.Resources = []sourcebuild.ResourceParams{{Name: "CACHE", Type: "kv_namespace", Resource: strings.Repeat("b", 32)}}
 		}
 		return sourcebuild.Result{Receipt: receipt, Bundle: &bundle}, nil
 	}
@@ -86,6 +94,9 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool) {
 				}
 				if delayed {
 					expectedConfigSchema, expectedRecordSchema = 43, 21
+				}
+				if resources {
+					expectedConfigSchema, expectedRecordSchema = 44, 22
 				}
 				if record.BuildSource == nil || record.BuildSource.Receipt.ArtifactSHA256 != cloudflareapi.WorkerBundleHash(bundle) || record.BuildSource.TaskID != record.TaskID {
 					t.Error("source not recorded before cloud write")
@@ -209,6 +220,14 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool) {
 	if linked {
 		create["sourceBuildId"] = strings.Repeat("b", 24)
 	}
+	if resources {
+		hook := a.Apps.BeforeBuildResources
+		a.Apps.BeforeBuildResources = func() error { return fmt.Errorf("fixture source schema failure") }
+		if task := submit(base, create); task.State != "failed" || mutations != 0 {
+			t.Fatal("source schema failure reached cloud write", task)
+		}
+		a.Apps.BeforeBuildResources = hook
+	}
 	mode = "helper-drift"
 	if task := submit(base, create); task.State != "partial" || task.Result["verifyRequired"] != true {
 		t.Fatalf("auxiliary drift was reported as deployed: %+v", task)
@@ -288,8 +307,13 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool) {
 		if delayed && (record.Schema != 21 || len(record.BuildSource.Receipt.Params.Queues) != 1 || record.BuildSource.Receipt.Params.Queues[0].DeliveryDelay == nil || *record.BuildSource.Receipt.Params.Queues[0].DeliveryDelay != 0) {
 			t.Fatal("backup lost producer delay source metadata")
 		}
+		if resources && (record.Schema != 22 || len(record.BuildSource.Receipt.Params.Resources) != 1 || record.BuildSource.Receipt.Params.Resources[0].Resource != strings.Repeat("b", 32)) {
+			t.Fatal("backup lost resource source metadata")
+		}
 		cfg := a.Config()
-		if consumers {
+		if resources {
+			cfg.SchemaVersion = 43
+		} else if consumers {
 			cfg.SchemaVersion = 40
 		} else if delayed {
 			cfg.SchemaVersion = 42

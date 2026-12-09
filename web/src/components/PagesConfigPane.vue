@@ -4,7 +4,7 @@ import { Check, FileInput, Plus, RefreshCw, Save, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
-import { createPagesConfigDraft, pagesConfigChange, pagesServiceSourceDraft, validatePagesConfigDraft } from '../pagesConfig.mjs'
+import { createPagesConfigDraft, pagesConfigChange, pagesServiceSourceDraft, pagesResourceSourceDraft, validatePagesConfigDraft } from '../pagesConfig.mjs'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import type { PagesConfigDraft, PagesSnapshot } from '../appTypes'
@@ -17,6 +17,7 @@ const reading = ref(false), submitting = ref(false), pending = ref(false), faile
 const confirmation = ref(''), accepting = ref(false), acknowledged = ref(false), saved = ref(false)
 const resourcesValid = ref(true)
 const servicesValid = ref(true), sourceLoaded = ref(false), sourceError = ref('')
+const resourceSourceLoaded = ref(false), resourceSourceError = ref('')
 const resourcesBusy = ref(false)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
 const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value || resourcesBusy.value)
@@ -25,12 +26,13 @@ const env = computed(() => snapshot.value?.project?.environments[environment.val
 const editable = computed(() => record.value && ['ready', 'failed'].includes(record.value.status || '') && !record.value.pagesDomainIntent && !record.value.pagesDeleteIntent && !unresolved.value)
 const source = computed(() => record.value?.buildSource)
 const sourceServices = computed(() => source.value?.receipt.params.services || [])
+const sourceResources = computed(() => source.value?.receipt.params.resources || [])
 const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.value) || (!resourcesValid.value ? '请读取并选择当前账号的有效资源' : '') || (!servicesValid.value ? '请读取并选择当前账号的目标 Worker' : '') : '正在读取配置')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 let disposed = false
 const finished = new Set<string>(), controller = new AbortController()
 watch(() => reading.value || submitting.value || pending.value || resourcesBusy.value, value => emit('busy', value), { immediate: true })
-watch(environment, () => { confirmation.value = ''; accepting.value = false; acknowledged.value = false; sourceLoaded.value = false; sourceError.value = '' })
+watch(environment, () => { confirmation.value = ''; accepting.value = false; acknowledged.value = false; sourceLoaded.value = false; sourceError.value = ''; resourceSourceLoaded.value = false; resourceSourceError.value = '' })
 
 async function load() {
   reading.value = true
@@ -40,6 +42,7 @@ async function load() {
     snapshot.value = { ...result, project: result.project || snapshot.value?.project }
     if (result.project) {
       sourceLoaded.value = false; sourceError.value = ''
+      resourceSourceLoaded.value = false; resourceSourceError.value = ''
       for (const [key, value] of Object.entries(result.project.environments)) drafts.value[key] = createPagesConfigDraft(value)
     }
   } catch (cause) { if (!disposed) { failed.value = true; reportError(cause) } }
@@ -81,6 +84,14 @@ function loadSourceServices() {
     sourceLoaded.value = true; confirmation.value = ''; saved.value = false
   } catch (cause) { sourceError.value = cause instanceof Error ? cause.message : '源码服务配置未载入' }
 }
+function loadSourceResources() {
+  if (busy.value || !editable.value || !source.value || !env.value || !draft.value) return
+  resourceSourceError.value = ''
+  try {
+    drafts.value[environment.value] = pagesResourceSourceDraft(draft.value, env.value, source.value, environment.value)
+    resourceSourceLoaded.value = true; confirmation.value = ''; saved.value = false
+  } catch (cause) { resourceSourceError.value = cause instanceof Error ? cause.message : '源码资源配置未载入' }
+}
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) void finish(result) })
 onMounted(async () => { await load(); if (snapshot.value?.cacheMiss) void start('refresh', true) })
 onUnmounted(() => { disposed = true; controller.abort(); for (const value of Object.values(drafts.value)) for (const row of value.variables) row.value = ''; emit('busy', false) })
@@ -111,6 +122,13 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
         <p v-else class="pages-variable-value meta">{{ row.action === 'delete' ? '将删除此变量' : row.type === 'plain_text' ? row.value : row.type === 'secret_text' ? 'Secret 原值不可读取' : '扩展变量保持原样' }}</p>
       </div>
       <p v-if="!draft.variables.length" class="meta">没有环境变量</p>
+      <div v-if="sourceResources.length" class="form-stack">
+        <div class="section-title"><h3 class="subsection-title">源码资源配置</h3><button type="button" class="quiet" :disabled="busy || !editable || env.wranglerManaged || source?.environment !== environment" @click="loadSourceResources"><FileInput :size="17"/>载入源码资源草稿</button></div>
+        <p class="meta">{{ source?.environment === 'production' ? '生产' : '预览' }} · {{ source?.receipt.params.config || '默认配置' }} / {{ source?.receipt.params.environment || '默认' }}</p>
+        <p v-for="item in sourceResources" :key="item.name" class="meta mono">{{ item.name }} · {{ item.type }} → {{ item.resource }}{{ item.jurisdiction ? ` · ${item.jurisdiction}` : '' }}</p>
+        <p v-if="resourceSourceError" class="notice" role="status">{{ resourceSourceError }}</p>
+        <p v-else-if="resourceSourceLoaded" class="meta" role="status">源码资源草稿已载入，尚未保存。</p>
+      </div>
       <WorkerResourceBindings v-model="draft.resources" :account-id="accountId" :tasks="tasks" provider="pages" :disabled="busy || !editable || env.wranglerManaged" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
       <div v-if="sourceServices.length" class="form-stack">
         <div class="section-title"><h3 class="subsection-title">源码服务配置</h3><button type="button" class="quiet" :disabled="busy || !editable || env.wranglerManaged || source?.environment !== environment" @click="loadSourceServices"><FileInput :size="17"/>载入源码服务草稿</button></div>

@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.65.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.66.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -393,6 +393,8 @@ GraphQL 数据或权限错误及上游 HTTP 403 返回 `worker_analytics_unavail
 
 Worker 和 Pages 参数可增加 `services: [{ name, service, entrypoint? }]`，最多100项；名称、目标及入口规则与服务部署接口相同，名称不能重复或与 Worker Assets 绑定冲突。识别器将 Wrangler `services` 的 `binding` 转为 `name`；命名环境不继承顶层服务，目标环境必须填写完整 Worker 名称。非数组、非法值、旧式 `environment` 或未知字段列入 `blocked`，不丢弃字段后继续构建。Pages 构建重读可信源码中的服务，覆盖客户端服务参数。构建回执保留服务默认值，服务不参与代码/Assets/Pages 产物摘要，也不表示已部署。Worker 前端明确勾选后合并为原新建 `bindings` 或更新 `services`；Pages 部署只保存来源，随后在匹配部署环境的配置页明确载入服务草稿，另行确认保存，不随构建、上传、刷新或备份恢复写云端服务。两者均保留未列出的绑定，冲突时整套草稿不变。
 
+Worker 和 Pages 参数及回执可包含 `resources: [{ name, type, resource, jurisdiction? }]`，type 为 `kv_namespace`、`d1`、`r2_bucket`。识别对应 Wrangler 的 `binding` 与 `id`、`database_id`、`bucket_name`，仅 R2 使用 jurisdiction。名称必须有效且不重复，与服务、队列生产者、Assets 合计最多100项，不得同名；未知资源字段、null、无效引用或缺少生产资源标识列入 blocked。命名环境不继承顶层三类资源；preview 标识、remote、D1 迁移参数和创建区域只列入 review，不自动创建资源或执行迁移。Build 重读可信源码并覆盖客户端资源参数，资源不参与产物摘要。Worker 明确勾选后转换为原部署资源参数；Pages 在来源匹配环境明确载入配置草稿，另行确认保存，不随构建、部署或恢复自动配置。
+
 `updates` 返回原 `origin`、`attemptedAt`、成功结果时间 `checkedAt`、`nextCheckAt`、手动最早重试 `retryAfter`、`candidates` 和 `noRelease`。候选为原 ref（原 ref 是完整 SHA 时改查默认分支）及最新正式 Release，各含 `kind/ref/commit/comparison/aheadBy/behindBy`，发布候选另含 `name/body/bodyTruncated/publishedAt`。`comparison` 是 GitHub commit 比较的 `ahead/behind/identical/diverged`，不按版本字符串判断新旧；无法比较的候选含 `error`，不能当作已最新。全局请求失败返回 `error` 并保留上次成功结果及其 `checkedAt`；没有历史结果时省略 `checkedAt`。
 
 上游检查只访问 GitHub 公共 API，不附 Token/Cookie、不跟随重定向、不下载源码或补丁。正式 Release 的 404 表示暂无发布；仓库、ref、基准提交不可读和限流分别保留未知状态。成功缓存六小时，手动至少间隔一分钟，失败至少五分钟；403/429 遵循限流响应头并对所有来源冷却。本机进程最多缓存 128 个来源、两路检查、每小时最多 48 次上游 HTTP 请求，单次检查限 45 秒。浏览器保留最近 24 个来源结果，不包含 Secret、源码或部署权限；结果不是线上版本证明，后续仍通过原构建和部署接口明确提交。检查缓存不改变配置格式或配置备份。
@@ -410,6 +412,8 @@ Worker 新建/更新及 Pages `/deploy` 请求可附带 `sourceBuildId`。后端
 普通来源首次保存升级 config schema 26 / Worker record 11 / Pages record 17，完整 Worker + Assets 来源使用 config schema 27 / Worker record 12，纳入配置 ZIP 和更新关键文件保护。ZIP 只保存元数据，不含源码、静态资源或构建产物缓存，不自动重建或部署；旧 schema 备份携带新来源时拒绝。非法或陈旧关联为 `409 build_source_changed`；GitHub 上游错误为 `github_source_unavailable`（异步任务错误保留在日志）。
 
 带非空服务默认值的 Worker 构建来源首次保存使用 config schema 33 / Worker record 14，Pages 使用 config schema 42 / Pages record 18；与其他变更组合时取较新格式，不降级。空/省略服务继续兼容旧来源记录及 Pages record17；旧 config32 携带 Worker14、旧 config41 携带 Pages18 备份拒绝。
+
+带非空资源默认值的来源首次保存使用 config44 / Worker22 / Pages19，空或省略资源不升级原来源记录。旧 config43 携带新格式备份、旧 Worker/Pages 记录携带非空资源来源拒绝；恢复保留完整来源而不写云资源，实际部署仍按当前账号核验引用。
 
 `apps.source.build` 任务归应用日志。阶段为 `checking_source_build`、`building_source_container`、`validating_build_artifact`；使用 `POST /api/tasks/{taskId}/cancel` 取消。结果含 `deployed: false`、`sourceBuild` 回执、最多 64 KiB 的 `buildLog`（超限附截断标记），成功增加 `artifactReady: true`。回执记录源码摘要/参数、实际镜像 ID、Wrangler 版本、产物摘要和待核对清单，不在任务 JSON 中保存完整产物。成功/失败/取消日志先遮罩已知 Secret 及 JSON/URL/Base64/hex 常见编码，再裁剪；产物文件名或内容检测到这些值时构建失败，不缓存或部署。任意源码自行变换/外传密钥不能靠遮罩彻底阻止，仍须信任构建代码，不要在源码或命令中填写凭据。
 

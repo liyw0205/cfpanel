@@ -10,7 +10,7 @@ const SourceBuildDialog = defineAsyncComponent(() => import('./SourceBuildDialog
 import { encodeBytes, guessModuleType, maxBundleSize, maxModules, moduleSize, textContent, validateBundle } from '../workerBundle.mjs'
 
 const props = defineProps<{ modelValue: WorkerBundle; disabled?: boolean; tasks?: Task[]; initialGitHub?: GitHubSelection }>()
-const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean]; changed: [task?: Task, message?: string]; built: [result: SourceBuildResult, includeServices: boolean, includeQueues: boolean] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: WorkerBundle]; busy: [value: boolean]; changed: [task?: Task, message?: string]; built: [result: SourceBuildResult, includeServices: boolean, includeQueues: boolean, includeResources: boolean] }>()
 const building = ref(!!props.initialGitHub)
 const files = ref<HTMLInputElement>(), folder = ref<HTMLInputElement>(), archive = ref<HTMLInputElement>()
 const loading = ref(false), error = ref(''), selected = ref(props.modelValue.mainModule)
@@ -101,7 +101,7 @@ function add() {
     <label v-if="selectedModule && ['esm', 'commonjs', 'text'].includes(selectedModule.type)">{{ selectedModule.name }}<textarea :value="content" :disabled="blocked" rows="12" class="mono worker-source" spellcheck="false" autocomplete="off" @input="edit"></textarea></label>
     <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
     <p v-else-if="modelValue.modules.length && validation" class="notice" role="status">{{ validation }}</p>
-    <SourceBuildDialog v-if="building" target="workers" :initial-git-hub="initialGitHub" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="(result, includeServices, includeQueues) => emit('built', result, includeServices, includeQueues)"/>
+    <SourceBuildDialog v-if="building" target="workers" :initial-git-hub="initialGitHub" :tasks="tasks || []" :disabled="disabled" @close="building = false" @busy="emit('busy', $event)" @changed="(task, message) => emit('changed', task, message)" @built="(result, includeServices, includeQueues, includeResources) => emit('built', result, includeServices, includeQueues, includeResources)"/>
   </div>
 </template>
 

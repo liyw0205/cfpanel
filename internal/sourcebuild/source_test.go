@@ -52,7 +52,7 @@ func TestSourceConfigurationFormatsAndExplicitEnvironment(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, err := inspect(files, Params{SourceID: strings.Repeat("a", 64), Root: "repo", Config: "wrangler." + format, Environment: "staging", Target: "workers"})
-			if err != nil || result.Params.Entry != "src/staging.ts" || result.Params.Command != "npm run staging" || !result.Params.Install || len(result.Review) != 2 || !slicesContains(result.Review, "kv_namespaces") || !slicesContains(result.Review, "vars") {
+			if err != nil || result.Params.Entry != "src/staging.ts" || result.Params.Command != "npm run staging" || !result.Params.Install || len(result.Review) != 1 || !slicesContains(result.Review, "vars") || len(result.Params.Resources) != 0 || len(result.Blocked) != 0 {
 				t.Fatalf("inspection: %+v %v", result, err)
 			}
 			var canonical map[string]any

@@ -3,9 +3,10 @@ import type { QueueConsumerSettings } from './queueTypes'
 
 export type SourceBuildAssets = { directory: string; binding: string; config: WorkerAssets['config'] }
 export type SourceBuildService = { name: string; service: string; entrypoint?: string }
+export type SourceBuildResource = { name: string; type: 'kv_namespace' | 'd1' | 'r2_bucket'; resource: string; jurisdiction?: string }
 export type SourceBuildQueue = { name: string; queueName: string; deliveryDelay?: number }
 export type SourceBuildQueueConsumer = { queueName: string; deadLetterQueue?: string; settings: QueueConsumerSettings }
-export type SourceBuildParams = { sourceId: string; target: 'workers' | 'pages'; root: string; config: string; environment: string; command: string; install: boolean; entry: string; output: string; compatibilityDate: string; compatibilityFlags: string[]; assets?: SourceBuildAssets; services?: SourceBuildService[]; queues?: SourceBuildQueue[]; queueConsumers?: SourceBuildQueueConsumer[] }
+export type SourceBuildParams = { sourceId: string; target: 'workers' | 'pages'; root: string; config: string; environment: string; command: string; install: boolean; entry: string; output: string; compatibilityDate: string; compatibilityFlags: string[]; assets?: SourceBuildAssets; services?: SourceBuildService[]; queues?: SourceBuildQueue[]; queueConsumers?: SourceBuildQueueConsumer[]; resources?: SourceBuildResource[] }
 export type SourceBuildSecret = { name: string; value: string }
 export type SourceOrigin = { type: 'zip' | 'github'; repository?: string; ref?: string; commit?: string }
 export type GitHubSource = { type: 'github'; repository: string; ref: string; commit: string }

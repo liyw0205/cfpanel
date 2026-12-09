@@ -58,6 +58,7 @@ type Params struct {
 	Services           []ServiceParams       `json:"services,omitempty"`
 	Queues             []QueueParams         `json:"queues,omitempty"`
 	QueueConsumers     []QueueConsumerParams `json:"queueConsumers,omitempty"`
+	Resources          []ResourceParams      `json:"resources,omitempty"`
 }
 type Inspection struct {
 	Params       Params          `json:"params"`
@@ -211,6 +212,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 		}
 		delete(selected, "services")
 		delete(selected, "queues")
+		delete(selected, "kv_namespaces")
+		delete(selected, "d1_databases")
+		delete(selected, "r2_buckets")
 		for key, value := range env {
 			selected[key] = value
 		}
@@ -219,8 +223,14 @@ func inspect(files []File, params Params) (Inspection, error) {
 	result.Params.Services = nil
 	result.Params.Queues = nil
 	result.Params.QueueConsumers = nil
+	resources, resourceReview, resourceBlocked := inspectResources(selected)
+	result.Params.Resources = resources
+	result.Review = append(result.Review, resourceReview...)
+	result.Blocked = append(result.Blocked, resourceBlocked...)
 	if value, exists := selected["services"]; exists {
-		result.Params.Services, result.Blocked = inspectServices(value)
+		services, blocked := inspectServices(value)
+		result.Params.Services = services
+		result.Blocked = append(result.Blocked, blocked...)
 	}
 	if params.Target == "workers" {
 		if value, exists := selected["queues"]; exists {
@@ -275,6 +285,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 	known := map[string]bool{"$schema": true, "name": true, "main": true, "compatibility_date": true, "compatibility_flags": true, "build": true, "pages_build_output_dir": true, "env": true, "tsconfig": true, "rules": true, "minify": true, "define": true, "alias": true, "no_bundle": true, "find_additional_modules": true, "base_dir": true, "upload_source_maps": true, "keep_names": true, "assets": params.Target == "workers"}
 	known["services"] = true
 	known["queues"] = params.Target == "workers"
+	for _, key := range []string{"kv_namespaces", "d1_databases", "r2_buckets"} {
+		known[key] = true
+	}
 	for key := range selected {
 		if !known[key] {
 			result.Review = append(result.Review, key+"：未自动应用到部署配置，请在部署前单独核对")
@@ -294,6 +307,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 	if params.Target == "workers" && selected["pages_build_output_dir"] != nil {
 		result.Blocked = append(result.Blocked, "这是 Pages 配置，请从 Pages 产物入口构建")
 	}
+	if !validResources(result.Params.Resources, result.Params.Services, result.Params.Queues, result.Params.Assets) {
+		result.Blocked = append(result.Blocked, "源码资源与其他绑定名称冲突或超过数量限制")
+	}
 	if params.Target == "pages" && (slices.ContainsFunc(files, func(file File) bool {
 		return strings.HasPrefix(file.Name, path.Join(params.Root, "functions")+"/") || strings.HasPrefix(file.Name, path.Join(params.Root, result.Params.Output, "_worker.js"))
 	})) {
@@ -310,6 +326,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 }
 
 func validateParams(params Params) error {
+	if !validResources(params.Resources, params.Services, params.Queues, params.Assets) {
+		return ErrInput
+	}
 	if len(params.QueueConsumers) > 0 && params.Target != "workers" || !validQueueConsumers(params.QueueConsumers) {
 		return ErrInput
 	}

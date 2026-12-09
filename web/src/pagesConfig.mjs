@@ -1,4 +1,5 @@
 import { validWorkerService, workerServiceBuildDraft, workerServiceChanges } from './workerServices.mjs'
+import { workerResourceBuildDraft } from './workerResourceSource.mjs'
 
 export function createPagesConfigDraft(env) {
   return {
@@ -68,4 +69,14 @@ export function pagesServiceSourceDraft(draft, env, source, environment) {
   const serviceNames = new Set((env.services || []).map(item => item.name))
   const reserved = [...draft.variables, ...draft.resources].map(row => row.name.trim()).concat((env.bindingNames || []).filter(name => !serviceNames.has(name)))
   return { ...draft, services: workerServiceBuildDraft(draft.services || [], services, reserved) }
+}
+
+export function pagesResourceSourceDraft(draft, env, source, environment) {
+  if (env.wranglerManaged) throw new Error('Wrangler 管理的环境不能从面板覆盖资源绑定')
+  if (source?.receipt?.params?.target !== 'pages' || source.environment !== environment) throw new Error('源码部署尝试与当前配置环境不一致')
+  const resources = source.receipt.params.resources || []
+  if (!resources.length) throw new Error('此源码来源没有资源配置')
+  const resourceNames = new Set((env.resources || []).map(item => item.name))
+  const reserved = [...draft.variables, ...(draft.services || [])].map(row => row.name.trim()).concat((env.bindingNames || []).filter(name => !resourceNames.has(name)))
+  return { ...draft, resources: workerResourceBuildDraft(draft.resources, resources, reserved) }
 }

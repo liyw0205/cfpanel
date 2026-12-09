@@ -13,6 +13,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [Worker Durable Objects](usage.md#worker-durable-objects)：新 Worker 的 SQLite 类创建、已有导出声明保留、命名空间绑定及数据保护。
 - [GitHub 上游更新](usage.md#github-上游更新)：关联来源自动检查、结果缓存、发布说明和固定提交构建入口。
 - [云端资源管理](usage.md#云端资源管理)：KV/D1/R2 归属记录、已有资源关联、共享引用扫描及独立安全删除。
+- [源码资源绑定](usage.md#源码资源绑定)：Wrangler KV/D1/R2 识别、Worker 明确载入及 Pages 对应环境保存。
 - [R2 对象浏览与导出](usage.md#r2-对象浏览与导出)：前缀分页、元数据、原始下载与独立 ZIP 导出。
 - [R2 对象写入与迁移](usage.md#r2-对象写入与迁移)：上传、覆盖、删除、ZIP 导入和中断后继续。
 - [KV 内容浏览与导出](usage.md#kv-内容浏览与导出)：键列表、前缀筛选、原始值下载和独立 ZIP 导出。
@@ -33,6 +34,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
 - [Cloudflare Queues](usage.md#cloudflare-queues)：队列生命周期、Worker/HTTP 消费者配置与解除、只读恢复、生产者绑定及源码草稿。
+- [v0.66.0 更新日志](releases/v0.66.0.md)：源码资源绑定明确草稿、环境隔离及来源备份保护。
 - [v0.65.0 更新日志](releases/v0.65.0.md)：Worker 队列生产者延迟覆盖、历史与源码草稿及只读核验。
 - [v0.64.0 更新日志](releases/v0.64.0.md)：Pages 服务绑定、源码配置明确载入及备份格式保护。
 - [v0.63.0 更新日志](releases/v0.63.0.md)：Wrangler 消费者识别、Worker 消费队列入口及明确载入草稿。

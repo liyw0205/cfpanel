@@ -10,3 +10,4 @@ export function pagesConfigChange(draft: PagesConfigDraft, environment: string):
 }
 export function validatePagesConfigDraft(draft: PagesConfigDraft): string
 export function pagesServiceSourceDraft(draft: PagesConfigDraft, env: PagesProject['environments'][string], source: AppBuildSource, environment: string): PagesConfigDraft
+export function pagesResourceSourceDraft(draft: PagesConfigDraft, env: PagesProject['environments'][string], source: AppBuildSource, environment: string): PagesConfigDraft

@@ -86,6 +86,14 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.Provider == "pages" && len(record.BuildSource.Receipt.Params.Services) > 0 {
 		record.Schema = max(record.Schema, 18)
 	}
+	if len(record.BuildSource.Receipt.Params.Resources) > 0 {
+		if record.Provider == "workers" {
+			record.Schema = max(record.Schema, 22)
+		}
+		if record.Provider == "pages" {
+			record.Schema = max(record.Schema, 19)
+		}
+	}
 	data, err := json.Marshal(record)
 	if err != nil || len(data) > 64<<10 || !validBuildSource(record.BuildSource, record.Provider) {
 		return ErrBuildSource
@@ -117,6 +125,11 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	}
 	if record.Provider == "pages" && len(record.BuildSource.Receipt.Params.Services) > 0 && m.BeforePagesServices != nil {
 		if err := m.BeforePagesServices(); err != nil {
+			return err
+		}
+	}
+	if len(record.BuildSource.Receipt.Params.Resources) > 0 && m.BeforeBuildResources != nil {
+		if err := m.BeforeBuildResources(); err != nil {
 			return err
 		}
 	}

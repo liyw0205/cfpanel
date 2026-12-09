@@ -204,6 +204,7 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 		return nil, err
 	}
 	params.QueueConsumers = inspection.Params.QueueConsumers
+	params.Resources = inspection.Params.Resources
 	if params.Target == "workers" {
 		params.Queues = inspection.Params.Queues
 	}

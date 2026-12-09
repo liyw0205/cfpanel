@@ -101,12 +101,13 @@ function openBundle() {
   sourceMode.value = 'bundle'
 }
 
-function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false) {
+function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false) {
   try {
-    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, bindings: [...bindings.value, ...resources.value, ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...newClasses.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...extensions.value], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name }, includeQueues)
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, bindings: [...bindings.value, ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...newClasses.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...extensions.value], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name }, includeQueues, includeResources)
     bundle.value = draft.bundle
     services.value = draft.services
     queues.value = draft.queues
+    resources.value = draft.resources
     if (draft.assets) assets.value = draft.assets
     buildReceipt.value = draft.receipt
     editCompatibility.value = true

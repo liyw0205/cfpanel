@@ -30,7 +30,10 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 	}
 }
 
-func pagesLifecycle(t *testing.T, linked, services bool) {
+func TestPagesSourceResourcesDeploymentAndBackup(t *testing.T) { pagesLifecycle(t, true, false, true) }
+
+func pagesLifecycle(t *testing.T, linked, services bool, resourceSource ...bool) {
+	resources := len(resourceSource) > 0 && resourceSource[0]
 	a, s, cookie, csrf := testServer(t)
 	accountID, name := strings.Repeat("a", 32), "fixture"
 	base := "/api/apps/accounts/legacy/pages/" + name
@@ -49,6 +52,9 @@ func pagesLifecycle(t *testing.T, linked, services bool) {
 		receipt := buildReceiptFixture("pages", cloudflareapi.PagesArtifactHash(artifact))
 		if services {
 			receipt.Params.Services = []sourcebuild.ServiceParams{{Name: "API", Service: "api", Entrypoint: "Api"}}
+		}
+		if resources {
+			receipt.Params.Resources = []sourcebuild.ResourceParams{{Name: "CACHE", Type: "kv_namespace", Resource: strings.Repeat("b", 32)}}
 		}
 		return sourcebuild.Result{Receipt: receipt, Artifact: &artifact}, nil
 	}
@@ -136,6 +142,9 @@ func pagesLifecycle(t *testing.T, linked, services bool) {
 			schema, configSchema := 17, 26
 			if services {
 				schema, configSchema = 18, 42
+			}
+			if resources {
+				schema, configSchema = 19, 44
 			}
 			if linked && (record.BuildSource == nil || record.BuildSource.TaskID != record.TaskID || record.BuildSource.Environment != record.Pages.Environment || record.Schema != schema || a.Config().SchemaVersion != configSchema) {
 				t.Error("Pages source not recorded before cloud write")
@@ -366,6 +375,22 @@ func pagesLifecycle(t *testing.T, linked, services bool) {
 			t.Fatal("old Pages record accepted service source")
 		}
 	}
+	if resources {
+		cfg := a.Config()
+		cfg.SchemaVersion = 43
+		files["config.json"], _ = json.Marshal(cfg)
+		old, _ := backup.Pack(files, "v0.65.0")
+		if _, err := a.ValidateBackup(old); err == nil {
+			t.Fatal("resource source accepted before schema 44")
+		}
+		snapshot, _ = a.Apps.CachedPages("legacy", name)
+		oldRecord := *snapshot.Record
+		oldRecord.Schema = 18
+		encoded, _ := json.Marshal(oldRecord)
+		if _, err := apps.ParseRecord(recordPath, encoded); err == nil {
+			t.Fatal("old Pages record accepted resource source")
+		}
+	}
 	cfg := a.Config()
 	cfg.SchemaVersion = 11
 	old, _ := json.Marshal(cfg)
@@ -392,6 +417,9 @@ func pagesLifecycle(t *testing.T, linked, services bool) {
 	}
 	if linked && (snapshot.Record.BuildSource == nil || snapshot.Record.BuildSource.Receipt.Origin.Commit != strings.Repeat("c", 40)) {
 		t.Fatal("source not restored with backup")
+	}
+	if resources && (snapshot.Record.Schema != 19 || a.Config().SchemaVersion != 44 || len(snapshot.Record.BuildSource.Receipt.Params.Resources) != 1 || snapshot.Record.BuildSource.Receipt.Params.Resources[0].Resource != strings.Repeat("b", 32)) {
+		t.Fatal("Pages resource source defaults not restored")
 	}
 	if services {
 		defaults := snapshot.Record.BuildSource.Receipt.Params.Services

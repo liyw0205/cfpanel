@@ -64,12 +64,13 @@ async function loadFile(event: Event) {
 }
 
 function addBinding() { bindings.value.push({ name: '', type: 'plain_text', value: '' }) }
-function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false) {
+function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false) {
   try {
-    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, bindings: [...bindings.value, ...resources.value, ...classes.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' }))], assetsBinding: assets.value?.binding }, includeQueues)
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, bindings: [...bindings.value, ...classes.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' }))], assetsBinding: assets.value?.binding }, includeQueues, includeResources)
     bundle.value = draft.bundle
     services.value = draft.services
     queues.value = draft.queues
+    resources.value = draft.resources
     if (draft.assets) assets.value = draft.assets
     buildReceipt.value = draft.receipt
     compatibilityDate.value = draft.receipt.params.compatibilityDate
