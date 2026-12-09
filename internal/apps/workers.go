@@ -47,6 +47,7 @@ type Record struct {
 	Intent            *WorkerIntent        `json:"intent,omitempty"`
 	DomainIntent      *WorkerDomainIntent  `json:"domainIntent,omitempty"`
 	AccessIntent      *WorkerAccessIntent  `json:"accessIntent,omitempty"`
+	CronIntent        *WorkerCronIntent    `json:"cronIntent,omitempty"`
 	DeleteIntent      *WorkerDeleteIntent  `json:"deleteIntent,omitempty"`
 	Update            *WorkerUpdateState   `json:"update,omitempty"`
 	Rollback          *WorkerRollbackState `json:"rollback,omitempty"`
@@ -109,6 +110,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	status := record.Status
+	if record.BuildSource != nil && record.BuildSource.Receipt.Params.CronTriggers != nil && record.Schema < 25 {
+		return Record{}, ErrRecord
+	}
 	if record.BuildSource != nil && (record.Schema < 11 || !validBuildSource(record.BuildSource, "workers")) {
 		return Record{}, ErrRecord
 	}
@@ -139,7 +143,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 24) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 25) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -193,6 +197,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.DomainIntent != nil && (record.Schema < 2 || status != "ready" || !validDomainIntent(record.DomainIntent)) {
+		return Record{}, ErrRecord
+	}
+	if record.CronIntent != nil && (record.Schema < 25 || status != "ready" || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil || rollbackPending(&record) || !validCronIntent(record.CronIntent)) {
 		return Record{}, ErrRecord
 	}
 	if record.AccessIntent != nil && (record.Schema < 6 || status != "ready" || record.DomainIntent != nil || !validAccessIntent(record.AccessIntent)) {
@@ -370,6 +377,9 @@ func (m *Manager) ForgetWorker(ctx context.Context, id, name string, revision in
 	}
 	if rollbackPending(record) {
 		return ErrRollbackPending
+	}
+	if record.CronIntent != nil {
+		return ErrCronPending
 	}
 	if record.DomainIntent != nil {
 		return ErrDomainPending
@@ -561,6 +571,9 @@ func (m *Manager) AdoptWorker(ctx context.Context, id, name, fingerprint string)
 		}
 		if previous != nil && previous.DeleteIntent != nil {
 			return ErrDeletePending
+		}
+		if previous != nil && previous.CronIntent != nil {
+			return ErrCronPending
 		}
 		if rollbackPending(previous) {
 			return ErrRollbackPending
@@ -1013,6 +1026,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 25 && m.BeforeWorkerCrons != nil {
+			if err := m.BeforeWorkerCrons(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -1229,6 +1247,11 @@ func workerMatchesIntent(worker cloudflareapi.Worker, intent *WorkerIntent) bool
 
 func (m *Manager) clearWorkersLocked(id string) {
 	delete(m.zones, id)
+	for key := range m.crons {
+		if strings.HasPrefix(key, id+":") {
+			delete(m.crons, key)
+		}
+	}
 	for key := range m.deletions {
 		if strings.HasPrefix(key, id+":") {
 			delete(m.deletions, key)

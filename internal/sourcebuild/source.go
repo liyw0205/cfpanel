@@ -61,6 +61,7 @@ type Params struct {
 	Resources          []ResourceParams      `json:"resources,omitempty"`
 	Variables          []VariableInfo        `json:"variables,omitempty"`
 	DurableObjects     []DurableObjectParams `json:"durableObjects,omitempty"`
+	CronTriggers       *CronParams           `json:"cronTriggers,omitempty"`
 }
 type Inspection struct {
 	Params       Params          `json:"params"`
@@ -234,6 +235,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 	result.Params.Queues = nil
 	result.Params.QueueConsumers = nil
 	result.Params.DurableObjects = nil
+	result.Params.CronTriggers = nil
 	variables, variableBlocked := inspectVariables(selected)
 	result.Variables = variables
 	result.Params.Variables, _ = variableInfos(variables)
@@ -248,6 +250,11 @@ func inspect(files []File, params Params) (Inspection, error) {
 		result.Blocked = append(result.Blocked, blocked...)
 	}
 	if params.Target == "workers" {
+		if value, exists := selected["triggers"]; exists {
+			crons, blocked := inspectCrons(value)
+			result.Params.CronTriggers = crons
+			result.Blocked = append(result.Blocked, blocked...)
+		}
 		if value, exists := selected["durable_objects"]; exists {
 			bindings, review, blocked := inspectDurableObjects(value)
 			result.Params.DurableObjects = bindings
@@ -308,6 +315,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 	known["vars"] = true
 	known["queues"] = params.Target == "workers"
 	known["durable_objects"] = params.Target == "workers"
+	known["triggers"] = params.Target == "workers"
 	for _, key := range []string{"kv_namespaces", "d1_databases", "r2_buckets"} {
 		known[key] = true
 	}
@@ -358,6 +366,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 }
 
 func validateParams(params Params) error {
+	if !validCrons(params) {
+		return ErrInput
+	}
 	if !validDurableObjects(params) {
 		return ErrInput
 	}

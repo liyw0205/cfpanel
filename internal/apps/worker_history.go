@@ -22,20 +22,21 @@ const maxWorkerSnapshotSize = 32 << 20
 var ErrWorkerHistory = errors.New("Worker 历史快照无法保存或读取，请检查本机存储；未提交新的远端修改")
 
 type WorkerHistoryEntry struct {
-	Purpose        string    `json:"purpose,omitempty"`
-	ID             string    `json:"id"`
-	AccountID      string    `json:"accountId"`
-	Name           string    `json:"name"`
-	CreatedAt      time.Time `json:"createdAt"`
-	VersionID      string    `json:"versionId"`
-	DeploymentID   string    `json:"deploymentId"`
-	Fingerprint    string    `json:"fingerprint"`
-	BundleSHA256   string    `json:"bundleSha256"`
-	SettingsSHA256 string    `json:"settingsSha256"`
-	ModuleCount    int       `json:"moduleCount"`
-	HasAssets      bool      `json:"hasAssets"`
-	Size           int       `json:"size"`
-	SHA256         string    `json:"sha256"`
+	Purpose         string    `json:"purpose,omitempty"`
+	ID              string    `json:"id"`
+	AccountID       string    `json:"accountId"`
+	Name            string    `json:"name"`
+	CreatedAt       time.Time `json:"createdAt"`
+	VersionID       string    `json:"versionId"`
+	DeploymentID    string    `json:"deploymentId"`
+	Fingerprint     string    `json:"fingerprint"`
+	BundleSHA256    string    `json:"bundleSha256"`
+	SettingsSHA256  string    `json:"settingsSha256"`
+	ModuleCount     int       `json:"moduleCount"`
+	HasAssets       bool      `json:"hasAssets"`
+	HasCronSnapshot bool      `json:"hasCronSnapshot,omitempty"`
+	Size            int       `json:"size"`
+	SHA256          string    `json:"sha256"`
 }
 
 type WorkerHistoryDocument struct {
@@ -47,6 +48,7 @@ type WorkerHistoryDocument struct {
 	Settings   json.RawMessage                    `json:"settings"`
 	ScriptType string                             `json:"scriptType,omitempty"`
 	Deletion   *cloudflareapi.WorkerDeletePreview `json:"deletion,omitempty"`
+	Crons      *[]string                          `json:"crons,omitempty"`
 }
 
 type WorkerHistoryDetail struct {
@@ -94,18 +96,31 @@ func workerHistoryRoot(accountID, name string) string {
 	return fmt.Sprintf("worker-history/%x", sha256.Sum256([]byte(accountID+":"+name)))
 }
 
+func validWorkerHistoryPurpose(item WorkerHistoryEntry, schema int) bool {
+	switch item.Purpose {
+	case "":
+		return !item.HasCronSnapshot && cloudflareapi.ValidWorkerVersionID(item.VersionID) && cloudflareapi.ValidWorkerVersionID(item.DeploymentID)
+	case "delete":
+		return schema >= 2 && !item.HasCronSnapshot && item.VersionID == "" && item.DeploymentID == ""
+	case "cron":
+		return schema >= 3 && item.HasCronSnapshot && item.VersionID == "" && item.DeploymentID == ""
+	default:
+		return false
+	}
+}
+
 func readWorkerHistoryIndex(s *store.Store, root string) (workerHistoryIndex, error) {
 	index := workerHistoryIndex{Schema: 1, Items: []WorkerHistoryEntry{}}
 	data, err := s.Read(root+"/index.json", 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		return index, nil
 	}
-	if err != nil || json.Unmarshal(data, &index) != nil || index.Schema != 1 && index.Schema != 2 || len(index.Items) > WorkerHistoryLimit {
+	if err != nil || json.Unmarshal(data, &index) != nil || index.Schema != 1 && index.Schema != 2 && index.Schema != 3 || len(index.Items) > WorkerHistoryLimit {
 		return index, ErrWorkerHistory
 	}
 	seen := map[string]bool{}
 	for _, item := range index.Items {
-		if !taskIDPattern.MatchString(item.ID) || seen[item.ID] || !cloudflareapi.ValidAccountID(item.AccountID) || !cloudflareapi.ValidWorkerName(item.Name) || root != workerHistoryRoot(item.AccountID, item.Name) || item.CreatedAt.IsZero() || item.Purpose != "" && item.Purpose != "delete" || item.Purpose == "delete" && (index.Schema < 2 || item.VersionID != "" || item.DeploymentID != "") || item.Purpose == "" && (!cloudflareapi.ValidWorkerVersionID(item.VersionID) || !cloudflareapi.ValidWorkerVersionID(item.DeploymentID)) || !ValidFingerprint(item.Fingerprint) || !ValidFingerprint(item.BundleSHA256) || !ValidFingerprint(item.SettingsSHA256) || !ValidFingerprint(item.SHA256) || item.ModuleCount < 1 || item.ModuleCount > 128 || item.Size < 1 || item.Size > maxWorkerSnapshotSize {
+		if !validWorkerHistoryPurpose(item, index.Schema) || !taskIDPattern.MatchString(item.ID) || seen[item.ID] || !cloudflareapi.ValidAccountID(item.AccountID) || !cloudflareapi.ValidWorkerName(item.Name) || root != workerHistoryRoot(item.AccountID, item.Name) || item.CreatedAt.IsZero() || !ValidFingerprint(item.Fingerprint) || !ValidFingerprint(item.BundleSHA256) || !ValidFingerprint(item.SettingsSHA256) || !ValidFingerprint(item.SHA256) || item.ModuleCount < 1 || item.ModuleCount > 128 || item.Size < 1 || item.Size > maxWorkerSnapshotSize {
 			return index, ErrWorkerHistory
 		}
 		seen[item.ID] = true
@@ -181,10 +196,19 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
 		var document WorkerHistoryDocument
-		if json.Unmarshal(data, &document) != nil || document.Schema != 1 && document.Schema != 2 || document.ID != entry.ID || document.AccountID != entry.AccountID || document.Name != name || cloudflareapi.ValidateWorkerBundle(document.Bundle) != nil || cloudflareapi.WorkerBundleHash(document.Bundle) != entry.BundleSHA256 || len(document.Bundle.Modules) != entry.ModuleCount || entry.Purpose == "delete" && (document.Schema != 2 || document.Deletion == nil || document.ScriptType != "modules" && document.ScriptType != "service_worker" || document.Deletion.Name != name || document.Deletion.IdentityFingerprint != entry.Fingerprint) || entry.Purpose == "" && (document.Deletion != nil || document.ScriptType != "") {
+		if json.Unmarshal(data, &document) != nil || document.Schema != 1 && document.Schema != 2 && document.Schema != 3 || document.ID != entry.ID || document.AccountID != entry.AccountID || document.Name != name || cloudflareapi.ValidateWorkerBundle(document.Bundle) != nil || cloudflareapi.WorkerBundleHash(document.Bundle) != entry.BundleSHA256 || len(document.Bundle.Modules) != entry.ModuleCount || entry.Purpose == "delete" && (document.Schema != 2 || document.Deletion == nil || document.ScriptType != "modules" && document.ScriptType != "service_worker" || document.Deletion.Name != name || document.Deletion.IdentityFingerprint != entry.Fingerprint) || entry.Purpose == "" && (document.Schema != 1 || document.Deletion != nil || document.ScriptType != "") || entry.Purpose == "cron" && (document.Schema != 3 || document.Deletion != nil || document.ScriptType != "modules" && document.ScriptType != "service_worker") {
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
 		// Reapply redaction when reading, including manually restored files.
+		if entry.HasCronSnapshot != (document.Crons != nil) || entry.HasCronSnapshot != (document.Schema == 3) {
+			return WorkerHistoryDetail{}, ErrWorkerHistory
+		}
+		if document.Crons != nil {
+			values, err := cloudflareapi.NormalizeWorkerCrons(*document.Crons)
+			if err != nil || !slices.Equal(values, *document.Crons) {
+				return WorkerHistoryDetail{}, ErrWorkerHistory
+			}
+		}
 		document.Settings, err = cloudflareapi.WorkerSnapshotSettings(document.Settings)
 		if err != nil {
 			return WorkerHistoryDetail{}, ErrWorkerHistory
@@ -195,11 +219,32 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 }
 
 func (m *Manager) saveWorkerSnapshot(record *Record, credential Credential, state cloudflareapi.WorkerEditState, taskID string, deletion ...*cloudflareapi.WorkerDeletePreview) error {
+	return m.saveWorkerSnapshotData(record, credential, state, taskID, nil, deletion...)
+}
+
+func (m *Manager) saveWorkerCronSnapshot(record *Record, credential Credential, state cloudflareapi.WorkerEditState, taskID string, crons []string) error {
+	values, err := cloudflareapi.NormalizeWorkerCrons(crons)
+	if err != nil || !slices.Equal(crons, values) {
+		return ErrWorkerHistory
+	}
+	return m.saveWorkerSnapshotData(record, credential, state, taskID, &values)
+}
+
+func (m *Manager) saveWorkerSnapshotData(record *Record, credential Credential, state cloudflareapi.WorkerEditState, taskID string, crons *[]string, deletion ...*cloudflareapi.WorkerDeletePreview) error {
 	settings, err := cloudflareapi.WorkerSnapshotSettings(state.Worker.Settings)
 	if err != nil || !taskIDPattern.MatchString(taskID) || cloudflareapi.ValidateWorkerBundle(state.Bundle) != nil {
 		return ErrWorkerHistory
 	}
 	document := WorkerHistoryDocument{Schema: 1, ID: taskID, AccountID: record.AccountID, Name: record.Name, Bundle: state.Bundle, Settings: settings}
+	if crons != nil {
+		if len(deletion) != 0 {
+			return ErrWorkerHistory
+		}
+		document.Schema, document.Crons, document.ScriptType = 3, crons, "service_worker"
+		if state.Worker.HasModules {
+			document.ScriptType = "modules"
+		}
+	}
 	data, err := json.Marshal(document)
 	if err != nil || len(data) > maxWorkerSnapshotSize {
 		return ErrWorkerHistory
@@ -216,6 +261,10 @@ func (m *Manager) saveWorkerSnapshot(record *Record, credential Credential, stat
 			return ErrWorkerHistory
 		}
 		entry.Size, entry.SHA256 = len(data), fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	entry.HasCronSnapshot = crons != nil
+	if crons != nil {
+		entry.Purpose, entry.VersionID, entry.DeploymentID = "cron", "", ""
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -252,7 +301,15 @@ func (m *Manager) saveWorkerSnapshot(record *Record, credential Credential, stat
 					return err
 				}
 			}
-			index.Schema = 2
+			index.Schema = max(index.Schema, 2)
+		}
+		if entry.HasCronSnapshot {
+			if m.BeforeWorkerCrons != nil {
+				if err := m.BeforeWorkerCrons(); err != nil {
+					return err
+				}
+			}
+			index.Schema = 3
 		}
 		if err := m.Store.Write(root+"/"+taskID+".json", data); err != nil {
 			return ErrWorkerHistory

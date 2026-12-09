@@ -31,6 +31,7 @@ export const taskNames: Record<string, string> = {
   'apps.token.set': '设置独立 Token', 'apps.token.clear': '清除独立 Token', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
   'apps.worker.create': '创建 Worker', 'apps.worker.refresh': '读取 Worker 配置', 'apps.worker.adopt': '接管 Worker',
   'apps.worker.forget': '解除 Worker 本机管理',
+  'apps.worker.crons.refresh': '读取 Worker Cron', 'apps.worker.crons.configure': '保存 Worker Cron', 'apps.worker.crons.acknowledge': '接受 Worker Cron 状态',
   'apps.pages.create': '创建 Pages 项目', 'apps.pages.refresh': '刷新 Pages 状态', 'apps.pages.adopt': '接管 Pages 项目', 'apps.pages.forget': '解除 Pages 本机管理', 'apps.pages.deploy': '部署 Pages 产物',
   'apps.pages.domains.refresh': '刷新 Pages 域名', 'apps.pages.domains.attach': '添加 Pages 域名', 'apps.pages.domains.detach': '解除 Pages 域名', 'apps.pages.domains.retry': '重新验证 Pages 域名', 'apps.pages.domains.acknowledge': '确认 Pages 域名状态',
   'apps.pages.domains.dns.preview': '读取 Pages DNS 预览', 'apps.pages.domains.dns.create': '创建 Pages CNAME', 'apps.pages.domains.dns.delete': '删除所选 Pages CNAME', 'apps.pages.domains.dns.verify': '核验 Pages DNS 写入', 'apps.pages.domains.dns.dismiss': '解除 Pages DNS 核验锁',
@@ -71,6 +72,7 @@ const successMessages: Record<string, string> = {
   'apps.token.set': '独立 Token 设置保存成功', 'apps.token.clear': '独立 Token 清除成功', 'apps.account.bind': '账号身份绑定成功', 'apps.refresh': '应用列表刷新成功',
   'apps.worker.create': 'Worker 创建并核验成功', 'apps.worker.refresh': 'Worker 配置读取成功', 'apps.worker.adopt': 'Worker 接管成功',
   'apps.worker.forget': '解除本机管理成功，远端 Worker 保留',
+  'apps.worker.crons.configure': 'Cron 保存并核验成功，配置传播以 Cloudflare 状态为准', 'apps.worker.crons.acknowledge': '当前 Cron 状态接受成功，未重复修改',
   'apps.pages.create': 'Pages 项目创建成功', 'apps.pages.refresh': 'Pages 状态刷新成功', 'apps.pages.adopt': 'Pages 项目接管成功', 'apps.pages.forget': '解除本机管理成功，远端 Pages 保留', 'apps.pages.deploy': 'Pages 部署并核验成功',
   'apps.pages.domains.refresh': 'Pages 域名刷新成功', 'apps.pages.domains.attach': 'Pages 域名添加并核验成功', 'apps.pages.domains.detach': 'Pages 域名解除成功，DNS 记录保留', 'apps.pages.domains.retry': 'Pages 域名重新验证提交成功', 'apps.pages.domains.acknowledge': '当前 Pages 域名状态确认成功',
   'apps.pages.domains.dns.preview': 'Pages DNS 预览刷新成功', 'apps.pages.domains.dns.create': 'Pages CNAME 创建并核验成功，域名激活以 Cloudflare 状态为准', 'apps.pages.domains.dns.delete': '所选 CNAME 删除并核验成功，Pages 关联保留', 'apps.pages.domains.dns.verify': 'Pages DNS 写入核验成功', 'apps.pages.domains.dns.dismiss': '本地 DNS 核验锁解除成功，未重复写入',
@@ -97,10 +99,11 @@ const successMessages: Record<string, string> = {
 }
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 export function isQuietTask(task: Task): boolean {
-  return !!task.automatic || ['cloudflare.zones.refresh', 'cloudflare.records.refresh'].includes(task.kind)
+  return !!task.automatic || ['cloudflare.zones.refresh', 'cloudflare.records.refresh', 'apps.worker.crons.refresh'].includes(task.kind)
 }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.kind.startsWith('apps.worker.crons.') && task.result?.verifyRequired === true) return { kind: 'alert', message: 'Cron 修改结果待核验，请在 Cron 中只读刷新或明确接受当前状态；未重复提交，详情见应用日志。' }
   if (task.kind === 'apps.refresh' && task.state === 'succeeded' && task.result?.discoveryLimited === true) return { kind: 'status', message: '应用刷新成功，已使用兼容列表；仅包含已部署脚本，详情见应用日志。' }
   if (task.kind.startsWith('apps.queues.')) {
     if (task.result?.abandoned === true) return { kind: 'alert', message: '已放弃本地队列核验，不代表云端操作成功；未重复提交或删除消息。' }

@@ -208,6 +208,9 @@ func (m *Manager) DeleteWorker(ctx context.Context, id, name string, request Wor
 	if record.AccessIntent != nil {
 		return result, ErrAccessPending
 	}
+	if record.CronIntent != nil {
+		return result, ErrCronPending
+	}
 	if record.DomainIntent != nil {
 		return result, ErrDomainPending
 	}

@@ -203,6 +203,9 @@ func (m *Manager) ChangeWorkerDomain(ctx context.Context, id, name, action strin
 	if rollbackPending(record) {
 		return result, ErrRollbackPending
 	}
+	if record.CronIntent != nil {
+		return result, ErrCronPending
+	}
 	if record.DomainIntent != nil {
 		return result, ErrDomainPending
 	}

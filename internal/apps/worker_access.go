@@ -201,6 +201,9 @@ func (m *Manager) ChangeWorkerAccess(ctx context.Context, id, name, scope, actio
 	if rollbackPending(record) {
 		return result, ErrRollbackPending
 	}
+	if record.CronIntent != nil {
+		return result, ErrCronPending
+	}
 	if record.DomainIntent != nil {
 		return result, ErrDomainPending
 	}

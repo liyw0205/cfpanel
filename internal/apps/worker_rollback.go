@@ -185,6 +185,9 @@ func (m *Manager) RollbackWorker(ctx context.Context, id, name string, request W
 	if record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil {
 		return result, ErrWorkerPending
 	}
+	if record.CronIntent != nil {
+		return result, ErrCronPending
+	}
 	if record.Revision != request.Revision {
 		return result, ErrRevision
 	}

@@ -8,7 +8,7 @@ import (
 	"unicode/utf8"
 )
 
-// Deletion snapshots capture current code without requiring a single-version deployment.
+// Non-versioned operations snapshot current code without requiring a single-version deployment.
 func (c *Client) ReadWorkerDeletionState(ctx context.Context, token, accountID, name string) (WorkerEditState, error) {
 	worker, err := c.ReadWorker(ctx, token, accountID, name)
 	if err != nil {

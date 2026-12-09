@@ -64,6 +64,13 @@ func (s *Server) workerHistoryAPI(w http.ResponseWriter, r *http.Request, parts 
 	if err == nil {
 		err = add("settings.json", detail.Settings)
 	}
+	if err == nil && detail.Crons != nil {
+		data, marshalErr := json.MarshalIndent(map[string]any{"triggers": map[string]any{"crons": *detail.Crons}}, "", "  ")
+		err = marshalErr
+		if err == nil {
+			err = add("crons.json", data)
+		}
+	}
 	if err == nil {
 		err = writer.Close()
 	}

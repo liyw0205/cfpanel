@@ -71,6 +71,14 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.BuildSource == nil {
 		return nil
 	}
+	if record.BuildSource.Receipt.Params.CronTriggers != nil {
+		record.Schema = max(record.Schema, 25)
+		if m.BeforeWorkerCrons != nil {
+			if err := m.BeforeWorkerCrons(); err != nil {
+				return err
+			}
+		}
+	}
 	if len(record.BuildSource.Receipt.Params.DurableObjects) > 0 {
 		record.Schema = max(record.Schema, 24)
 	}

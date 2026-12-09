@@ -198,6 +198,12 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 409, "worker_rollback_conflict", err.Error()
 	case errors.Is(err, apps.ErrAccessPending), errors.Is(err, cloudflareapi.ErrRouteConflict):
 		status, code, message = 409, "worker_access_conflict", err.Error()
+	case errors.Is(err, apps.ErrCronPending):
+		status, code, message = 409, "worker_cron_pending", err.Error()
+	case errors.Is(err, cloudflareapi.ErrWorkerCron):
+		status, code, message = 422, "worker_cron_invalid", err.Error()
+	case errors.Is(err, cloudflareapi.ErrWorkerCronReadOnly):
+		status, code, message = 409, "worker_cron_read_only", err.Error()
 	case errors.Is(err, apps.ErrDomainPending), errors.Is(err, apps.ErrWorkerUnmanaged), errors.Is(err, cloudflareapi.ErrDomainConflict):
 		status, code, message = 409, "worker_domain_conflict", err.Error()
 	case errors.Is(err, cloudflareapi.ErrWorkerMissing):

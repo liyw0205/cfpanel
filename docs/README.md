@@ -10,6 +10,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [DNS 管理](usage.md#dns-管理)：可访问区域和 DNS 记录的分页查看与管理。
 - [应用管理](usage.md#应用管理)：全局/单独 API Token、Worker 部署/配置/分步删除与历史快照、资源绑定、域名、路由及 workers.dev。
 - [Worker 服务绑定](usage.md#worker-服务绑定)：当前账号目标选择、创建/更换/解除、命名入口与历史配置草稿。
+- [Worker Cron 触发器](usage.md#worker-cron-触发器)：UTC 定时配置、完整列表修改、独立历史和源码草稿、缓存与只读恢复。
 - [Worker Durable Objects](usage.md#worker-durable-objects)：新 Worker 的 SQLite 类创建、已有导出声明保留、命名空间绑定及数据保护。
 - [GitHub 上游更新](usage.md#github-上游更新)：关联来源自动检查、结果缓存、发布说明和固定提交构建入口。
 - [云端资源管理](usage.md#云端资源管理)：KV/D1/R2 归属记录、已有资源关联、共享引用扫描及独立安全删除。
@@ -39,6 +40,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [v0.66.0 更新日志](releases/v0.66.0.md)：源码资源绑定明确草稿、环境隔离及来源备份保护。
 - [v0.67.0 更新日志](releases/v0.67.0.md)：源码变量明确草稿、Worker JSON 编辑及来源隐私保护。
 - [v0.68.0 更新日志](releases/v0.68.0.md)：源码 DO 绑定草稿、账号命名空间匹配及来源格式保护。
+- [v0.69.0 更新日志](releases/v0.69.0.md)：Worker Cron 管理、独立历史/源码草稿及未知结果保护。
 - [v0.65.0 更新日志](releases/v0.65.0.md)：Worker 队列生产者延迟覆盖、历史与源码草稿及只读核验。
 - [v0.64.0 更新日志](releases/v0.64.0.md)：Pages 服务绑定、源码配置明确载入及备份格式保护。
 - [v0.63.0 更新日志](releases/v0.63.0.md)：Wrangler 消费者识别、Worker 消费队列入口及明确载入草稿。

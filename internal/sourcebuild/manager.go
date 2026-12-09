@@ -207,6 +207,7 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 	params.QueueConsumers = inspection.Params.QueueConsumers
 	params.Resources = inspection.Params.Resources
 	params.DurableObjects = inspection.Params.DurableObjects
+	params.CronTriggers = inspection.Params.CronTriggers
 	params.Variables = inspection.Params.Variables
 	if params.Target == "workers" {
 		params.Queues = inspection.Params.Queues

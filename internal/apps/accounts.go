@@ -77,6 +77,7 @@ type Manager struct {
 	BeforeD1Write             func() error
 	BeforeR2Write             func() error
 	BeforeWorkerAccess        func() error
+	BeforeWorkerCrons         func() error
 	BeforeWorkerDelete        func() error
 	BeforeWorkerDeletePlan    func() error
 	BeforeWorkerRollback      func() error
@@ -107,6 +108,7 @@ type Manager struct {
 	domains                   map[string]WorkerDomainsSnapshot
 	zones                     map[string]WorkerZonesSnapshot
 	access                    map[string]WorkerAccessSnapshot
+	crons                     map[string]WorkerCronsSnapshot
 	deletions                 map[string]WorkerDeleteSnapshot
 	pages                     map[string]PagesSnapshot
 	pagesDomains              map[string]PagesDomainsSnapshot
@@ -444,6 +446,7 @@ func (m *Manager) Invalidate() {
 	m.domains = nil
 	m.zones = nil
 	m.access = nil
+	m.crons = nil
 	m.pages = nil
 	m.pagesDomains = nil
 	m.pagesDeletions = nil

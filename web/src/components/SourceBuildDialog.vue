@@ -194,6 +194,7 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
             <div v-if="params.durableObjects?.length" class="form-stack"><h3 class="subsection-title">源码 DO 绑定</h3><p v-for="item in params.durableObjects" :key="item.name" class="meta">{{ item.name }} → {{ item.scriptName || '当前 Worker' }} / {{ item.className }}{{ item.environment ? ` · 目标环境 ${item.environment}` : '' }}</p></div>
             <div v-if="params.queues?.length" class="form-stack"><h3 class="subsection-title">源码队列绑定</h3><p v-for="item in params.queues" :key="item.name" class="meta">{{ item.name }} → {{ item.queueName }} · {{ workerQueueDelayLabel(item.deliveryDelay) }}</p></div>
             <div v-if="params.queueConsumers?.length" class="form-stack"><h3 class="subsection-title">源码队列消费者草稿</h3><p v-for="item in params.queueConsumers" :key="item.queueName" class="meta">{{ item.queueName }}{{ item.deadLetterQueue ? ` · 死信 ${item.deadLetterQueue}` : '' }}</p></div>
+            <div v-if="target === 'workers' && params.cronTriggers" class="form-stack"><h3 class="subsection-title">源码 Cron 草稿 · UTC</h3><p v-for="cron in params.cronTriggers.crons" :key="cron" class="mono">{{ cron }}</p><p v-if="!params.cronTriggers.crons.length" class="meta">明确清空全部 Cron</p></div>
             <p v-for="item in inspection?.blocked" :key="item" class="notice" role="status">{{ item }}</p>
             <div v-if="inspection?.review.length" class="source-build-review"><h3 class="subsection-title">部署配置待核对</h3><ul><li v-for="item in inspection.review" :key="item">{{ item }}</li></ul></div>
             <button type="submit" class="primary" :disabled="!valid || disabled"><Hammer :size="18"/>开始独立构建</button>
@@ -206,6 +207,7 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
         <h3 class="subsection-title">构建产物已校验</h3>
         <p class="meta">{{ result.bundle ? `${result.bundle.modules.length} 个模块 · ${result.bundle.mainModule}` : `${result.artifact?.files.length} 个产物文件` }}</p>
         <p v-if="result.assets" class="meta">{{ result.assets.artifact.files.length }} 个静态资源文件 · {{ result.assets.binding || '无代码绑定' }}</p>
+        <div v-if="target === 'workers' && result.receipt.params.cronTriggers" class="form-stack"><h3 class="subsection-title">源码 Cron 草稿 · UTC</h3><p v-for="cron in result.receipt.params.cronTriggers.crons" :key="cron" class="mono">{{ cron }}</p><p v-if="!result.receipt.params.cronTriggers.crons.length" class="meta">明确清空全部 Cron</p><p class="meta">未应用于云端，仅保留来源草稿；代码部署不会修改 Cron。</p></div>
         <p class="meta mono">SHA256 {{ result.receipt.artifactSha256 }}</p>
         <div v-if="target === 'workers' && result.receipt.params.durableObjects?.length" class="form-stack">
           <h3 class="subsection-title">源码 DO 绑定</h3>

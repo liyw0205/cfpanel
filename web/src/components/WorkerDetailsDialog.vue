@@ -19,6 +19,7 @@ import WorkerHistoryPane from './WorkerHistoryPane.vue'
 import WorkerDeploymentsPane from './WorkerDeploymentsPane.vue'
 import WorkerAnalyticsPane from './WorkerAnalyticsPane.vue'
 import WorkerQueueConsumersPane from './WorkerQueueConsumersPane.vue'
+import WorkerCronsPane from './WorkerCronsPane.vue'
 import QueueManagerDialog from './QueueManagerDialog.vue'
 
 const props = defineProps<{
@@ -30,7 +31,8 @@ const props = defineProps<{
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; close: [] }>()
 
 const snapshot = ref<WorkerSnapshot>()
-const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history' | 'deployments' | 'analytics' | 'consumers'>('configuration')
+const tab = ref<'configuration' | 'domains' | 'routes' | 'workers-dev' | 'update' | 'deletion' | 'history' | 'deployments' | 'analytics' | 'consumers' | 'crons'>('configuration')
+const cronBusy = ref(false), cronHistory = ref('')
 const consumerBusy = ref(false), consumerQueue = ref<Queue>(), consumerSource = ref<SourceBuildQueueConsumer>()
 function selectConsumerQueue(queue: Queue, source?: SourceBuildQueueConsumer) { consumerQueue.value = queue; consumerSource.value = source }
 const domainBusy = ref(false)
@@ -53,10 +55,17 @@ const pending = ref(false)
 const error = ref('')
 const handled = ref('')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value || historyBusy.value || deploymentsBusy.value || consumerBusy.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || domainBusy.value || accessBusy.value || updateBusy.value || deleteBusy.value || historyBusy.value || deploymentsBusy.value || consumerBusy.value || cronBusy.value)
 const rollbackPending = computed(() => snapshot.value?.record?.rollback?.status === 'unknown')
-const canEdit = computed(() => !deleted.value && !rollbackPending.value && snapshot.value?.record?.status === 'ready' && !snapshot.value.record.domainIntent && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
+const cronPending = computed(() => !!snapshot.value?.record?.cronIntent)
+const canEdit = computed(() => !deleted.value && !rollbackPending.value && !cronPending.value && snapshot.value?.record?.status === 'ready' && !snapshot.value.record.domainIntent && !snapshot.value.record.accessIntent && !snapshot.value.record.deleteIntent)
 function handleDeleted() { deleted.value = true; editorOpen.value = false; snapshot.value = undefined }
+
+function loadHistoryCrons(id: string) {
+  if (busy.value || !canEdit.value || editorOpen.value) return
+  cronHistory.value = id
+  tab.value = 'crons'
+}
 
 function loadHistoryCode(id: string, restoreConfig: boolean) {
   if (busy.value || !canEdit.value) return
@@ -77,6 +86,7 @@ const drifted = computed(() => snapshot.value?.worker && snapshot.value.record?.
 const recordLabel = computed(() => {
   const record = snapshot.value?.record
   if (!record) return '尚未接管'
+  if (cronPending.value) return 'Cron 修改结果待核验'
   if (rollbackPending.value) return '回滚结果待核验'
   if (record.deleteIntent) return '删除结果待核验'
   if (record.status === 'unknown') return '部署结果待核验'
@@ -96,7 +106,7 @@ async function load() {
 }
 
 async function start(kind: 'refresh' | 'adopt' | 'forget') {
-  if (busy.value) return
+  if (busy.value || kind !== 'refresh' && cronPending.value) return
   submitting.value = true
   error.value = ''
   action.value = kind
@@ -139,6 +149,7 @@ onMounted(async () => {
   await load()
   if (snapshot.value?.record?.deleteIntent) tab.value = 'deletion'
   else if (rollbackPending.value) tab.value = 'deployments'
+  else if (cronPending.value) tab.value = 'crons'
   else await start('refresh')
 })
 </script>
@@ -156,12 +167,14 @@ onMounted(async () => {
       <button role="tab" :aria-selected="tab === 'deployments'" :class="{ selected: tab === 'deployments' }" :disabled="busy || deleted" @click="tab = 'deployments'">云端部署</button>
       <button role="tab" :aria-selected="tab === 'analytics'" :class="{ selected: tab === 'analytics' }" :disabled="busy || deleted" @click="tab = 'analytics'">监控</button>
       <button role="tab" :aria-selected="tab === 'consumers'" :class="{ selected: tab === 'consumers' }" :disabled="busy || deleted || editorOpen" @click="tab = 'consumers'">队列消费者</button>
+      <button role="tab" :aria-selected="tab === 'crons'" :class="{ selected: tab === 'crons' }" :disabled="busy || deleted || editorOpen" @click="cronHistory = ''; tab = 'crons'">Cron</button>
       <button role="tab" :aria-selected="tab === 'deletion'" :class="{ selected: tab === 'deletion' }" :disabled="busy" @click="tab = 'deletion'"><Trash2 :size="16"/>删除</button>
     </div>
     <WorkerDomainsPane v-if="tab === 'domains'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="domainBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAccessPane v-if="tab === 'routes' || tab === 'workers-dev'" :key="tab" :mode="tab" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="accessBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <div v-if="editorOpen" v-show="tab === 'update'"><WorkerUpdatePane :key="editorGeneration" :snapshot-id="historySource" :restore-config="historyConfig" :initial-git-hub="upstreamSource" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="updateBusy = $event" @changed="(task, message) => emit('changed', task, message)" @finished="editorOpen = false; upstreamSource = undefined; historySource = ''; historyConfig = false; tab = 'configuration'; load()"/></div>
-    <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode"/>
+    <WorkerHistoryPane v-if="tab === 'history'" :account-id="accountId" :worker-name="workerName" :can-edit="canEdit" :can-load-crons="!!canEdit && !editorOpen" :maintenance="maintenance" @busy="historyBusy = $event" @load-code="loadHistoryCode" @load-crons="loadHistoryCrons"/>
+    <WorkerCronsPane v-if="tab === 'crons'" :account-id="accountId" :worker-name="workerName" :history-id="cronHistory" :tasks="tasks" :maintenance="maintenance" @busy="cronBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerDeploymentsPane v-if="tab === 'deployments'" :account-id="accountId" :worker-name="workerName" :tasks="tasks" :maintenance="maintenance" @busy="deploymentsBusy = $event" @changed="(task, message) => emit('changed', task, message)" @record-changed="load"/>
     <WorkerAnalyticsPane v-if="tab === 'analytics'" :account-id="accountId" :worker-name="workerName" :maintenance="maintenance"/>
     <WorkerQueueConsumersPane v-if="tab === 'consumers'" :account-id="accountId" :worker-name="workerName" :source="snapshot?.record?.buildSource?.receipt.params.queueConsumers" :disabled="maintenance" @busy="consumerBusy = $event" @select="selectConsumerQueue"/>
@@ -193,16 +206,16 @@ onMounted(async () => {
       <form v-if="!snapshot.record || snapshot.record.status !== 'ready'" class="worker-adopt-form" @submit.prevent="start('adopt')">
         <p>{{ snapshot.record ? '本次部署尚未核验成功。确认接管表示接受当前远端配置，Secret 原值无法回读。' : '接管只保存本机管理记录，不会修改 Cloudflare 上的 Worker。' }}</p>
         <label>输入完整名称确认接管<input v-model="confirmName" :disabled="busy" :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-        <button class="primary" type="submit" :disabled="busy || confirmName !== workerName"><Check :size="18"/>{{ snapshot.record ? '接受当前配置并接管' : '确认接管' }}</button>
+        <button class="primary" type="submit" :disabled="busy || cronPending || confirmName !== workerName"><Check :size="18"/>{{ snapshot.record ? '接受当前配置并接管' : '确认接管' }}</button>
       </form>
       <p v-else class="notice">{{ snapshot.record.ownership === 'created' ? '由 CFPanel 创建。' : '已由 CFPanel 接管。' }}{{ drifted ? '当前配置与记录不同，后续修改前应先核对差异。' : '' }}</p>
     </template>
     <div v-if="snapshot?.record" class="worker-adopt-form">
-      <button v-if="!release" class="quiet" type="button" :disabled="busy || rollbackPending || !!snapshot.record.accessIntent || !!snapshot.record.domainIntent || !!snapshot.record.deleteIntent" @click="release = true"><Unlink :size="18"/>解除本机管理</button>
+      <button v-if="!release" class="quiet" type="button" :disabled="busy || cronPending || rollbackPending || !!snapshot.record.accessIntent || !!snapshot.record.domainIntent || !!snapshot.record.deleteIntent" @click="release = true"><Unlink :size="18"/>解除本机管理</button>
       <form v-else class="form-stack" @submit.prevent="start('forget')">
         <p>仅移除本机管理记录，保留远端 Worker 和绑定资源。待核验的部署须先接管，或经远端完整列表确认不存在。</p>
         <label>输入完整名称确认解除<input v-model="releaseName" :disabled="busy" :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-        <button class="quiet danger" type="submit" :disabled="busy || releaseName !== workerName"><Unlink :size="18"/>确认解除本机管理</button>
+        <button class="quiet danger" type="submit" :disabled="busy || cronPending || releaseName !== workerName"><Unlink :size="18"/>确认解除本机管理</button>
       </form>
     </div>
     </template>

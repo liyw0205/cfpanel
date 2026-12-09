@@ -105,6 +105,9 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 	if rollbackPending(record) {
 		return WorkerEditor{}, ErrRollbackPending
 	}
+	if record.CronIntent != nil {
+		return WorkerEditor{}, ErrCronPending
+	}
 	if record.DomainIntent != nil {
 		return WorkerEditor{}, ErrDomainPending
 	}
@@ -181,6 +184,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	if rollbackPending(record) {
 		return *record, ErrRollbackPending
+	}
+	if record.CronIntent != nil {
+		return *record, ErrCronPending
 	}
 	if record.DomainIntent != nil {
 		return *record, ErrDomainPending

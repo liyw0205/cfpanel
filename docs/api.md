@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.68.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.69.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -203,8 +203,8 @@ URI 请求示例：
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
 | `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改/删除前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含用途、身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
-| `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}` | 返回 `entry`、`schema`、`id`、`accountId`、`name`、完整 `bundle` 和可回读 `settings`；删除快照还含 `scriptType`、`deletion` 关联预览。Secret 绑定仅保留名称和类型，需面板登录 |
-| `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}/download` | 下载私有 ZIP，包含 `manifest.json`、`settings.json`、`modules/` 原始模块文件，禁止缓存 |
+| `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}` | 返回 `entry`、`schema`、`id`、`accountId`、`name`、完整 `bundle` 和可回读 `settings`；删除快照还含 `scriptType`、`deletion`，Cron 快照含真实 `scriptType` 和 `crons` 数组。Secret 绑定仅保留名称和类型，需面板登录 |
+| `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}/download` | 下载私有 ZIP，包含 `manifest.json`、`settings.json`、`modules/` 原始模块文件，Cron 快照另含 `crons.json`，禁止缓存 |
 | `GET /api/apps/accounts/{id}/workers/{name}/deployments` | 实时读取云端近期部署，返回 `items`、当前 `workerTag`、部署 `fingerprint`、`latestVersionId`、本机 `record` 和 `checkedAt`；首项为当前部署，版本流量使用 `version_id`、`percentage`。不返回版本资源或 Secret |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/refresh` | `{ "automatic": false }`；只读核验近期部署及未决回滚，返回 `202 Task`，不重发回滚 |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/rollback` | `confirmName`、本机 `revision`、最新部署 `fingerprint`、`targetVersionId`、可选 `confirmSecrets`。目标须来自近期部署且不是当前单版本 100% 部署；返回 `202 Task`。首次不得强制，只有此前收到同目标 Secret 不兼容拒绝后才接受 `confirmSecrets: true` |
@@ -320,6 +320,27 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 
 全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建、独立删除及 KV/D1/R2 内容管理见对应章节，配置备份不包含资源数据。
 
+### Worker Cron 触发器
+
+使用当前账号 Workers 有效 Token，兼容经典脚本和 ES Module Worker；所有接口需登录，POST 需同源和 CSRF。`202` 返回任务，建议变更请求携带 `Idempotency-Key`。Cron 与代码/部署版本分开，不因代码更新或回滚自动写入。
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/apps/accounts/{id}/workers/{name}/crons` | 只读本机缓存，返回 `items`（cron、可选 created_on/modified_on、editable）、整体 `fingerprint`、本机 `record`、`checkedAt`、`cacheMiss`、`stale`、`editable`；不调用 Cloudflare，不返回 Token |
+| `POST /api/apps/accounts/{id}/workers/{name}/crons/refresh` | `{ "automatic": false }`；只读刷新并核验未决意图，返回 `202 Task`，kind 为 `apps.worker.crons.refresh`，不重发 PUT |
+| `POST /api/apps/accounts/{id}/workers/{name}/crons/configure` | `confirmName`、当前记录 `revision`、最新 Cron `fingerprint`、必填 `crons` 字符串数组；完整名称、代码身份和远端指纹一致后保存快照与意图，按整套列表写入并回读；返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers/{name}/crons/acknowledge` | `confirmName`、当前记录 `revision`、最新 Cron `fingerprint`；读取并明确接受当前状态，仅结束本机未决意图，不写入远端，不证明原修改成功；返回 `202 Task` |
+
+`crons: []`明确清空，缺失/null拒绝；最多1000项，单项最多128字符，五字段、ASCII字符范围、规范化空白/大写与排序后不得重复。语义和套餐配额由Cloudflare验证，不运行本机Cron引擎。配置使用UTC，传播最多可能需要15分钟。
+
+成功缓存五分钟，手动十五秒内复用；待核验意图不复用缓存，失败保留原结果，账号/有效凭据变化使缓存失效。读取包含未知远端字段时 `editable: false`，禁止整套覆盖且不能据此自动证明待核验PUT成功。
+
+写前保存 `purpose: "cron"`、`hasCronSnapshot: true`、schema3历史，经典/Module保留真实scriptType，versionId/deploymentId为空；ZIP的 `crons.json` 为 `{ "triggers": { "crons": [...] } }`。与普通修改/删除合计保留十份，旧用途校验不放宽，历史读取不自动配置云端。
+
+意图为 `record.cronIntent: { fingerprint, taskId, createdAt }`，使用config47 / Worker25；未知结果返回partial及 `verifyRequired`，保护编辑、域名/访问、回滚、删除、接管和解除管理。刷新只读，远端可安全编辑且指纹匹配时结束意图；明确接受不会重放PUT。备份恢复保存意图而不执行云端操作。任务阶段为 `reading_worker_crons`、`checking_worker_crons`、`writing_worker_crons`、`verifying_worker_crons`、`acknowledging_worker_crons`；结果在应用日志。
+
+输入无效为 `422 worker_cron_invalid`，未知扩展为 `409 worker_cron_read_only`，未决操作为 `409 worker_cron_pending`；名称/revision/fingerprint基础缺失为400，漂移与账号/版本冲突沿用现有409错误。
+
 ### Cloudflare Queues
 
 | 方法与路径 | 请求与响应 |
@@ -392,6 +413,8 @@ GraphQL 数据或权限错误及上游 HTTP 403 返回 `worker_analytics_unavail
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
 
 `params.variables` 和回执只接受 `{name,type,valueSha256}`，type为 `plain_text`/`json`，不接受null、未知扩展或原值。`Inspection.variables`、独立 `Result.variables` 为 `{name,type,value}`，字符串值是文本或原始JSON；最多100项、单值16 KiB、总值128 KiB。Wrangler `vars` 字符串为文本，其他JSON值保留类型和大整数精度；命名环境不继承顶层。构建重读可信源码覆盖客户端及执行器变量，结果回读校验变量摘要，变量不改变代码/Assets摘要；任务日志遮罩已知原值，任务和应用来源不保存原值。
+
+Worker `params.cronTriggers` 及回执可为 `{ "crons": ["*/5 * * * *"] }`，对应 Wrangler `triggers.crons`；明确空数组与缺失字段分开，拒绝未知字段、null、未规范化或重复表达式。所选环境未声明triggers则继承顶层，明确声明则整对象覆盖。Build重读可信源码覆盖客户端触发器，不改变代码/Assets产物摘要；Pages拒绝Worker触发器参数。构建结果只预览，代码部署不应用Cron，源码或独立历史草稿在Cron页明确载入后另行确认。保存带触发器来源使用config47 / Worker25，ZIP只保存元数据，恢复不云写。
 
 Worker `params.durableObjects` 及回执为 `[{name,className,scriptName?,environment?}]`，对应 Wrangler `durable_objects.bindings` 的 `name/class_name/script_name/environment`，不接受 `namespace_id`、null 或未知字段。名称、类和脚本沿用现有DO规则，所有来源绑定合计最多100项且不得同名；命名环境不继承顶层DO。Build重读可信源码，覆盖客户端DO参数，不改变代码/Assets摘要。旧式目标environment保留并列入review，不与构建environment混淆；Pages仅提示未自动应用，不增加DO配置写入。
 
