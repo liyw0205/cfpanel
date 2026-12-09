@@ -4,6 +4,20 @@ import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskF
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('queue lifecycle feedback separates verified writes, unknown results and local acceptance', () => {
+  for (const kind of ['apps.queues.create', 'apps.queues.update', 'apps.queues.delete', 'apps.queues.resolve']) {
+    assert.equal(taskCategory(kind), 'applications');
+    const feedback = result => createTaskFeedbackTracker().accept(task('succeeded', kind, 'queue', { result }));
+    assert.equal(feedback({ queueVerified: true }).kind, 'status');
+    assert.match(feedback({ queueDeleted: true }).message, /删除并核验成功/);
+    assert.match(feedback({ queueVerified: true, accepted: true }).message, /不授予删除归属/);
+    assert.equal(feedback({ verifyRequired: true }).kind, 'alert');
+    assert.match(feedback({ verifyRequired: true }).message, /不会重复提交.*应用日志/);
+    assert.equal(feedback({ abandoned: true }).kind, 'alert');
+    assert.match(feedback({ abandoned: true }).message, /不代表云端操作成功/);
+  }
+});
+
 test('preserved live exports update notices belong in application logs and toasts', () => {
   assert.equal(taskCategory('apps.worker.update'), 'applications');
   const feedback = result => createTaskFeedbackTracker().accept(task('succeeded', 'apps.worker.update', 'live', { result }));

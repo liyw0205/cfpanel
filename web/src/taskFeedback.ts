@@ -24,6 +24,7 @@ export const taskNames: Record<string, string> = {
   'apps.source.github': '导入 GitHub 源码',
   'apps.source.build': '源码独立构建',
   'apps.resources.create': '新建云端资源', 'apps.resources.resolve': '核验云端资源',
+  'apps.queues.create': '新建队列', 'apps.queues.update': '更新队列配置', 'apps.queues.delete': '删除队列', 'apps.queues.resolve': '核验队列操作',
   'apps.resources.register': '关联已有资源', 'apps.resources.preview': '扫描资源引用', 'apps.resources.delete': '删除云端资源', 'apps.resources.verify': '核验资源删除', 'apps.resources.forget': '解除资源记录',
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
   'apps.token.set': '设置独立 Token', 'apps.token.clear': '清除独立 Token', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
@@ -96,6 +97,12 @@ const successMessages: Record<string, string> = {
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+  if (task.kind.startsWith('apps.queues.')) {
+    if (task.result?.abandoned === true) return { kind: 'alert', message: '已放弃本地队列核验，不代表云端操作成功；未重复提交或删除消息。' }
+    if (task.result?.queueDeleted === true) return { kind: 'status', message: '队列删除并核验成功。' }
+    if (task.result?.queueVerified === true) return { kind: 'status', message: task.result.accepted ? '所选队列已核验并接受，未重复创建，不授予删除归属。' : `${name}并核验成功。` }
+    if (task.result?.verifyRequired === true) return { kind: 'alert', message: '队列操作仍待核验，请在 Queues 中只读核验；不会重复提交，详情见应用日志。' }
+  }
   if (task.kind.startsWith('apps.resources.r2.')) {
     if (task.result?.r2Verified === true) return { kind: 'status', message: `${name}成功，对象状态已核验。` }
     if (task.result?.acceptedUnchecked === true) return { kind: 'alert', message: 'R2 操作已结束，未提交部分已放弃；不代表变更成功，不撤销已完成操作。' }

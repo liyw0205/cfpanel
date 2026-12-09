@@ -348,6 +348,13 @@ func (m *Manager) HasPendingResourceCreates() error {
 		if !ok || profile.AccountID == "" {
 			continue
 		}
+		queues, err := m.queueOperations(entry.ID)
+		if err != nil {
+			return err
+		}
+		if queuePending(queues) {
+			return ErrQueuePending
+		}
 		file, err := m.resourceCreates(entry.ID)
 		if err != nil {
 			return err

@@ -130,7 +130,7 @@ onUnmounted(() => { disposed = true; generation++; controller?.abort(); clearInt
   </div></section>
   <WorkerCreateDialog v-if="createWorker" :account-id="selectedId" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="createWorker = false"/>
   <ResourceManagerDialog v-if="resourcesOpen" :key="`${selectedId}:${provider}`" :account-id="selectedId" :provider="provider" :tasks="tasks" :disabled="maintenance" @changed="(task,message) => emit('changed',task,message)" @close="resourcesOpen = false"/>
-  <QueueManagerDialog v-if="queuesOpen" :key="`${selectedId}:${provider}`" :account-id="selectedId" :provider="provider" @close="queuesOpen = false"/>
+  <QueueManagerDialog v-if="queuesOpen" :key="`${selectedId}:${provider}`" :account-id="selectedId" :provider="provider" :tasks="tasks" :disabled="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="queuesOpen = false"/>
   <WorkerHistoryArchive v-if="historyOpen" :account-id="selectedId" :maintenance="maintenance" @close="historyOpen = false"/>
   <WorkerDetailsDialog v-if="selectedWorker" :key="`${selectedId}:${selectedWorker}`" :account-id="selectedId" :worker-name="selectedWorker" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="selectedWorker = ''"/>
   <PagesCreateDialog v-if="createPages" :account-id="selectedId" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)" @close="createPages = false"/>

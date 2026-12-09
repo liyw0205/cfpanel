@@ -64,7 +64,7 @@ type Manager struct {
 func New(s *store.Store) *Manager { return &Manager{Store: s} }
 
 func allowed(name string) bool {
-	if apps.IsRecordPath(name) || apps.IsResourceCreatePath(name) {
+	if apps.IsRecordPath(name) || apps.IsResourceCreatePath(name) || apps.IsQueueOperationPath(name) {
 		return true
 	}
 	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/api-token.json" || name == "cloudflare/app-token.json" || name == "cloudflare/workers-token.json" || name == "cloudflare/pages-token.json" || name == "cloudflare/dns-token.json" || name == legacyDNSWriteIntentPath || name == "cloudflare/accounts/registry.json" || accountPath.MatchString(name) || tunnelPath.MatchString(name)
@@ -80,6 +80,9 @@ func transactionPath(name string) bool {
 }
 
 func archiveFileLimit(name string) int64 {
+	if apps.IsQueueOperationPath(name) {
+		return 1 << 20
+	}
 	if apps.IsResourceCreatePath(name) {
 		return apps.ResourceFileLimit
 	}
@@ -87,6 +90,9 @@ func archiveFileLimit(name string) int64 {
 }
 
 func transactionLimit(name string) int64 {
+	if apps.IsQueueOperationPath(name) {
+		return 1 << 20
+	}
 	if apps.IsResourceCreatePath(name) {
 		return apps.ResourceFileLimit
 	}
@@ -110,7 +116,7 @@ func CheckPending(s *store.Store) error {
 func Collect(s *store.Store) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	names := []string{"config.json", "cloudflare/cert.pem"}
-	for _, name := range []string{"cloudflare/dns-token.json", "cloudflare/api-token.json", "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json", legacyDNSWriteIntentPath, apps.ResourceCreatePath("legacy")} {
+	for _, name := range []string{"cloudflare/dns-token.json", "cloudflare/api-token.json", "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json", legacyDNSWriteIntentPath, apps.ResourceCreatePath("legacy"), apps.QueueOperationPath("legacy")} {
 		if _, err := s.Stat(name); err == nil {
 			names = append(names, name)
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -154,7 +160,7 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 			}
 			accountIDs[entry.Name()] = true
 			profileRoot := "cloudflare/accounts/" + entry.Name() + "/"
-			for _, credential := range []string{"cert.pem", "dns-token.json", "dns-write-intents.json", "app-token.json", "workers-token.json", "pages-token.json", "resource-create-intents.json"} {
+			for _, credential := range []string{"cert.pem", "dns-token.json", "dns-write-intents.json", "app-token.json", "workers-token.json", "pages-token.json", "resource-create-intents.json", "queue-operations.json"} {
 				path := profileRoot + credential
 				if _, err := s.Stat(path); err == nil {
 					names = append(names, path)

@@ -125,8 +125,15 @@ func sameResource(binding WorkerBinding, resource WorkerResource) bool {
 }
 
 func (c *Client) ResourceReferences(ctx context.Context, workersToken, pagesToken, accountID string, resource WorkerResource) (ResourceReferenceScan, error) {
+	if !ValidResourceReference(resource.Type, resource.ID, resource.Jurisdiction) {
+		return ResourceReferenceScan{}, ErrWorkerResource
+	}
+	return c.bindingReferences(ctx, workersToken, pagesToken, accountID, resourceBindings, pagesResourceReferences, func(binding WorkerBinding) bool { return sameResource(binding, resource) })
+}
+
+func (c *Client) bindingReferences(ctx context.Context, workersToken, pagesToken, accountID string, workerBindings, pagesBindings func(json.RawMessage) ([]WorkerBinding, error), matches func(WorkerBinding) bool) (ResourceReferenceScan, error) {
 	result := ResourceReferenceScan{References: []ResourceReference{}, Blockers: []string{}}
-	if workersToken == "" || pagesToken == "" || !ValidResourceReference(resource.Type, resource.ID, resource.Jurisdiction) {
+	if workersToken == "" || pagesToken == "" || !ValidAccountID(accountID) {
 		return result, ErrWorkerResource
 	}
 	workers, err := c.ListApplications(ctx, workersToken, accountID, "workers")
@@ -147,7 +154,7 @@ func (c *Client) ResourceReferences(ctx context.Context, workersToken, pagesToke
 	}
 	add := func(bindings []WorkerBinding, provider, name, env, version string) {
 		for _, binding := range bindings {
-			if sameResource(binding, resource) {
+			if matches(binding) {
 				result.References = append(result.References, ResourceReference{Provider: provider, Application: name, Environment: env, VersionID: version, Binding: binding.Name})
 			}
 		}
@@ -163,7 +170,7 @@ func (c *Client) ResourceReferences(ctx context.Context, workersToken, pagesToke
 		if _, err := read(workersToken, endpoint+"/settings", &settings); err != nil {
 			return result, err
 		}
-		bindings, err := resourceBindings(settings.Bindings)
+		bindings, err := workerBindings(settings.Bindings)
 		if err != nil {
 			return result, err
 		}
@@ -197,7 +204,7 @@ func (c *Client) ResourceReferences(ctx context.Context, workersToken, pagesToke
 				if detail.ID != version.ID {
 					return result, ErrResourceListIncomplete
 				}
-				bindings, err := resourceBindings(detail.Resources.Bindings)
+				bindings, err := workerBindings(detail.Resources.Bindings)
 				if err != nil {
 					return result, err
 				}
@@ -229,7 +236,7 @@ func (c *Client) ResourceReferences(ctx context.Context, workersToken, pagesToke
 			return result, ErrResourceListIncomplete
 		}
 		for _, env := range []string{"production", "preview"} {
-			bindings, err := pagesResourceReferences(project.Configs[env])
+			bindings, err := pagesBindings(project.Configs[env])
 			if err != nil {
 				return result, err
 			}

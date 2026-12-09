@@ -74,6 +74,37 @@ func TestPersistentIdentityProtectsResourceCreateIntents(t *testing.T) {
 	}
 }
 
+func TestPersistentIdentityProtectsQueueOperations(t *testing.T) {
+	for _, id := range []string{"legacy", strings.Repeat("a", 32)} {
+		for _, action := range []string{"add", "modify", "remove"} {
+			t.Run(id+"/"+action, func(t *testing.T) {
+				s := identityStore(t)
+				name := apps.QueueOperationPath(id)
+				if action != "add" {
+					if err := s.Write(name, []byte(`{"schema":1}`)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before, err := persistentIdentity(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if action == "remove" {
+					err = s.Remove(name)
+				} else {
+					err = s.Write(name, []byte(`{"schema":1,"items":[]}`))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := criticalMatches(before, s); err == nil {
+					t.Fatal("updater accepted changed queue operations")
+				}
+			})
+		}
+	}
+}
+
 const identityTunnelID = "01234567-89ab-cdef-0123-456789abcdef"
 
 func identityStore(t *testing.T) *store.Store {

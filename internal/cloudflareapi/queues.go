@@ -2,6 +2,8 @@ package cloudflareapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -43,16 +45,49 @@ type QueueConsumer struct {
 }
 
 type Queue struct {
-	ID            string          `json:"queue_id"`
-	Name          string          `json:"queue_name"`
-	Jurisdiction  string          `json:"jurisdiction,omitempty"`
-	CreatedOn     string          `json:"created_on,omitempty"`
-	ModifiedOn    string          `json:"modified_on,omitempty"`
-	Settings      QueueSettings   `json:"settings"`
-	Producers     []QueueProducer `json:"producers"`
-	ProducerCount *int            `json:"producers_total_count,omitempty"`
-	Consumers     []QueueConsumer `json:"consumers"`
-	ConsumerCount *int            `json:"consumers_total_count,omitempty"`
+	ID               string          `json:"queue_id"`
+	Name             string          `json:"queue_name"`
+	Jurisdiction     string          `json:"jurisdiction,omitempty"`
+	CreatedOn        string          `json:"created_on,omitempty"`
+	ModifiedOn       string          `json:"modified_on,omitempty"`
+	Settings         QueueSettings   `json:"settings"`
+	Producers        []QueueProducer `json:"producers"`
+	ProducerCount    *int            `json:"producers_total_count,omitempty"`
+	Consumers        []QueueConsumer `json:"consumers"`
+	ConsumerCount    *int            `json:"consumers_total_count,omitempty"`
+	Fingerprint      string          `json:"fingerprint,omitempty"`
+	SettingsEditable bool            `json:"settingsEditable"`
+	rawSettings      json.RawMessage
+}
+
+func (q *Queue) UnmarshalJSON(data []byte) error {
+	type plain Queue
+	var value plain
+	var raw struct {
+		Settings json.RawMessage `json:"settings"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*q = Queue(value)
+	q.rawSettings = raw.Settings
+	var settings map[string]json.RawMessage
+	q.SettingsEditable = json.Unmarshal(raw.Settings, &settings) == nil && settings != nil && ValidQueueSettings(q.Settings)
+	for key := range settings {
+		if key != "delivery_delay" && key != "delivery_paused" && key != "message_retention_period" {
+			q.SettingsEditable = false
+		}
+		if string(settings[key]) == "null" {
+			q.SettingsEditable = false
+		}
+	}
+	canonical, _ := json.Marshal(settings)
+	identity, _ := json.Marshal([]string{q.ID, q.Name, q.Jurisdiction, q.CreatedOn, string(canonical)})
+	q.Fingerprint = fmt.Sprintf("%x", sha256.Sum256(identity))
+	return nil
 }
 
 func validQueue(item Queue) bool {

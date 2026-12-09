@@ -14,6 +14,7 @@ export default async function queues(browserPage, { baseURL = 'http://127.0.0.1:
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [{ id: 'legacy', name: '测试账号', accountId: 'a'.repeat(32), configured: true, tokens: { workers: token, pages: token } }], global: { configured: true } }) })
     }
     if (path === 'apps/accounts/legacy/applications') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], records: [], checkedAt: now, stale: false, cacheMiss: false }) })
+    if (path.endsWith('/queues/operations')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], owned: [] }) })
     if (!path.includes('/accounts/legacy/queues') || !['workers', 'pages'].includes(provider)) throw Error(`wrong scope: ${path}`)
     reads.push({ path, provider })
     if (mode === 'hold') { held = route; return }

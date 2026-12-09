@@ -176,6 +176,14 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 422, "worker_service_invalid", err.Error()
 	case errors.Is(err, cloudflareapi.ErrWorkerQueue):
 		status, code, message = 422, "worker_queue_invalid", err.Error()
+	case errors.Is(err, cloudflareapi.ErrQueueSettings):
+		status, code, message = 422, "queue_settings_invalid", err.Error()
+	case errors.Is(err, apps.ErrQueuePending):
+		status, code, message = 409, "queue_operation_pending", err.Error()
+	case errors.Is(err, apps.ErrQueueDeleteBlocked):
+		status, code, message = 409, "queue_delete_blocked", err.Error()
+	case errors.Is(err, apps.ErrQueueFile):
+		status, code, message = 422, "queue_operation_invalid", err.Error()
 	case errors.Is(err, cloudflareapi.ErrWorkerDurableObject):
 		status, code, message = 422, "worker_durable_object_invalid", err.Error()
 	case errors.Is(err, cloudflareapi.ErrResourceListIncomplete):

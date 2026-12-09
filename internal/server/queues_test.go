@@ -12,7 +12,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 )
 
-func TestQueuesUseProviderCredentialsAndRemainReadOnly(t *testing.T) {
+func TestQueuesUseProviderCredentialsAndReadsRemainTaskFree(t *testing.T) {
 	a, s, cookie, csrf := testServer(t)
 	account, id, token, calls := strings.Repeat("a", 32), strings.Repeat("b", 32), "global-queues-fixture", 0
 	if err := a.Accounts.SetIdentity("legacy", account); err != nil {
@@ -59,7 +59,7 @@ func TestQueuesUseProviderCredentialsAndRemainReadOnly(t *testing.T) {
 		}
 	}
 	for _, method := range []string{"POST", "PUT", "DELETE"} {
-		if response := call(s, method, base, "{}", cookie, csrf, "http://panel.test"); response.Code != 404 || calls != 0 {
+		if response := call(s, method, base, "{}", cookie, csrf, "http://panel.test"); (method == "POST" && response.Code != 400 || method != "POST" && response.Code != 404) || calls != 0 {
 			t.Fatal("read-only endpoint accepted mutation")
 		}
 	}

@@ -55,6 +55,12 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	}
 	profileIdentities["legacy"] = legacyIdentity
 	for name, data := range normalized {
+		if apps.IsQueueOperationPath(name) {
+			file, err := apps.ParseQueueOperationFile(name, data)
+			if err != nil || cfg.SchemaVersion < 39 || file.AccountID != profileIdentities[file.ProfileID] {
+				return nil, backup.ErrInvalid
+			}
+		}
 		if apps.IsResourceCreatePath(name) {
 			file, err := apps.ParseResourceCreateFile(name, data)
 			if err != nil || cfg.SchemaVersion < 25 || file.Schema >= 2 && cfg.SchemaVersion < 28 || file.Schema >= 3 && cfg.SchemaVersion < 29 || file.Schema >= 4 && cfg.SchemaVersion < 30 || file.Schema >= 5 && cfg.SchemaVersion < 31 || file.AccountID != profileIdentities[file.ProfileID] {
@@ -185,7 +191,7 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 			remove = append(remove, "cloudflare/remote.json", "cloudflare/dns.json")
 		}
 		for name := range old {
-			if apps.IsRecordPath(name) || apps.IsResourceCreatePath(name) {
+			if apps.IsRecordPath(name) || apps.IsResourceCreatePath(name) || apps.IsQueueOperationPath(name) {
 				remove = append(remove, name)
 			}
 			if files["cloudflare/accounts/registry.json"] != nil && strings.HasPrefix(name, "cloudflare/accounts/") && files[name] == nil {
