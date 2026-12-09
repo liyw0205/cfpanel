@@ -25,7 +25,7 @@ import (
 	"github.com/liyw0205/cfpanel/web"
 )
 
-var version = "v0.61.2"
+var version = "v0.62.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {

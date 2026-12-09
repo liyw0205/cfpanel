@@ -17,6 +17,7 @@ export default async function queues(browserPage, { baseURL = 'http://127.0.0.1:
     if (path.endsWith('/queues/operations')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], owned: [] }) })
     if (!path.includes('/accounts/legacy/queues') || !['workers', 'pages'].includes(provider)) throw Error(`wrong scope: ${path}`)
     reads.push({ path, provider })
+    if (path.endsWith('/consumers')) return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ queue: item, items: item.consumers, checkedAt: now }) })
     if (mode === 'hold') { held = route; return }
     return route.fulfill({ status: mode === 'fail' ? 403 : 200, contentType: 'application/json', body: JSON.stringify(mode === 'fail' ? { error: { code: 'upstream_error', message: 'fixture queue denied' } } : { items: path.endsWith('/' + id) ? [item] : [item, { queue_id: 'd'.repeat(32), queue_name: 'other-jobs', settings: {}, producers: [], consumers: [] }], checkedAt: now }) })
   })
@@ -37,6 +38,7 @@ export default async function queues(browserPage, { baseURL = 'http://127.0.0.1:
       if (await page.getByText('other-jobs', { exact: true }).count()) throw Error('search did not filter')
       await page.getByRole('button', { name: '查看队列 background-jobs', exact: true }).click()
       await page.getByText('消息保留时间', { exact: true }).waitFor()
+      await page.getByText('最大重试：0', { exact: true }).waitFor()
       if (!await page.getByText('0 秒', { exact: true }).isVisible() || !await page.getByText('已返回 1 / 3', { exact: true }).isVisible() || !await page.getByText('最大重试：0', { exact: true }).isVisible()) throw Error('zero fields or partial relation count lost')
       const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('dialog[open]')].every(node => node.getBoundingClientRect().right <= innerWidth))
       if (!fits) throw Error('queue dialog overflow')

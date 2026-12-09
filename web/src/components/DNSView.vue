@@ -40,8 +40,8 @@ const observedTasks = new Map<string, string>()
 const pendingRefreshTasks = new Map<string, string>()
 const pendingWriteTasks = new Set<string>()
 const refreshRequests = new Set<AbortController>(), nextAutoRefresh = new Map<string, number>()
-const zoneKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.source, account.value?.dnsToken?.revision, zonePage.value, zoneSearch.value]))
-const recordKey = computed(() => JSON.stringify([accountId.value, account.value?.dnsToken?.source, account.value?.dnsToken?.revision, zoneId.value, recordPage.value, recordSearch.value, recordType.value]))
+const zoneKey = computed(() => JSON.stringify([accountId.value, account.value?.accountId, account.value?.dnsToken?.configured, account.value?.dnsToken?.source, account.value?.dnsToken?.revision, zonePage.value, zoneSearch.value]))
+const recordKey = computed(() => JSON.stringify([accountId.value, account.value?.accountId, account.value?.dnsToken?.configured, account.value?.dnsToken?.source, account.value?.dnsToken?.revision, zoneId.value, recordPage.value, recordSearch.value, recordType.value]))
 let loadedZoneKey = '', loadedRecordKey = '', disposed = false
 let mutationKey = '', mutationFingerprint = ''
 
@@ -61,7 +61,7 @@ async function loadZones() {
     if (!result.cacheMiss && !result.stale) zoneRefreshError.value = ''
     if (!result.items.some(zone => zone.id === zoneId.value)) {
       chooseZone(result.items[0]?.id || '')
-    } else if (loadedRecordKey !== recordKey.value) void loadRecords()
+    } else if (loadedRecordKey !== recordKey.value && !recordBusy.value) void loadRecords()
   } catch (reason) {
     if (generation === zoneGeneration && key === zoneKey.value && !(reason instanceof DOMException && reason.name === 'AbortError')) error.value = presentError(reason)
   } finally { if (generation === zoneGeneration) { zoneBusy.value = false; autoRefresh() } }
@@ -117,13 +117,12 @@ async function refreshPage(kind: 'zones' | 'records', automatic: boolean) {
     const task = await api<Task>(path, 'POST', body, undefined, controller.signal)
     if (disposed) return
     pendingRefreshTasks.set(task.taskId, key)
-    emit('changed', task, automatic ? undefined : isZones ? '区域刷新任务已创建' : 'DNS 记录刷新任务已创建')
+    emit('changed', task)
     const latest = props.tasks.find(item => item.taskId === task.taskId)
     taskState(latest && !['queued', 'running', 'waiting_user', 'cancelling'].includes(latest.state) ? latest : task)
   } catch (reason) {
     if (!disposed && key === (isZones ? zoneKey.value : recordKey.value)) {
       notice.value = isZones ? '区域暂未更新，可重试刷新。' : 'DNS 记录暂未更新，可重试刷新。'
-      if (!automatic) error.value = presentError(reason)
     }
   } finally { clearTimeout(timeout); refreshRequests.delete(controller); refreshing.value = false; autoRefresh() }
 }
@@ -138,9 +137,12 @@ function autoRefresh() {
   }
 }
 
-function submitZoneSearch() { zoneSearch.value = zoneSearchDraft.value.trim(); zonePage.value = 1; void loadZones() }
-function submitRecordSearch() { recordSearch.value = recordSearchDraft.value.trim(); recordPage.value = 1; void loadRecords() }
-function chooseZone(id: string) { closeDialog(); pendingAbort?.abort(); pendingGeneration++; pendingWrites.value = []; pendingBusy.value = false; zoneId.value = id; records.value = undefined; recordRefreshError.value = ''; recordPage.value = 1; recordSearchDraft.value = ''; recordSearch.value = ''; recordType.value = ''; void loadRecords() }
+function submitZoneSearch() { zoneSearch.value = zoneSearchDraft.value.trim(); zonePage.value = 1 }
+function submitRecordSearch() { recordSearch.value = recordSearchDraft.value.trim(); recordPage.value = 1 }
+function chooseZone(id: string) {
+  if (zoneId.value === id) return
+  closeDialog(); pendingAbort?.abort(); pendingGeneration++; pendingWrites.value = []; pendingBusy.value = false; zoneId.value = id; records.value = undefined; recordRefreshError.value = ''; recordPage.value = 1; recordSearchDraft.value = ''; recordSearch.value = ''; recordType.value = ''
+}
 function taskState(task: Task) {
   const previousState = observedTasks.get(task.taskId)
   observedTasks.set(task.taskId, task.state)
@@ -163,29 +165,27 @@ function taskState(task: Task) {
   void loadPendingWrites()
   if (task.state === 'succeeded' && task.result?.needsReview !== true && task.result?.cacheRefreshed !== false) {
     if (task.result?.viewSearch !== undefined && (task.result.viewSearch !== recordSearch.value.toLowerCase() || task.result.viewType !== recordType.value)) {
-      void refreshRecords()
+      void refreshPage('records', true)
       return
     }
-    if (typeof task.result?.viewPage === 'number') recordPage.value = task.result.viewPage
-    void loadRecords()
+    if (typeof task.result?.viewPage === 'number' && task.result.viewPage !== recordPage.value) recordPage.value = task.result.viewPage
+    else void loadRecords()
   }
 }
 
-watch(() => props.accounts.map(item => `${item.id}:${item.dnsToken?.source}:${item.dnsToken?.revision || 0}:${item.dnsToken?.state}:${item.dnsToken?.writeState || 'unknown'}:${item.dnsToken?.writeCheckedAt || ''}`).join('|'), () => {
+watch(() => props.accounts.map(item => item.id).join('|'), () => {
   if (!props.accounts.some(item => item.id === accountId.value)) accountId.value = props.accounts[0]?.id || ''
-  else if (accountId.value) void loadZones()
 })
 watch(accountId, () => {
   closeDialog(); recordAbort?.abort(); pendingAbort?.abort(); recordGeneration++; pendingGeneration++; recordBusy.value = false; pendingBusy.value = false
   loadedZoneKey = ''; loadedRecordKey = ''; zoneRefreshError.value = ''; recordRefreshError.value = ''
   zoneId.value = ''; zones.value = undefined; records.value = undefined; pendingWrites.value = []; zonePage.value = 1; zoneSearch.value = ''; zoneSearchDraft.value = ''; recordPage.value = 1; recordSearch.value = ''; recordSearchDraft.value = ''; recordType.value = ''
-  if (accountId.value) void loadZones()
 })
 watch(() => props.tasks, next => next.forEach(taskState))
 watch(busy, value => { if (!value) autoRefresh() })
-watch(zonePage, () => { if (accountId.value) void loadZones() })
-watch(recordPage, () => { if (zoneId.value) void loadRecords() })
-watch(recordType, () => { if (zoneId.value) submitRecordSearch() })
+watch(zoneKey, () => { if (accountId.value) void loadZones() })
+watch(recordKey, () => { void loadRecords() })
+watch(recordType, () => { if (zoneId.value) submitRecordSearch() }, { flush: 'sync' })
 watch(() => draft.value.proxied, enabled => { if (enabled) draft.value.ttl = 1 })
 watch(() => draft.value.type, type => {
   advanced.value = dnsAdvancedDraft(type, editingRecord.value?.type === type ? editingRecord.value.data : {})
@@ -197,7 +197,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', autoRefresh)
   props.tasks.forEach(task => observedTasks.set(task.taskId, task.state))
   if (!props.accounts.some(item => item.id === accountId.value)) accountId.value = props.accounts[0]?.id || ''
-  if (accountId.value) void loadZones()
+  else if (accountId.value) void loadZones()
 })
 onUnmounted(() => { disposed = true; zoneGeneration++; recordGeneration++; pendingGeneration++; zoneAbort?.abort(); recordAbort?.abort(); pendingAbort?.abort(); refreshRequests.forEach(controller => controller.abort()); document.removeEventListener('visibilitychange', autoRefresh) })
 

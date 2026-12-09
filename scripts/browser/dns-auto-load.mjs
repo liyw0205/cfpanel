@@ -1,12 +1,12 @@
 export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19159', screenshotDir, inheritedToken = false } = {}) {
   const context = await page.context().browser().newContext({ viewport: { width: 1440, height: 960 } });
-  const view = await context.newPage(), errors = [], refreshes = [], sizes = [];
+  const view = await context.newPage(), errors = [], refreshes = [], reads = [], sizes = [];
   view.setDefaultTimeout(5000);
   const now = new Date().toISOString(), zoneA = 'b'.repeat(32), zoneB = 'c'.repeat(32);
   const accounts = ['legacy', 'other'].map(id => ({ id, name: id, revision: 1, state: 'authorized', accountId: id, certificatePresent: true, checkedAt: now, dnsToken: { configured: true, state: 'verified', revision: 1 } }));
   if (inheritedToken) for (const account of accounts) { account.dnsToken.state = 'unverified'; account.dnsToken.source = 'global'; }
   const zoneCaches = new Map(), recordCaches = new Map();
-  let tasks = [], sequence = 0, failRecords = false, holdRecords = false, held, notesFailure = false, notesReads = 0;
+  let tasks = [], sequence = 0, failRecords = false, holdRecords = false, held, notesFailure = false, notesReads = 0, tokenReads = 0;
   const check = (ok, message) => { if (!ok) throw new Error(message); };
   const zone = (account, index = 1) => ({ id: account === 'legacy' ? index === 1 ? zoneA : zoneB : 'd'.repeat(32), name: `${account}-${index}.example.com`, status: 'active', accountId: account });
   const zoneResult = (account, page, search) => ({ items: [zone(account, page)], page, search, perPage: 20, totalPages: 2, totalCount: 2, checkedAt: now, stale: false });
@@ -26,7 +26,9 @@ export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19
       if (path === 'cloudflared/status') return send({ installed: true, usable: true, platform: 'linux/arm64', currentVersion: '2026.12.0' });
       if (path === 'cloudflare/status') return send(accounts[0]);
       if (path === 'cloudflare/accounts') return send({ items: accounts });
+      if (path === 'apps/accounts') { tokenReads++; return send({ items: accounts, global: { configured: true } }); }
       if (path === 'tasks') return send({ items: tasks });
+      if (path === 'panel-update/history') return send({ items: [] });
       if (path === 'tunnels') return send({ items: [], checkedAt: now, stale: false });
       if (path === 'update/sources' || path === 'panel-update/sources') return send({ items: [{ id: 'direct', name: 'GitHub 直连' }] });
       if (path === 'panel-update') return send({ current: 'v0.12.4', latest: query.version || 'v0.12.5', target: 'linux-arm64', channel: 'stable', available: true, installable: true, checkedAt: now, stale: false });
@@ -36,9 +38,10 @@ export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19
         return notesFailure ? send({ error: { message: 'fixture release error' } }, 503) : send({ items: [{ tag_name: 'v0.13.0-rc.1', body: '预发布说明 fixture' }, { tag_name: 'v0.12.5', body: '稳定版更新说明 fixture', published_at: now }, { tag_name: 'v0.12.3', body: '历史版本说明 fixture' }] });
       }
       const parts = path.split('/'), account = parts[2], pageNumber = Number(query.page || 1), search = query.search || '', type = query.type || '';
+      if (path.endsWith('/dns-token')) return send(accounts.find(item => item.id === account).dnsToken);
       if (path.endsWith('/records/pending')) return send({ items: [] });
-      if (parts[3] === 'zones' && parts.length === 4) return send(zoneCaches.get(JSON.stringify([account, pageNumber, search])) || { items: [], page: pageNumber, totalPages: 1, totalCount: 0, cacheMiss: true, stale: true });
-      if (path.endsWith('/records')) return send(recordCaches.get(JSON.stringify([account, parts[4], pageNumber, search, type])) || { items: [], zoneId: parts[4], page: pageNumber, totalPages: 1, totalCount: 0, cacheMiss: true, stale: true });
+      if (parts[3] === 'zones' && parts.length === 4) { reads.push(path); return send(zoneCaches.get(JSON.stringify([account, pageNumber, search])) || { items: [], page: pageNumber, totalPages: 1, totalCount: 0, cacheMiss: true, stale: true }); }
+      if (path.endsWith('/records')) { reads.push(path); return send(recordCaches.get(JSON.stringify([account, parts[4], pageNumber, search, type])) || { items: [], zoneId: parts[4], page: pageNumber, totalPages: 1, totalCount: 0, cacheMiss: true, stale: true }); }
       throw new Error(`Unexpected read ${path}`);
     }
     check(path.endsWith('/refresh') && path.startsWith('cloudflare/accounts/'), `Unexpected mutation ${path}`);
@@ -46,7 +49,7 @@ export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19
     refreshes.push({ path, body });
     const task = { taskId: String(++sequence), targetId: `account:${account}`, kind: records ? 'cloudflare.records.refresh' : 'cloudflare.zones.refresh', automatic: !!body.automatic, state: 'succeeded', phase: 'done', startedAt: now, finishedAt: now, result: { accountId: account, zoneId: records ? parts[4] : undefined } };
     if (records) {
-      if (failRecords) { task.state = 'failed'; task.error = 'fixture unavailable'; }
+      if (failRecords) { task.state = 'failed'; task.error = 'Cloudflare rate limited the DNS API request'; }
       else if (holdRecords) { task.state = 'running'; held = { task, account, zoneId: parts[4], body }; }
       else recordCaches.set(JSON.stringify([account, parts[4], body.page, body.search, body.type]), recordResult(account, parts[4], body.page, body.search, body.type));
     } else {
@@ -66,6 +69,14 @@ export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19
     await view.getByRole('cell', { name: '203.0.113.10', exact: true }).waitFor();
     check(refreshes.length === 2 && refreshes.every(item => item.body.automatic), `Initial refreshes: ${JSON.stringify(refreshes)}`);
     check(await view.locator('.toast').count() === 0, 'Automatic load produced toast noise');
+    check(reads.filter(path => path.endsWith('/zones')).length === 2 && reads.filter(path => path.endsWith('/records')).length === 2, `Duplicate initial cache reads: ${JSON.stringify(reads)}`);
+    check(tokenReads === 1, `DNS tasks triggered ${tokenReads} unnecessary Token settings loads`);
+    const initialReads = reads.length;
+    accounts[0].dnsToken.writeState = 'verified'; accounts[0].dnsToken.writeCheckedAt = now;
+    await snapshot();
+    await view.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    check(reads.length === initialReads && refreshes.length === 2, 'Write permission state triggered redundant DNS loads');
+    check(tokenReads === 1, 'Unchanged Token settings were reloaded on a snapshot');
     await view.reload(); await view.getByRole('cell', { name: '203.0.113.10', exact: true }).waitFor();
     check(refreshes.length === 2, 'Fresh cache was refreshed unnecessarily');
     await view.getByLabel('按 DNS 类型筛选').selectOption('TXT');
@@ -84,7 +95,20 @@ export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19
     failRecords = false;
     await view.getByRole('button', { name: '刷新当前记录页', exact: true }).click();
     await view.getByRole('cell', { name: '203.0.113.10', exact: true }).waitFor();
-    check(refreshes.at(-1).body.automatic === false, 'Manual retry lost manual task feedback');
+    check(refreshes.at(-1).body.automatic === false, 'Manual retry lost its task identity');
+    check(await view.locator('.toast').count() === 0, 'Manual DNS refresh produced toast noise');
+    failRecords = true;
+    await view.getByRole('button', { name: '刷新当前记录页', exact: true }).click();
+    await view.getByText('DNS 记录暂未更新，可重试刷新。', { exact: true }).waitFor();
+    await view.getByRole('cell', { name: '203.0.113.10', exact: true }).waitFor();
+    check(await view.locator('.toast').count() === 0, 'DNS rate limit produced an intrusive toast');
+    await navigate('日志');
+    await view.locator('#log-tab-dns').click();
+    await view.getByText('Cloudflare DNS API 请求过于频繁，请稍后重试。', { exact: true }).first().waitFor();
+    failRecords = false;
+    await navigate('DNS 管理');
+    await view.getByRole('button', { name: '下一页', exact: true }).first().click();
+    await view.getByRole('cell', { name: '203.0.113.10', exact: true }).waitFor();
     const closeToast = view.getByRole('button', { name: '关闭提示', exact: true }); if (await closeToast.count()) await closeToast.click();
     const stale = recordCaches.get(JSON.stringify(['legacy', zoneB, 1, '', ''])); stale.stale = true;
     holdRecords = true;
@@ -119,6 +143,6 @@ export default async function dnsAutoLoad(page, { baseURL = 'http://127.0.0.1:19
     notesFailure = false; await view.getByRole('button', { name: '重试加载更新说明', exact: true }).click();
     await view.getByText('历史版本说明 fixture', { exact: true }).waitFor();
     check(errors.length === 0 && sizes.every(size => size.scroll <= size.width), JSON.stringify({ errors, sizes }));
-    return { automaticZonesAndRecords: true, freshCacheReused: true, filtersAndPagination: true, failureRetry: true, accountIsolation: true, clearedTokenClearsView: true, automaticReleaseNotes: true, refreshes: refreshes.length, notesReads, sizes, errors };
+    return { automaticZonesAndRecords: true, freshCacheReused: true, duplicateLoadsAvoided: true, manualRefreshSilent: true, rateLimitInDNSLogs: true, failurePreservesCache: true, filtersAndPagination: true, failureRetry: true, accountIsolation: true, clearedTokenClearsView: true, automaticReleaseNotes: true, refreshes: refreshes.length, notesReads, sizes, errors };
   } finally { await context.close(); }
 }

@@ -178,6 +178,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 422, "worker_queue_invalid", err.Error()
 	case errors.Is(err, cloudflareapi.ErrQueueSettings):
 		status, code, message = 422, "queue_settings_invalid", err.Error()
+	case errors.Is(err, cloudflareapi.ErrQueueConsumer):
+		status, code, message = 422, "queue_consumer_invalid", err.Error()
 	case errors.Is(err, apps.ErrQueuePending):
 		status, code, message = 409, "queue_operation_pending", err.Error()
 	case errors.Is(err, apps.ErrQueueDeleteBlocked):

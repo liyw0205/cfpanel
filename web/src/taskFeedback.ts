@@ -25,6 +25,7 @@ export const taskNames: Record<string, string> = {
   'apps.source.build': '源码独立构建',
   'apps.resources.create': '新建云端资源', 'apps.resources.resolve': '核验云端资源',
   'apps.queues.create': '新建队列', 'apps.queues.update': '更新队列配置', 'apps.queues.delete': '删除队列', 'apps.queues.resolve': '核验队列操作',
+  'apps.queues.consumer.create': '创建队列消费者', 'apps.queues.consumer.update': '更新队列消费者', 'apps.queues.consumer.delete': '解除队列消费者',
   'apps.resources.register': '关联已有资源', 'apps.resources.preview': '扫描资源引用', 'apps.resources.delete': '删除云端资源', 'apps.resources.verify': '核验资源删除', 'apps.resources.forget': '解除资源记录',
   'cloudflare.api-token.set': '设置全局 API Token', 'cloudflare.api-token.clear': '清除全局 API Token',
   'apps.token.set': '设置独立 Token', 'apps.token.clear': '清除独立 Token', 'apps.account.bind': '绑定 API 账号', 'apps.refresh': '刷新应用列表',
@@ -95,12 +96,17 @@ const successMessages: Record<string, string> = {
   'backup.create': '备份已保存', 'backup.upload': '备份已保存', 'backup.restore': '配置恢复完成',
 }
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
+export function isQuietTask(task: Task): boolean {
+  return !!task.automatic || ['cloudflare.zones.refresh', 'cloudflare.records.refresh'].includes(task.kind)
+}
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
   if (task.kind === 'apps.refresh' && task.state === 'succeeded' && task.result?.discoveryLimited === true) return { kind: 'status', message: '应用刷新成功，已使用兼容列表；仅包含已部署脚本，详情见应用日志。' }
   if (task.kind.startsWith('apps.queues.')) {
     if (task.result?.abandoned === true) return { kind: 'alert', message: '已放弃本地队列核验，不代表云端操作成功；未重复提交或删除消息。' }
     if (task.result?.queueDeleted === true) return { kind: 'status', message: '队列删除并核验成功。' }
+    if (task.result?.consumerDeleted === true) return { kind: 'status', message: '消费者解除并核验成功，Worker、队列及消息保留。' }
+    if (task.result?.consumerVerified === true) return { kind: 'status', message: task.result.accepted ? '所选消费者已核验并接受，未重复创建。' : `${name}并核验成功。` }
     if (task.result?.queueVerified === true) return { kind: 'status', message: task.result.accepted ? '所选队列已核验并接受，未重复创建，不授予删除归属。' : `${name}并核验成功。` }
     if (task.result?.verifyRequired === true) return { kind: 'alert', message: '队列操作仍待核验，请在 Queues 中只读核验；不会重复提交，详情见应用日志。' }
   }
@@ -163,7 +169,7 @@ function terminalFeedback(task: Task): TaskFeedback | undefined {
 export function createTaskFeedbackTracker() {
   const observed = new Map<string, Task>(), notified = new Set<string>()
   function finish(task: Task) {
-    if (task.automatic) return
+    if (isQuietTask(task)) return
     if (notified.has(task.taskId)) return
     const feedback = terminalFeedback(task)
     if (feedback) notified.add(task.taskId)

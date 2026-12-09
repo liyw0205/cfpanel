@@ -10,6 +10,7 @@ export default async function queueManagement(browserPage, { baseURL = 'http://1
     if (path.endsWith('/auth/state')) result = { setupRequired: true }
     else if (request.method() === 'GET') {
       if (path.endsWith('/operations')) result = { items: operations, owned: [] }
+      else if (path.endsWith('/consumers')) result = { queue, items: [], checkedAt: now }
       else if (path.endsWith('/delete-preview')) result = { queue, fingerprint: 'd'.repeat(64), scanComplete: !blocked, references: [], blockers: blocked ? ['历史版本仍引用此队列'] : [] }
       else result = { items: queue ? [queue] : [], checkedAt: now }
     } else {

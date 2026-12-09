@@ -385,7 +385,7 @@ func (r *AccountRegistry) CachedZone(id, zoneID string) (DNSZone, error) {
 	return zone, nil
 }
 
-func (r *AccountRegistry) RefreshZones(ctx context.Context, run *tasks.Run, id string, page int, search string) (DNSZonePage, error) {
+func (r *AccountRegistry) RefreshZones(ctx context.Context, run *tasks.Run, id string, page int, search string, automatic bool) (DNSZonePage, error) {
 	profile, ok := r.Profile(id)
 	if !ok {
 		return DNSZonePage{}, os.ErrNotExist
@@ -400,7 +400,7 @@ func (r *AccountRegistry) RefreshZones(ctx context.Context, run *tasks.Run, id s
 	if err := run.Phase("reading_cloudflare_zones", true); err != nil {
 		return DNSZonePage{}, err
 	}
-	return account.RefreshZones(ctx, profile.AccountID, page, search)
+	return account.refreshZones(ctx, profile.AccountID, page, search, dnsRefreshMaxAge(automatic))
 }
 
 func (r *AccountRegistry) CachedRecords(id, zoneID string, page int, search, recordType string) (DNSRecordPage, error) {
@@ -418,7 +418,7 @@ func (r *AccountRegistry) CachedRecords(id, zoneID string, page int, search, rec
 	return account.CachedRecords(profile.AccountID, zoneID, page, search, recordType)
 }
 
-func (r *AccountRegistry) RefreshRecords(ctx context.Context, run *tasks.Run, id, zoneID string, page int, search, recordType string) (DNSRecordPage, error) {
+func (r *AccountRegistry) RefreshRecords(ctx context.Context, run *tasks.Run, id, zoneID string, page int, search, recordType string, automatic bool) (DNSRecordPage, error) {
 	profile, ok := r.Profile(id)
 	if !ok {
 		return DNSRecordPage{}, os.ErrNotExist
@@ -433,7 +433,7 @@ func (r *AccountRegistry) RefreshRecords(ctx context.Context, run *tasks.Run, id
 	if err := run.Phase("reading_cloudflare_records", true); err != nil {
 		return DNSRecordPage{}, err
 	}
-	return account.RefreshRecords(ctx, profile.AccountID, zoneID, page, search, recordType)
+	return account.refreshRecords(ctx, profile.AccountID, zoneID, page, search, recordType, dnsRefreshMaxAge(automatic))
 }
 
 func (r *AccountRegistry) DiscoverTunnelDNS(ctx context.Context, run *tasks.Run, id, tunnelID string, zoneIDs []string) ([]TunnelDNSCandidate, error) {

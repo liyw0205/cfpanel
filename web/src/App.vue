@@ -6,7 +6,7 @@ import { notify, reportError } from './feedback'
 import { presentError } from './errors'
 import ToastHost from './components/ToastHost.vue'
 import LogsView from './components/LogsView.vue'
-import { activeTaskStates, createTaskFeedbackTracker } from './taskFeedback'
+import { activeTaskStates, createTaskFeedbackTracker, isQuietTask } from './taskFeedback'
 import { createPanelReleaseCheck, type PanelReleaseInfo } from './panelReleaseCheck'
 import CloudflareView from './components/CloudflareView.vue'
 import TunnelsView from './components/TunnelsView.vue'
@@ -178,14 +178,14 @@ function acceptTask(task?: Task, acceptedMessage?: string) {
     const current = tasks.value.find(item => item.taskId === task.taskId)
     const latest = current && !activeTaskStates.includes(current.state) ? current : task
     tasks.value = current ? tasks.value.map(item => item.taskId === task.taskId ? latest : item) : [latest, ...tasks.value]
-    if (acceptedMessage && !latest.automatic && activeTaskStates.includes(latest.state)) notify(acceptedMessage)
+    if (acceptedMessage && !isQuietTask(latest) && activeTaskStates.includes(latest.state)) notify(acceptedMessage)
     showTaskFeedback(taskFeedback.accept(latest))
   } else if (acceptedMessage) notify(acceptedMessage)
 }
 function taskChanged(task?: Task, acceptedMessage?: string) {
   if (state.value !== 'ready') return
   acceptTask(task, acceptedMessage)
-  refresh().catch(reportError)
+  refresh().catch(reason => { if (!task || !isQuietTask(task)) reportError(reason) })
 }
 async function refreshRemoteWhenNeeded() {
   if (state.value !== 'ready' || !events || document.visibilityState !== 'visible' || !['overview', 'tunnels', 'cloudflare'].includes(page.value) ||

@@ -41,7 +41,7 @@ function show(bind = false) {
 function close() { if (!busy.value) { open.value = false; token.value = '' } }
 watch(selectedProfile, () => { identity.value = formProfile.value?.accountId || (!props.service ? data.value?.global.accountId : '') || '' })
 watch(() => [props.refreshKey, props.accountId, props.service], () => { close(); void load() })
-watch(() => [pendingTaskId.value, props.tasks.filter(task => task.kind.startsWith('apps.token.') || task.kind.startsWith('cloudflare.api-token.') || task.kind.startsWith('cloudflare.dns-token.') || task.kind === 'apps.account.bind' || task.kind === 'backup.restore').map(task => `${task.taskId}:${task.state}`).join('|')], () => {
+watch([pendingTaskId, () => props.tasks.filter(task => task.kind.startsWith('apps.token.') || task.kind.startsWith('cloudflare.api-token.') || task.kind.startsWith('cloudflare.dns-token.') || task.kind === 'apps.account.bind' || task.kind === 'backup.restore').map(task => `${task.taskId}:${task.state}`).join('|')], () => {
   const task = props.tasks.find(item => item.taskId === pendingTaskId.value)
   if (task && !activeTaskStates.includes(task.state)) void finishSave(task)
   else void load()

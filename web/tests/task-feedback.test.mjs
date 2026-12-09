@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createTaskFeedbackTracker, taskCategory, taskNames } from '../src/taskFeedback.ts';
+import { createTaskFeedbackTracker, isQuietTask, taskCategory, taskNames } from '../src/taskFeedback.ts';
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
@@ -26,6 +26,19 @@ test('queue lifecycle feedback separates verified writes, unknown results and lo
     assert.equal(feedback({ verifyRequired: true }).kind, 'alert');
     assert.match(feedback({ verifyRequired: true }).message, /不会重复提交.*应用日志/);
     assert.equal(feedback({ abandoned: true }).kind, 'alert');
+    assert.match(feedback({ abandoned: true }).message, /不代表云端操作成功/);
+  }
+});
+
+test('consumer feedback distinguishes verified association, removal, acceptance and unknown writes', () => {
+  for (const kind of ['apps.queues.consumer.create', 'apps.queues.consumer.update', 'apps.queues.consumer.delete']) {
+    assert.equal(taskCategory(kind), 'applications');
+    assert.ok(taskNames[kind]);
+    const feedback = result => createTaskFeedbackTracker().accept(task('succeeded', kind, 'consumer', { result }));
+    assert.match(feedback({ consumerVerified: true }).message, /消费者.*核验成功/);
+    assert.match(feedback({ consumerDeleted: true }).message, /解除并核验成功.*队列及消息保留/);
+    assert.match(feedback({ consumerVerified: true, accepted: true }).message, /所选消费者.*未重复创建/);
+    assert.equal(feedback({ verifyRequired: true }).kind, 'alert');
     assert.match(feedback({ abandoned: true }).message, /不代表云端操作成功/);
   }
 });
@@ -78,6 +91,26 @@ test('automatic refreshes stay silent for every terminal state and event orderin
   }
 });
 
+test('ordinary DNS refreshes stay in logs without queued or terminal toast feedback', () => {
+  for (const kind of ['cloudflare.zones.refresh', 'cloudflare.records.refresh']) {
+    for (const state of ['succeeded', 'failed', 'partial', 'cancelled', 'interrupted']) {
+      const tracker = createTaskFeedbackTracker();
+      const finished = task(state, kind, `${kind}-${state}`, { automatic: false, error: 'Cloudflare rate limited the DNS API request' });
+      assert.equal(isQuietTask(finished), true);
+      assert.equal(taskCategory(kind), 'dns');
+      tracker.observe([{ ...finished, state: 'running' }]);
+      assert.deepEqual(tracker.observe([finished]), []);
+      assert.equal(tracker.accept(finished), undefined);
+      assert.equal(tracker.accept({ ...finished, state: 'queued' }), undefined);
+    }
+  }
+  for (const kind of ['cloudflare.records.create', 'cloudflare.records.update', 'cloudflare.records.delete', 'cloudflare.dns-token.set']) {
+    const finished = task('succeeded', kind);
+    assert.equal(isQuietTask(finished), false);
+    assert.ok(createTaskFeedbackTracker().accept(finished));
+  }
+});
+
 test('refresh and DNS discovery are tunnel logs, not authorization logs', () => {
   for (const kind of ['cloudflare.refresh', 'cloudflare.dns', 'tunnel.credentials', 'tunnel.create.recover', 'tunnel.cleanup', 'tunnel.migrate']) assert.equal(taskCategory(kind), 'tunnel');
   for (const kind of ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear']) assert.equal(taskCategory(kind), 'authorization');
@@ -115,9 +148,11 @@ test('fast terminal responses and SSE-before-response are not lost', () => {
   assert.deepEqual(tracker.observe([task('succeeded', 'tunnel.credentials', 'fast')]), []);
 });
 
-test('all named operations get distinct success feedback', () => {
+test('named commands get success feedback while ordinary DNS refreshes remain quiet', () => {
   for (const kind of Object.keys(taskNames)) {
-    const result = createTaskFeedbackTracker().accept(task('succeeded', kind, 'fixture', { result: { deploymentVerified: true } }));
+    const finished = task('succeeded', kind, 'fixture', { result: { deploymentVerified: true } });
+    const result = createTaskFeedbackTracker().accept(finished);
+    if (isQuietTask(finished)) { assert.equal(result, undefined); continue; }
     assert.equal(result.kind, 'status');
     assert.ok(result.message.includes('成功') || ['本机授权已清除', '备份已保存', '配置恢复完成'].includes(result.message));
   }

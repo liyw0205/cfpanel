@@ -38,6 +38,7 @@ type QueueOperation struct {
 	Status       string                       `json:"status"`
 	StartedAt    time.Time                    `json:"startedAt"`
 	FinishedAt   *time.Time                   `json:"finishedAt,omitempty"`
+	Consumer     *QueueConsumerIntent         `json:"consumer,omitempty"`
 }
 
 type QueueOperationFile struct {
@@ -58,7 +59,7 @@ func IsQueueOperationPath(path string) bool { return queueFilePattern.MatchStrin
 
 func ParseQueueOperationFile(path string, data []byte) (QueueOperationFile, error) {
 	var file QueueOperationFile
-	if len(data) > 1<<20 || !IsQueueOperationPath(path) || json.Unmarshal(data, &file) != nil || file.Schema != 1 || QueueOperationPath(file.ProfileID) != path || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || file.Owned == nil || len(file.Items) > 32 || len(file.Owned) > 512 {
+	if len(data) > 1<<20 || !IsQueueOperationPath(path) || json.Unmarshal(data, &file) != nil || file.Schema < 1 || file.Schema > 2 || QueueOperationPath(file.ProfileID) != path || !cloudflareapi.ValidAccountID(file.AccountID) || file.Items == nil || file.Owned == nil || len(file.Items) > 32 || len(file.Owned) > 512 {
 		return file, ErrQueueFile
 	}
 	seen := map[string]bool{}
@@ -67,7 +68,11 @@ func ParseQueueOperationFile(path string, data []byte) (QueueOperationFile, erro
 			return file, ErrQueueFile
 		}
 		seen[item.TaskID] = true
-		if item.Action != "create" && item.Action != "update" && item.Action != "delete" || item.QueueID != "" && !cloudflareapi.ValidAccountID(item.QueueID) || item.Action != "create" && (!cloudflareapi.ValidAccountID(item.QueueID) || !ValidFingerprint(item.Fingerprint)) {
+		consumerAction := item.Action == "consumer_create" || item.Action == "consumer_update" || item.Action == "consumer_delete"
+		if item.Action != "create" && item.Action != "update" && item.Action != "delete" && !consumerAction || item.QueueID != "" && !cloudflareapi.ValidAccountID(item.QueueID) || item.Action != "create" && (!cloudflareapi.ValidAccountID(item.QueueID) || !ValidFingerprint(item.Fingerprint)) {
+			return file, ErrQueueFile
+		}
+		if consumerAction && (file.Schema < 2 || !validQueueConsumerIntent(item)) || !consumerAction && item.Consumer != nil {
 			return file, ErrQueueFile
 		}
 		if item.Action == "create" && (item.Previous != nil || item.Fingerprint != "" || item.Settings.DeliveryPaused != nil) || item.Action == "update" && item.Previous == nil || item.Action == "delete" && (item.Previous != nil || item.Settings.DeliveryDelay != nil || item.Settings.DeliveryPaused != nil || item.Settings.MessageRetentionPeriod != nil) {
@@ -132,8 +137,12 @@ func (m *Manager) saveQueueOperations(file QueueOperationFile) error {
 	if _, err := ParseQueueOperationFile(QueueOperationPath(file.ProfileID), data); err != nil {
 		return err
 	}
-	if m.BeforeQueueWrite != nil {
-		if err := m.BeforeQueueWrite(); err != nil {
+	before := m.BeforeQueueWrite
+	if file.Schema >= 2 {
+		before = m.BeforeQueueConsumerWrite
+	}
+	if before != nil {
+		if err := before(); err != nil {
 			return err
 		}
 	}
@@ -160,7 +169,7 @@ func (m *Manager) checkQueuePending(accountID, queueID, name string) error {
 			return err
 		}
 		for _, item := range file.Items {
-			if item.Status == "pending" && (queueID == "" || item.QueueID == queueID || item.Name == name) {
+			if item.Status == "pending" && (queueID == "" || item.QueueID == queueID || item.Name == name || item.Consumer != nil && item.Consumer.DeadLetter != nil && (item.Consumer.DeadLetter.QueueID == queueID || item.Consumer.DeadLetter.Name == name)) {
 				return ErrQueuePending
 			}
 		}
@@ -365,7 +374,8 @@ func (m *Manager) ResolveQueueOperation(ctx context.Context, id string, request 
 			if item.TaskID != request.IntentID {
 				continue
 			}
-			if item.Status != "pending" || item.Name != request.ConfirmName || request.CandidateID != "" && (!cloudflareapi.ValidAccountID(request.CandidateID) || request.Abandon || item.Action != "create" || item.QueueID != "") {
+			candidateAllowed := item.Action == "create" && item.QueueID == "" || item.Action == "consumer_create" && item.Consumer != nil && item.Consumer.ID == ""
+			if item.Status != "pending" || item.Name != request.ConfirmName || request.CandidateID != "" && (!cloudflareapi.ValidAccountID(request.CandidateID) || request.Abandon || !candidateAllowed) {
 				return ErrInput
 			}
 			if request.Abandon {
@@ -390,6 +400,9 @@ func queueIdentityMatches(queue cloudflareapi.Queue, item QueueOperation) bool {
 }
 
 func (m *Manager) verifyQueueOperation(ctx context.Context, file *QueueOperationFile, item *QueueOperation, credential Credential, candidateID string) (map[string]any, error) {
+	if item.Consumer != nil {
+		return m.verifyQueueConsumerOperation(ctx, file, item, credential, candidateID)
+	}
 	result := map[string]any{"intentId": item.TaskID, "verifyRequired": true}
 	token := credential.Token
 	if item.QueueID == "" && candidateID == "" {

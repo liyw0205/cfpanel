@@ -27,12 +27,14 @@ type QueueProducer struct {
 }
 
 type QueueConsumerSettings struct {
-	BatchSize           *int `json:"batch_size,omitempty"`
-	MaxConcurrency      *int `json:"max_concurrency,omitempty"`
-	MaxRetries          *int `json:"max_retries,omitempty"`
-	MaxWaitTimeMS       *int `json:"max_wait_time_ms,omitempty"`
-	RetryDelay          *int `json:"retry_delay,omitempty"`
-	VisibilityTimeoutMS *int `json:"visibility_timeout_ms,omitempty"`
+	BatchSize            *int `json:"batch_size,omitempty"`
+	MaxConcurrency       *int `json:"max_concurrency,omitempty"`
+	MaxRetries           *int `json:"max_retries,omitempty"`
+	MaxWaitTimeMS        *int `json:"max_wait_time_ms,omitempty"`
+	RetryDelay           *int `json:"retry_delay,omitempty"`
+	VisibilityTimeoutMS  *int `json:"visibility_timeout_ms,omitempty"`
+	ConcurrencyAutomatic bool `json:"-"`
+	invalid              bool
 }
 
 type QueueConsumer struct {
@@ -42,6 +44,9 @@ type QueueConsumer struct {
 	QueueName       string                `json:"queue_name,omitempty"`
 	DeadLetterQueue string                `json:"dead_letter_queue,omitempty"`
 	Settings        QueueConsumerSettings `json:"settings"`
+	CreatedOn       string                `json:"created_on,omitempty"`
+	Fingerprint     string                `json:"fingerprint"`
+	Editable        bool                  `json:"editable"`
 }
 
 type Queue struct {

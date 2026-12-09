@@ -466,6 +466,9 @@ func (a *Account) fetchZones(ctx context.Context, token, accountID string, page 
 }
 
 func (a *Account) doDNSJSON(request *http.Request, target any) error {
+	if delay := a.dnsRateDelay(request.Header.Get("Authorization")); delay > 0 {
+		return &dnsRateLimitError{Delay: delay}
+	}
 	client := a.dnsHTTPClient()
 	response, err := client.Do(request)
 	if err != nil {
@@ -491,12 +494,13 @@ func (a *Account) doDNSJSON(request *http.Request, target any) error {
 		return ErrDNSForbidden
 	}
 	if response.StatusCode == http.StatusTooManyRequests {
-		delay := time.Second
+		delay := time.Minute
 		if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds >= 0 && seconds <= 86400 {
 			delay = time.Duration(max(1, seconds)) * time.Second
 		} else if when, err := http.ParseTime(response.Header.Get("Retry-After")); err == nil {
 			delay = max(time.Second, min(24*time.Hour, time.Until(when)))
 		}
+		a.rememberDNSRateLimit(request.Header.Get("Authorization"), delay)
 		return &dnsRateLimitError{Delay: delay}
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
@@ -551,11 +555,16 @@ func (a *Account) CachedZones(accountID string, page int, search string) DNSZone
 	}
 	result := entry.Page
 	result.Items = slices.Clone(entry.Page.Items)
-	result.Stale = time.Since(result.CheckedAt) > 5*time.Minute
+	result.Stale = time.Since(result.CheckedAt) > dnsCacheMaxAge
 	return result
 }
 
 func (a *Account) RefreshZones(ctx context.Context, accountID string, page int, search string) (DNSZonePage, error) {
+	return a.refreshZones(ctx, accountID, page, search, 0)
+}
+
+func (a *Account) refreshZones(ctx context.Context, accountID string, page int, search string, maxAge time.Duration) (DNSZonePage, error) {
+	started := time.Now()
 	a.dnsTokenMu.Lock()
 	defer a.dnsTokenMu.Unlock()
 	credential, _, err := a.readDNSToken()
@@ -564,6 +573,15 @@ func (a *Account) RefreshZones(ctx context.Context, accountID string, page int, 
 	}
 	if credential.Token == "" {
 		return DNSZonePage{}, ErrDNSNotConfigured
+	}
+	search, err = NormalizeZoneSearch(search)
+	if err != nil || page < 1 || page > DNSZonePageLimit || !validAccountIdentity(accountID) {
+		return DNSZonePage{}, ErrDNSInvalidSearch
+	}
+	cached := a.CachedZones(accountID, page, search)
+	// Reuse a fresh page, including a refresh completed while waiting for the lock.
+	if !cached.CacheMiss && !cached.Stale && (time.Since(cached.CheckedAt) < maxAge || !cached.CheckedAt.Before(started)) {
+		return cached, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

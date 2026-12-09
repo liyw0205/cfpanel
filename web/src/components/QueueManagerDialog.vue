@@ -3,11 +3,12 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ArrowLeft, Eye, Plus, RefreshCw, Save, Search, Settings2, ShieldCheck, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { notify, reportError } from '../feedback'
-import type { Queue, QueuesSnapshot, QueueOperation, QueueOperationFile, QueueDeletePreview } from '../queueTypes'
+import type { Queue, QueueConsumer, QueuesSnapshot, QueueOperation, QueueOperationFile, QueueDeletePreview } from '../queueTypes'
 import type { Task } from '../types'
 import { activeTaskStates } from '../taskFeedback'
 import { queueSettingsDraft, queueSettingsPatch, queueRetentionRisk, queueDeleteReady } from '../queueSettings.mjs'
 import EditorDialog from './EditorDialog.vue'
+import QueueConsumersPane from './QueueConsumersPane.vue'
 
 const props = defineProps<{ accountId: string; provider: 'workers' | 'pages'; tasks?: Task[]; disabled?: boolean }>()
 const emit = defineEmits<{ close: []; changed: [task?: Task, message?: string] }>()
@@ -17,14 +18,15 @@ const base = `apps/accounts/${encodeURIComponent(props.accountId)}/queues`
 const mode = ref<'browse' | 'create' | 'edit' | 'delete' | 'resolve'>('browse'), name = ref(''), jurisdiction = ref(''), confirmation = ref('')
 const draft = ref(queueSettingsDraft()), retentionConfirmed = ref(false), dataLossConfirmed = ref(false), abandonConfirmed = ref(false)
 const operations = ref<QueueOperation[]>([]), operationID = ref(''), candidates = ref<Queue[]>([]), candidateID = ref(''), preview = ref<QueueDeletePreview>()
+const consumerCandidates = ref<QueueConsumer[]>([]), consumerBusy = ref(false), consumerEpoch = ref(0)
 const submitting = ref(false), pending = ref(false), taskID = ref(''), handled = new Set<string>(), lifetime = new AbortController()
 const task = computed(() => props.tasks?.find(item => item.taskId === taskID.value))
-const busy = computed(() => loading.value || submitting.value || pending.value)
+const busy = computed(() => loading.value || submitting.value || pending.value || consumerBusy.value)
 const operation = computed(() => operations.value.find(item => item.taskId === operationID.value))
 const settingsResult = computed(() => { try { return { patch: queueSettingsPatch(mode.value === 'edit' ? selected.value : undefined, draft.value), error: '' } } catch (cause) { return { patch: {}, error: (cause as Error).message } } })
 const retentionRisk = computed(() => mode.value === 'edit' && queueRetentionRisk(selected.value, settingsResult.value.patch))
 let requestKey = '', requestBody = ''
-const settingsLabels: Record<string, string> = { batch_size: '批量大小', max_concurrency: '最大并发', max_retries: '最大重试', max_wait_time_ms: '最大等待（毫秒）', retry_delay: '重试延迟（秒）', visibility_timeout_ms: '可见性超时（毫秒）' }
+const operationLabels: Record<string, string> = { create: '新建队列', update: '更新队列', delete: '删除队列', consumer_create: '创建消费者', consumer_update: '更新消费者', consumer_delete: '解除消费者' }
 let controller: AbortController | undefined, disposed = false, epoch = 0
 
 async function load(queueID = '', manual = false) {
@@ -52,7 +54,7 @@ async function loadOperations() {
 }
 function open(action: 'create' | 'edit' | 'resolve') {
   mode.value = action; confirmation.value = ''; retentionConfirmed.value = dataLossConfirmed.value = abandonConfirmed.value = false
-  candidates.value = []; candidateID.value = ''; preview.value = undefined
+  candidates.value = []; consumerCandidates.value = []; candidateID.value = ''; preview.value = undefined
   draft.value = queueSettingsDraft(action === 'edit' ? selected.value : undefined)
   if (action === 'create') { name.value = ''; jurisdiction.value = '' }
 }
@@ -70,15 +72,23 @@ async function deletePreview() {
 }
 async function finish(value: Task) {
   if (disposed || handled.has(value.taskId)) return
+  const wasConsumer = !!operation.value?.consumer || value.kind.startsWith('apps.queues.consumer.')
   handled.add(value.taskId); pending.value = false
   await loadOperations()
-  if (value.result?.verifyRequired) { mode.value = 'resolve'; operationID.value = String(value.result.intentId || operationID.value); candidates.value = Array.isArray(value.result.candidates) ? value.result.candidates as Queue[] : []; candidateID.value = ''; confirmation.value = operation.value?.name || '' }
-  else if (value.result?.queueVerified || value.result?.queueDeleted) {
+  if (value.result?.verifyRequired) { mode.value = 'resolve'; operationID.value = String(value.result.intentId || operationID.value); candidates.value = Array.isArray(value.result.candidates) ? value.result.candidates as Queue[] : []; consumerCandidates.value = Array.isArray(value.result.consumerCandidates) ? value.result.consumerCandidates as QueueConsumer[] : []; candidateID.value = ''; confirmation.value = operation.value?.name || '' }
+  else if (value.result?.queueVerified || value.result?.queueDeleted || value.result?.consumerVerified || value.result?.consumerDeleted) {
+    if (value.result.consumerVerified || value.result.consumerDeleted) consumerEpoch.value++
     const queue = value.result?.queue as Queue | undefined
     if (value.result.queueDeleted) selected.value = undefined
     else if (queue) selected.value = queue
     mode.value = 'browse'; await load(selected.value?.queue_id)
-  } else if (value.result?.abandoned) mode.value = 'browse'
+  } else if (value.result?.abandoned) { mode.value = 'browse'; if (wasConsumer) consumerEpoch.value++ }
+}
+async function consumerChanged(value: Task, message: string) {
+  taskID.value = value.taskId; pending.value = activeTaskStates.includes(value.state)
+  emit('changed', value, message)
+  const observed = props.tasks?.find(item => item.taskId === value.taskId) || value
+  if (!activeTaskStates.includes(observed.state)) await finish(observed)
 }
 async function submit(action: 'create' | 'update' | 'delete' | 'resolve' | 'accept' | 'abandon') {
   if (busy.value || props.disabled) return
@@ -113,14 +123,14 @@ async function submit(action: 'create' | 'update' | 'delete' | 'resolve' | 'acce
   finally { submitting.value = false }
 }
 watch(task, value => { if (value && !activeTaskStates.includes(value.state)) void finish(value) })
-watch(operationID, () => { candidates.value = []; candidateID.value = ''; confirmation.value = ''; abandonConfirmed.value = false })
+watch(operationID, () => { candidates.value = []; consumerCandidates.value = []; candidateID.value = ''; confirmation.value = ''; abandonConfirmed.value = false }, { flush: 'sync' })
 onMounted(async () => { await load(); await loadOperations() })
 onUnmounted(() => { disposed = true; epoch++; controller?.abort(); lifetime.abort(); requestBody = '' })
 </script>
 
 <template>
   <Teleport to="body">
-    <EditorDialog :title="mode === 'create' ? '新建队列' : mode === 'resolve' ? '队列待核验操作' : selected ? `Queues · ${selected.queue_name}` : 'Cloudflare Queues'" :busy="submitting || pending" wide @close="emit('close')">
+    <EditorDialog :title="mode === 'create' ? '新建队列' : mode === 'resolve' ? '队列待核验操作' : selected ? `Queues · ${selected.queue_name}` : 'Cloudflare Queues'" :busy="submitting || pending || consumerBusy" wide @close="emit('close')">
       <div class="form-stack">
         <div class="section-title"><button v-if="selected || mode !== 'browse'" class="quiet" :disabled="busy" @click="mode !== 'browse' ? mode = 'browse' : selected = undefined"><ArrowLeft :size="17"/>{{ mode === 'browse' ? '返回列表' : '返回' }}</button><label v-else class="search-input"><Search :size="18"/><input v-model="query" placeholder="搜索队列" aria-label="搜索队列"/></label><div class="row"><button v-if="mode === 'browse' && !selected" type="button" class="quiet" :disabled="busy || disabled" @click="open('create')"><Plus :size="17"/>新建队列</button><button v-if="operations.length" type="button" class="quiet" :disabled="busy" @click="open('resolve')"><ShieldCheck :size="17"/>待核验 {{ operations.length }}</button><button v-if="mode === 'browse' || mode === 'resolve'" class="icon-button quiet" title="刷新 Queues" aria-label="刷新 Queues" :disabled="busy" @click="mode === 'browse' && load(selected?.queue_id, true); loadOperations()"><RefreshCw :size="18"/></button></div></div>
         <p v-if="loading" class="meta" role="status">正在读取 Queues</p>
@@ -144,17 +154,35 @@ onUnmounted(() => { disposed = true; epoch++; controller?.abort(); lifetime.abor
           <fieldset class="settings-fields form-stack" :disabled="busy || disabled || !queueDeleteReady(preview)"><p class="notice">删除队列会永久丢失其中的消息，不删除关联的 Worker、Pages 或存储资源。</p><label class="check-label"><input v-model="dataLossConfirmed" type="checkbox"/>确认删除队列及全部消息</label><label>输入完整队列名称确认<input v-model="confirmation" required autocomplete="off" spellcheck="false"/></label><button type="submit" class="danger" :disabled="!dataLossConfirmed || confirmation !== preview?.queue.queue_name"><Trash2 :size="18"/>删除队列</button></fieldset>
         </form>
         <form v-else-if="mode === 'resolve'" class="form-stack" @submit.prevent="submit('resolve')">
-          <fieldset class="settings-fields form-stack" :disabled="busy || disabled"><label>待核验操作<select v-model="operationID"><option v-for="item in operations" :key="item.taskId" :value="item.taskId">{{ item.action }} · {{ item.name }} · {{ item.provider }}</option></select></label><p v-if="!operations.length" class="meta">没有待核验操作</p><template v-else><label>输入完整队列名称确认<input v-model="confirmation" required autocomplete="off" spellcheck="false"/></label><button type="submit" class="primary" :disabled="confirmation !== operation?.name"><ShieldCheck :size="18"/>只读核验</button><template v-if="candidates.length"><p class="notice">同名队列不能证明由本次操作创建，接受后不授予删除归属。</p><label>选择接受的队列<select v-model="candidateID"><option value="">选择队列</option><option v-for="item in candidates" :key="item.queue_id" :value="item.queue_id">{{ item.queue_name }} · {{ item.queue_id }}</option></select></label><button type="button" class="quiet" :disabled="!candidateID || confirmation !== operation?.name" @click="submit('accept')"><ShieldCheck :size="18"/>接受所选队列</button></template><label class="check-label"><input v-model="abandonConfirmed" type="checkbox"/>放弃本地核验，不撤销已提交的云端操作</label><button type="button" class="quiet danger" :disabled="!abandonConfirmed || confirmation !== operation?.name" @click="submit('abandon')"><Trash2 :size="18"/>放弃核验</button></template></fieldset>
+          <fieldset class="settings-fields form-stack" :disabled="busy || disabled">
+            <label>待核验操作<select v-model="operationID" aria-label="待核验操作"><option v-for="item in operations" :key="item.taskId" :value="item.taskId">{{ operationLabels[item.action] || item.action }} · {{ item.name }} · {{ item.provider }}</option></select></label>
+            <p v-if="!operations.length" class="meta">没有待核验操作</p>
+            <template v-else>
+              <label>输入完整队列名称确认<input v-model="confirmation" required autocomplete="off" spellcheck="false"/></label>
+              <button type="submit" class="primary" :disabled="confirmation !== operation?.name"><ShieldCheck :size="18"/>只读核验</button>
+              <template v-if="candidates.length">
+                <p class="notice">同名队列不能证明由本次操作创建，接受后不授予删除归属。</p>
+                <label>选择接受的队列<select v-model="candidateID" aria-label="选择接受的队列"><option value="">选择队列</option><option v-for="item in candidates" :key="item.queue_id" :value="item.queue_id">{{ item.queue_name }} · {{ item.queue_id }}</option></select></label>
+                <button type="button" class="quiet" :disabled="!candidateID || confirmation !== operation?.name" @click="submit('accept')"><ShieldCheck :size="18"/>接受所选队列</button>
+              </template>
+              <template v-if="consumerCandidates.length">
+                <p class="notice">配置匹配不能证明由本次操作创建；仅核验并接受关联，不重复创建。</p>
+                <label>选择接受的消费者<select v-model="candidateID" aria-label="选择接受的消费者"><option value="">选择消费者</option><option v-for="item in consumerCandidates" :key="item.consumer_id" :value="item.consumer_id">{{ item.script_name || item.type }} · {{ item.consumer_id }}</option></select></label>
+                <button type="button" class="quiet" :disabled="!candidateID || confirmation !== operation?.name" @click="submit('accept')"><ShieldCheck :size="18"/>接受所选消费者</button>
+              </template>
+              <label class="check-label"><input v-model="abandonConfirmed" type="checkbox"/>放弃本地核验，不撤销已提交的云端操作</label>
+              <button type="button" class="quiet danger" :disabled="!abandonConfirmed || confirmation !== operation?.name" @click="submit('abandon')"><Trash2 :size="18"/>放弃核验</button>
+            </template>
+          </fieldset>
         </form>
         <template v-else-if="selected">
           <div class="row"><button type="button" class="quiet" :disabled="busy || disabled || !selected.settingsEditable" @click="open('edit')"><Settings2 :size="17"/>队列设置</button><button type="button" class="quiet danger" :disabled="busy || disabled" @click="deletePreview"><Trash2 :size="17"/>删除预览</button></div>
           <dl class="details"><div><dt>Queue ID</dt><dd class="mono">{{ selected.queue_id }}</dd></div><div><dt>区域</dt><dd>{{ selected.jurisdiction || '默认' }}</dd></div><div><dt>投递状态</dt><dd>{{ selected.settings.delivery_paused === undefined ? '未知' : selected.settings.delivery_paused ? '已暂停' : '正常' }}</dd></div><div><dt>投递延迟</dt><dd>{{ selected.settings.delivery_delay === undefined ? '未知' : `${selected.settings.delivery_delay} 秒` }}</dd></div><div><dt>消息保留时间</dt><dd>{{ selected.settings.message_retention_period === undefined ? '未知' : `${selected.settings.message_retention_period} 秒` }}</dd></div></dl>
           <div class="section-title"><h3>生产者</h3><span class="meta">已返回 {{ selected.producers?.length || 0 }} / {{ selected.producers_total_count ?? '未知' }}</span></div>
           <div class="table-scroll"><table><thead><tr><th>类型</th><th>目标</th></tr></thead><tbody><tr v-for="(item, index) in selected.producers || []" :key="index"><td>{{ item.type }}</td><td class="mono">{{ item.script || item.bucket_name || '未知' }}</td></tr><tr v-if="!selected.producers?.length"><td colspan="2" class="meta">{{ selected.producers_total_count === 0 ? '暂无生产者' : '未返回生产者详情' }}</td></tr></tbody></table></div>
-          <div class="section-title"><h3>消费者</h3><span class="meta">已返回 {{ selected.consumers?.length || 0 }} / {{ selected.consumers_total_count ?? '未知' }}</span></div>
-          <div class="table-scroll"><table class="application-table"><thead><tr><th>类型与目标</th><th>Consumer ID</th><th>配置</th></tr></thead><tbody><tr v-for="(item, index) in selected.consumers || []" :key="item.consumer_id || index"><td>{{ item.type }}<div class="mono">{{ item.script_name || item.queue_name || (item.type === 'http_pull' ? 'HTTP 拉取' : '未知') }}</div></td><td class="mono">{{ item.consumer_id || '未知' }}</td><td><p v-if="item.dead_letter_queue">死信队列：{{ item.dead_letter_queue }}</p><div v-for="(value, key) in item.settings" :key="key">{{ settingsLabels[key] || key }}：{{ value }}</div></td></tr><tr v-if="!selected.consumers?.length"><td colspan="3" class="meta">{{ selected.consumers_total_count === 0 ? '暂无消费者' : '未返回消费者详情' }}</td></tr></tbody></table></div>
         </template>
         <div v-else class="table-scroll"><table class="application-table"><thead><tr><th>队列</th><th>投递状态</th><th>生产者</th><th>消费者</th><th>操作</th></tr></thead><tbody><tr v-for="item in filtered" :key="item.queue_id"><td><span class="mono">{{ item.queue_name }}</span><div class="meta">{{ item.queue_id }}</div></td><td>{{ item.settings.delivery_paused === undefined ? '未知' : item.settings.delivery_paused ? '已暂停' : '正常' }}</td><td>{{ item.producers_total_count ?? '未知' }}</td><td>{{ item.consumers_total_count ?? '未知' }}</td><td><button class="icon-button quiet" :title="`查看 ${item.queue_name}`" :aria-label="`查看队列 ${item.queue_name}`" :disabled="loading" @click="load(item.queue_id)"><Eye :size="18"/></button></td></tr><tr v-if="!filtered.length && !loading"><td colspan="5" class="meta">{{ loaded ? query ? '没有匹配的队列' : '当前账号暂无队列' : '队列列表尚未同步' }}</td></tr></tbody></table></div>
+        <QueueConsumersPane v-if="selected" v-show="mode === 'browse'" :key="`${selected.queue_id}:${consumerEpoch}`" :account-id="accountId" :provider="provider" :queue="selected" :tasks="tasks" :disabled="disabled || submitting || pending" @busy="consumerBusy = $event" @changed="consumerChanged"/>
       </div>
     </EditorDialog>
   </Teleport>

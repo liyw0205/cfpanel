@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.61.2` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.62.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -126,6 +126,8 @@ const overview = await response.json();
 | `POST /api/cloudflare/accounts/{accountId}/zones/{zoneId}/records/pending/{intentId}/dismiss` | `{ "confirm": true }`；仅解除本地保护，不修改远端记录 |
 
 账号 ID 必须属于 Token 所在的已核验 Cloudflare 账号。区域列表只表示该 Token 可访问的区域，不代表账号拥有的全部区域。DNS Token 与隧道 cert 分离；只读操作需要目标区域的 `Zone Read` 和 `DNS Read`，写入还需要 `DNS Edit`。Token 状态字段 `writeState` 为 `unknown`、`verified` 或 `forbidden`，只会由用户触发的真实写入响应更新，不创建测试记录探测权限。区域、记录查询需先配置并验证 DNS Token，缓存按账号、Token 指纹/修订号、区域及分页筛选隔离。状态中的 `stale` 表示需要刷新缓存，不表示授权过期。
+
+区域与记录的有效缓存均为五分钟。`automatic: true` 的刷新复用有效缓存；手动刷新复用十五秒内取得的结果，重叠的同查询读取复用等待期间完成的结果。刷新仍返回正常任务并保留日志；普通 DNS 刷新在前端静默处理。上游返回 `429` 后，同一 Token 的 DNS 读取按 `Retry-After` 冷却，无该响应头时默认一分钟；冷却期间任务记录限流错误而不继续发起上游请求，不清空已有分页缓存。DNS 写入的冲突检查和写后核验仍实时读取，不使用列表缓存代替核验。
 
 可写类型为 A、AAAA、CNAME、TXT、MX、CAA、SRV、子域委派 NS、PTR、TLSA、SSHFP、DS、DNSKEY、HTTPS、SVCB、NAPTR 和 URI。只有 A、AAAA、CNAME 支持代理。CAA 使用结构化 `data: { "flags": 0, "tag": "issue", "value": "letsencrypt.org" }`，Tag 接受 `issue`、`issuewild`、`iodef`。SRV 使用 `data: { "priority": 10, "weight": 5, "port": 5060, "target": "sip.example.net" }`，服务与协议从记录名的 `_service._proto` 标签读取。NS 将目标 nameserver 放在 `content`，仅允许子域委派；区域根 NS 保持只读。PTR 在 `content` 中传入目标域名，仅操作已授权的现有区域。
 
@@ -330,6 +332,12 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 | `GET /api/apps/accounts/{id}/queues/{queueId}/delete-preview` | 同上 provider；返回 `{ queue, references, blockers, scanComplete, fingerprint, checkedAt }` |
 | `POST /api/apps/accounts/{id}/queues/{queueId}/delete` | `{ provider, confirmName, fingerprint, confirmDataLoss: true }`；重新核对预览后删除，返回 `202 Task`，kind 为 `apps.queues.delete` |
 | `POST /api/apps/accounts/{id}/queues/operations/resolve` | `{ intentId, confirmName, candidateId?, abandon? }`；仅查询或明确接受同名候选/放弃本地核验，返回 `202 Task`，kind 为 `apps.queues.resolve` |
+| `GET /api/apps/accounts/{id}/queues/consumer-targets` | provider 及 `type=worker` 或 `http_pull`；返回 `{ workers, queues }`，读取同账号队列和可选已部署 Worker，不调用 Worker |
+| `GET /api/apps/accounts/{id}/queues/{queueId}/consumers` | provider；返回 `{ queue, items, checkedAt }`，完整独立消费者列表 |
+| `GET /api/apps/accounts/{id}/queues/{queueId}/consumers/{consumerId}` | provider；同上返回单消费者，包含 `fingerprint`、`editable` 和已知配置 |
+| `POST /api/apps/accounts/{id}/queues/{queueId}/consumers` | QueueConsumerRequest；创建，返回 `202 Task`，kind 为 `apps.queues.consumer.create` |
+| `POST /api/apps/accounts/{id}/queues/{queueId}/consumers/{consumerId}/update` | QueueConsumerRequest 及消费者 fingerprint；完整替换，kind 为 `apps.queues.consumer.update` |
+| `POST /api/apps/accounts/{id}/queues/{queueId}/consumers/{consumerId}/delete` | provider、confirmName、queueFingerprint、fingerprint、confirmImpact:true；不带 configuration/deadLetterId，kind 为 `apps.queues.consumer.delete` |
 
 `queue` 保留 `queue_id`、`queue_name`、区域、创建/修改时间、已知投递 `settings`、`producers`/`consumers` 及可选总数。消费者仅返回已知的身份、类型、目标、死信队列和设置，不转发未知扩展字段。缺失总数不是零，详情关联可能部分返回；列表中缺失/重复身份、错误分页或未读完整均失败。
 
@@ -339,13 +347,17 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 
 删除仅适用于面板确证创建且ID/名称/区域/创建时间未变的队列，关联数量明确为零、引用扫描完整且没有阻断、预览指纹匹配、完整名称与消息损失确认均满足。扫描需要 Workers/Pages 全范围读取和 Queues 权限；未决应用、历史 Functions 不可完整回读或死信引用均阻断，不自动解绑或清空。每次云写入前落盘独立记录并升级 config39，未知结果保持 pending，不重放；创建无ID时仅返回同名 `candidates`，接受后不授予删除权。成功核验返回 `queueVerified`/`queueDeleted` 及 `verifyRequired: false`，未知返回 `intentId`/`verifyRequired: true`。记录纳入配置备份和面板更新保护，恢复拒绝旧schema及账号不匹配。
 
+QueueConsumerRequest 包含 `provider`、`confirmName`、`queueFingerprint`、`confirmImpact:true`、`configuration`、可选 `deadLetterId` 和 `confirmMessageLoss`；更新还需 `fingerprint`。configuration 使用官方 `type`、`script_name`、`dead_letter_queue`（名称）及完整 `settings`。Worker 并发字段缺失使用默认，显式 null 为自动，数值为固定上限；HTTP 不接受 Worker 专用设置。范围见使用说明。死信名称与 ID 必须配套，同账号且非自身；无死信、更换死信或减少重试须确认消息损失，未知配置不编辑。消费者原始响应规范化后的完整摘要防止扩展字段被意外覆盖。
+
+首次消费者写入升级 config40，queue-operations schema2 保存 consumer_create/update/delete 的独立意图，不授队列归属。消费者成功返回 `consumerVerified`/`consumerDeleted`，未知沿用 `intentId`/`verifyRequired`；未取得创建 ID 时只读 resolve 返回 `consumerCandidates`，明确 candidateId 接受后仍不重放。未决死信引用阻断相关队列写入和删除。解除只删除消费者关联，不删除 Worker、队列或消息；不调用 pull/ack/purge。PUT 无原子条件更新保证，需停止其他并行配置修改。
+
 Worker 新建的 `bindings` 支持 `{ "name": "JOBS", "type": "queue", "queueName": "jobs", "queueId": "32位队列ID" }`，不得携带普通变量值、资源、服务或 DO 字段。Worker 更新通过 `queues` 数组添加或更换：`{ "name": "JOBS", "action": "set", "queueName": "jobs", "queueId": "32位队列ID" }`；解除只提交 `{ "name": "JOBS", "action": "delete" }`。各类绑定名称不能重复，更新变更合计最多100项，未提交的绑定严格继承。`worker.bindings` 返回安全的 `queueName` 和 `queueEditable`，扩展字段保持只读。
 
 上传前按所选 ID 核实当前账号及队列名称，云端仅使用官方 `queue_name`，不发送本机核验 ID。绑定随 Worker 部署生效，不删除队列或消息。需要当前 Workers 有效 Token 的 Workers 编辑及 Queues 读取权限；队列改名、身份不符或扩展绑定修改为 `422 worker_queue_invalid`，任务内失败归应用日志。代码或其他配置更新未修改队列时，不增加队列查询权限要求。
 
 创建幂等身份包含队列名称与 ID；首次保存队列变更或带队列默认值的构建来源升级 config38 / Worker19。`update.queues` 保存非敏感的明确意图，写前快照、strict inherit 和 active/latest 守卫保持。成功前核对部署、完整设置及队列身份；未知只读恢复也重新核对 ID，不自动重放。配置备份不包含消息，旧格式备份携带新状态拒绝。
 
-源码构建 `params.queues` 为 `{ name, queueName }` 数组，从所选 Wrangler 环境的 `queues.producers` 中 `binding`/`queue` 识别，命名环境不继承顶层。生产者未知字段阻止自动载入，消费者配置列入 review。默认值不参与代码摘要、不代表线上绑定；前端明确勾选后转换为上述 Worker 参数，并从当前账号列表取得核验 ID。服务、队列及 Assets 名称冲突拒绝整套载入，不自动创建队列。不包含消费者管理。
+源码构建 `params.queues` 为 `{ name, queueName }` 数组，从所选 Wrangler 环境的 `queues.producers` 中 `binding`/`queue` 识别，命名环境不继承顶层。生产者未知字段阻止自动载入，消费者配置列入 review。默认值不参与代码摘要、不代表线上绑定；前端明确勾选后转换为上述 Worker 参数，并从当前账号列表取得核验 ID。服务、队列及 Assets 名称冲突拒绝整套载入，不自动创建队列。不包含消费者自动载入；消费者独立管理见上述接口。
 
 ### Worker 监控
 

@@ -11,6 +11,10 @@ import (
 )
 
 func (s *Server) queuesAPI(w http.ResponseWriter, r *http.Request, parts []string) {
+	if len(parts) == 4 && parts[3] == "consumer-targets" || len(parts) >= 5 && parts[4] == "consumers" {
+		s.queueConsumersAPI(w, r, parts)
+		return
+	}
 	if len(parts) >= 3 && r.Method == http.MethodPost {
 		s.queueWriteAPI(w, r, parts)
 		return

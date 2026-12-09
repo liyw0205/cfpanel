@@ -124,6 +124,8 @@ type Account struct {
 	mu         sync.RWMutex
 	operation  sync.Mutex
 	dnsTokenMu sync.Mutex
+	dnsRateMu  sync.Mutex
+	dnsRates   map[string]time.Time
 	snapshot   RemoteSnapshot
 }
 

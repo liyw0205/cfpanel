@@ -21,7 +21,7 @@ func TestQueueOperationFormatProtectsIntentAndOwnership(t *testing.T) {
 		}
 	}
 	check(file, true)
-	for _, change := range []func(*QueueOperationFile){func(f *QueueOperationFile) { f.Schema = 2 }, func(f *QueueOperationFile) { f.AccountID = "invalid" }, func(f *QueueOperationFile) { f.Items[0].Action = "purge" }, func(f *QueueOperationFile) { f.Items[0].Status = "verified" }, func(f *QueueOperationFile) { f.Items[0].QueueID = "wrong" }, func(f *QueueOperationFile) { f.Items[0].Settings.DeliveryPaused = new(bool) }, func(f *QueueOperationFile) {
+	for _, change := range []func(*QueueOperationFile){func(f *QueueOperationFile) { f.Schema = 3 }, func(f *QueueOperationFile) { f.AccountID = "invalid" }, func(f *QueueOperationFile) { f.Items[0].Action = "purge" }, func(f *QueueOperationFile) { f.Items[0].Status = "verified" }, func(f *QueueOperationFile) { f.Items[0].QueueID = "wrong" }, func(f *QueueOperationFile) { f.Items[0].Settings.DeliveryPaused = new(bool) }, func(f *QueueOperationFile) {
 		f.Owned = []QueueIdentity{{QueueID: strings.Repeat("c", 32), Name: "jobs", CreatedOn: "invalid"}}
 	}} {
 		data, _ := json.Marshal(file)

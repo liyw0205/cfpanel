@@ -94,7 +94,7 @@ func (c *Client) ListQueueConsumers(ctx context.Context, token, accountID, queue
 	if err != nil {
 		return nil, err
 	}
-	if items == nil || len(items) > 1000 || info.Cursor != "" || info.TotalPages > 1 || info.TotalCount > len(items) {
+	if items == nil || len(items) > 1000 || info.Cursor != "" || info.Page < 0 || info.Page > 1 || info.TotalPages < 0 || info.TotalPages > 1 || info.TotalCount < 0 || info.TotalCount > len(items) {
 		return nil, ErrQueueListIncomplete
 	}
 	seen := map[string]bool{}

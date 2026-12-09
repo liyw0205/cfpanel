@@ -305,7 +305,7 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		params := map[string]any{"accountId": id, "page": body.Page, "search": strings.ToLower(strings.TrimSpace(body.Search))}
 		s.startDNSRefresh(w, r, body.Automatic, "cloudflare.zones.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-			result, err := registry.RefreshZones(ctx, run, id, body.Page, body.Search)
+			result, err := registry.RefreshZones(ctx, run, id, body.Page, body.Search, body.Automatic)
 			if err != nil {
 				return nil, err
 			}
@@ -359,7 +359,7 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		search, _ := cloudflared.NormalizeDNSRecordSearch(body.Search, cached.ZoneName)
 		params := map[string]any{"accountId": id, "zoneId": zoneID, "page": body.Page, "search": search, "type": recordType}
 		s.startDNSRefresh(w, r, body.Automatic, "cloudflare.records.refresh", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-			result, err := registry.RefreshRecords(ctx, run, id, zoneID, body.Page, search, recordType)
+			result, err := registry.RefreshRecords(ctx, run, id, zoneID, body.Page, search, recordType, body.Automatic)
 			if err != nil {
 				return nil, err
 			}

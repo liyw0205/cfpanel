@@ -226,7 +226,7 @@ func (a *Account) CachedRecords(accountID, zoneID string, page int, search, reco
 	for index := range result.Items {
 		result.Items[index].Fingerprint = DNSRecordFingerprint(result.Items[index])
 	}
-	result.Stale = time.Since(result.CheckedAt) > time.Minute
+	result.Stale = time.Since(result.CheckedAt) > dnsCacheMaxAge
 	if intents, intentErr := a.readDNSWriteIntents(); intentErr != nil {
 		result.Stale = true
 	} else {
@@ -241,6 +241,11 @@ func (a *Account) CachedRecords(accountID, zoneID string, page int, search, reco
 }
 
 func (a *Account) RefreshRecords(ctx context.Context, accountID, zoneID string, page int, search, recordType string) (DNSRecordPage, error) {
+	return a.refreshRecords(ctx, accountID, zoneID, page, search, recordType, 0)
+}
+
+func (a *Account) refreshRecords(ctx context.Context, accountID, zoneID string, page int, search, recordType string, maxAge time.Duration) (DNSRecordPage, error) {
+	started := time.Now()
 	a.dnsTokenMu.Lock()
 	defer a.dnsTokenMu.Unlock()
 	credential, _, err := a.readDNSToken()
@@ -255,7 +260,7 @@ func (a *Account) RefreshRecords(ctx context.Context, accountID, zoneID string, 
 		return DNSRecordPage{}, ErrDNSZoneNotFound
 	}
 	search, err = NormalizeDNSRecordSearch(search, zone.Name)
-	if err != nil && search != "" {
+	if err != nil {
 		return DNSRecordPage{}, err
 	}
 	recordType, err = NormalizeDNSRecordType(recordType)
@@ -264,6 +269,13 @@ func (a *Account) RefreshRecords(ctx context.Context, accountID, zoneID string, 
 	}
 	if page < 1 || page > DNSRecordPageLimit {
 		return DNSRecordPage{}, ErrDNSInvalidSearch
+	}
+	cached, err := a.CachedRecords(accountID, zoneID, page, search, recordType)
+	if err != nil {
+		return DNSRecordPage{}, err
+	}
+	if !cached.CacheMiss && !cached.Stale && (time.Since(cached.CheckedAt) < maxAge || !cached.CheckedAt.Before(started)) {
+		return cached, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
