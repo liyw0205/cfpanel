@@ -122,6 +122,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeBuildQueueConsumers = func() error { return a.upgradeSchema(41) }
 	a.Apps.BeforeBuildResources = func() error { return a.upgradeSchema(44) }
 	a.Apps.BeforeVariables = func() error { return a.upgradeSchema(45) }
+	a.Apps.BeforeBuildDurableObjects = func() error { return a.upgradeSchema(46) }
 	a.Apps.BeforeWrite = a.UpgradeAppsSchema
 	a.Apps.BeforeTokenWrite = func() error { return a.upgradeSchema(20) }
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites

@@ -41,6 +41,10 @@ func TestWorkerBundleSourceResourcesPersistWithoutResourceWrites(t *testing.T) {
 	workerBundleLifecycle(t, true, false, false, true)
 }
 
+func TestWorkerBundleSourceDurableObjectsPersistAndRestoreWithoutLifecycleWrites(t *testing.T) {
+	workerBundleLifecycle(t, true, false, false, false, false, true)
+}
+
 func TestWorkerBundleVariablesAndJSONOnlyCreationRecovery(t *testing.T) {
 	for _, linked := range []bool{false, true} {
 		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { workerBundleLifecycle(t, linked, false, false, false, true) })
@@ -50,6 +54,7 @@ func TestWorkerBundleVariablesAndJSONOnlyCreationRecovery(t *testing.T) {
 func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resourceSource ...bool) {
 	resources := len(resourceSource) > 0 && resourceSource[0]
 	variables := len(resourceSource) > 1 && resourceSource[1]
+	durableObjects := len(resourceSource) > 2 && resourceSource[2]
 	jsonValue := `{"number":9007199254740993,"private":"private-source-json"}`
 	a, s, cookie, csrf := testServer(t)
 	ctx := context.Background()
@@ -73,6 +78,9 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 		}
 		if resources {
 			receipt.Params.Resources = []sourcebuild.ResourceParams{{Name: "CACHE", Type: "kv_namespace", Resource: strings.Repeat("b", 32)}}
+		}
+		if durableObjects {
+			receipt.Params.DurableObjects = []sourcebuild.DurableObjectParams{{Name: "ROOM", ClassName: "$Room", ScriptName: "rooms"}}
 		}
 		result := sourcebuild.Result{Receipt: receipt, Bundle: &bundle}
 		if variables {
@@ -119,6 +127,12 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 			if variables {
 				expectedConfigSchema, expectedRecordSchema = 45, 23
 			}
+			if durableObjects {
+				expectedConfigSchema, expectedRecordSchema = 46, 24
+				if record.BuildSource == nil || len(record.BuildSource.Receipt.Params.DurableObjects) != 1 || record.BuildSource.Receipt.Params.DurableObjects[0].ClassName != "$Room" {
+					t.Error("DO source metadata missing before write")
+				}
+			}
 			if err != nil || parseErr != nil || record.Schema != expectedRecordSchema || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema {
 				t.Error("bundle write preceded durable intent/schema protection")
 			}
@@ -133,8 +147,10 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 				return
 			}
 			var meta struct {
-				Main     string                       `json:"main_module"`
-				Bindings []map[string]json.RawMessage `json:"bindings"`
+				Main       string                       `json:"main_module"`
+				Bindings   []map[string]json.RawMessage `json:"bindings"`
+				Exports    json.RawMessage              `json:"exports"`
+				Migrations json.RawMessage              `json:"migrations"`
 			}
 			if err := json.NewDecoder(part).Decode(&meta); err != nil {
 				t.Error(err)
@@ -144,6 +160,12 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 				var name, kind string
 				_ = json.Unmarshal(binding["name"], &name)
 				_ = json.Unmarshal(binding["type"], &kind)
+				if durableObjects && kind == "durable_object_namespace" {
+					if len(meta.Exports) > 0 || len(meta.Migrations) > 0 || binding["namespace_id"] != nil {
+						t.Error("source binding caused lifecycle write or namespace ID upload")
+					}
+					binding["namespace_id"], _ = json.Marshal(strings.Repeat("d", 32))
+				}
 				if kind != "inherit" {
 					remoteBindings[name], _ = json.Marshal(binding)
 				}
@@ -191,6 +213,8 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 			return
 		}
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/durable_objects/namespaces"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []cloudflareapi.WorkerNamespace{{ID: strings.Repeat("d", 32), Script: "rooms", Class: "$Room"}}})
 		case strings.HasSuffix(r.URL.Path, "/scripts"):
 			items := []map[string]any{}
 			if version > 0 {
@@ -269,6 +293,15 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 			t.Fatal("source schema failure reached cloud write", task)
 		}
 		a.Apps.BeforeBuildResources = hook
+	}
+	if durableObjects {
+		create["bindings"] = []cloudflareapi.UploadBinding{{Name: "ROOM", Type: "durable_object_namespace", NamespaceID: strings.Repeat("d", 32), ClassName: "$Room", ScriptName: "rooms"}}
+		hook := a.Apps.BeforeBuildDurableObjects
+		a.Apps.BeforeBuildDurableObjects = func() error { return fmt.Errorf("fixture DO source schema failure") }
+		if task := submit(base, create); task.State != "failed" || mutations != 0 {
+			t.Fatal("DO source schema failure reached cloud write", task)
+		}
+		a.Apps.BeforeBuildDurableObjects = hook
 	}
 	mode = "helper-drift"
 	if task := submit(base, create); task.State != "partial" || task.Result["verifyRequired"] != true {
@@ -369,7 +402,18 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 			}
 		}
 		cfg := a.Config()
-		if variables {
+		if durableObjects {
+			if record.Schema != 24 || cfg.SchemaVersion != 46 || len(record.BuildSource.Receipt.Params.DurableObjects) != 1 || record.BuildSource.Receipt.Params.DurableObjects[0].ScriptName != "rooms" {
+				t.Fatal("backup lost DO source or schema")
+			}
+			old := record
+			old.Schema = 23
+			encoded, _ := json.Marshal(old)
+			if _, err := apps.ParseRecord(recordPath, encoded); err == nil {
+				t.Fatal("old Worker format accepted DO source")
+			}
+			cfg.SchemaVersion = 45
+		} else if variables {
 			cfg.SchemaVersion = 44
 		} else if resources {
 			cfg.SchemaVersion = 43
@@ -393,8 +437,14 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 			remote.Modules[1].Content = bundle.Modules[1].Content
 		}
 		snapshot, err = a.Apps.RefreshWorker(ctx, "legacy", "bundle-fixture")
+		if durableObjects && scenario == "lost-response" {
+			if err != nil || snapshot.Record.Status != "unknown" || !snapshot.Record.Update.NeedsAcceptance || snapshot.Record.Update.UploadAccepted || mutations != before {
+				t.Fatal("unaccepted DO inheritance incorrectly recovered or replayed", snapshot.Record, err)
+			}
+			continue
+		}
 		if err != nil || snapshot.Record.Status != "ready" || mutations != before {
-			t.Fatal("bundle update did not recover read-only")
+			t.Fatalf("bundle update did not recover read-only: scenario=%s record=%+v error=%v mutations=%d before=%d", scenario, snapshot.Record, err, mutations, before)
 		}
 	}
 }

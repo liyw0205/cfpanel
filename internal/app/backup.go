@@ -111,6 +111,9 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 			if (record.Provider == "workers" && record.Schema >= 23 || record.Provider == "pages" && record.Schema >= 20) && cfg.SchemaVersion < 45 {
 				return nil, backup.ErrInvalid
 			}
+			if record.Provider == "workers" && record.Schema >= 24 && cfg.SchemaVersion < 46 {
+				return nil, backup.ErrInvalid
+			}
 			if record.Provider == "workers" && record.Schema >= 8 && cfg.SchemaVersion < 21 {
 				return nil, backup.ErrInvalid
 			}

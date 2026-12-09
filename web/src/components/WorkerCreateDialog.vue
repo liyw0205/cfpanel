@@ -8,7 +8,7 @@ import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
-import type { WorkerBundle, WorkerResourceRow, WorkerAssets, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow } from '../appTypes'
+import type { WorkerBundle, WorkerResourceRow, WorkerAssets, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow, WorkerNamespace } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import WorkerQueueBindings from './WorkerQueueBindings.vue'
@@ -34,6 +34,8 @@ const flags = ref(''), bindings = ref<BindingInput[]>([]), submitting = ref(fals
 const fileInput = ref<HTMLInputElement>()
 const pending = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source'), bundleBusy = ref(false)
+const sourceLoading = ref(false)
+let sourceRequest: AbortController | undefined, sourceDisposed = false
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] })
 const buildReceipt = ref<SourceBuildReceipt>()
 watch(sourceMode, () => { buildReceipt.value = undefined }, { flush: 'sync' })
@@ -52,7 +54,7 @@ const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(t
 const variablesError = computed(() => workerVariableDraftError(bindings.value))
 const sourceValid = computed(() => sourceMode.value === 'source' ? !!source.value.trim() : !validateBundle(bundle.value))
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value)
+const busy = computed(() => props.maintenance || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value || sourceLoading.value)
 let finishedTask = ''
 let requestKey = '', requestBody = ''
 
@@ -66,19 +68,28 @@ async function loadFile(event: Event) {
 }
 
 function addBinding() { bindings.value.push({ name: '', type: 'plain_text', value: '' }) }
-function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false, includeVariables = false) {
+async function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false, includeVariables = false, includeDurableObjects = false) {
+  if (sourceLoading.value || sourceDisposed || props.maintenance) return
+  const controller = new AbortController(), account = props.accountId, workerName = name.value.trim()
+  sourceRequest = controller; sourceLoading.value = true
+  const timeout = setTimeout(() => controller.abort(), 10000)
   try {
-    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, variables: bindings.value.map(row => ({ ...row, action: 'set', existing: false })), bindings: [...classes.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' }))], assetsBinding: assets.value?.binding }, includeQueues, includeResources, includeVariables)
+    const namespaces = includeDurableObjects && result.receipt.params.durableObjects?.length ? (await api<{ items: WorkerNamespace[] }>(`apps/accounts/${encodeURIComponent(account)}/worker-durable-objects`, 'GET', undefined, undefined, controller.signal)).items : []
+    if (sourceDisposed || controller.signal.aborted) return
+    if (account !== props.accountId || workerName !== name.value.trim()) throw new Error('目标账号或 Worker 名称已变化，请重新载入源码草稿')
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, variables: bindings.value.map(row => ({ ...row, action: 'set', existing: false })), bindings: [], durableObjects: durableObjects.value, classes: classes.value, namespaces, workerName, assetsBinding: assets.value?.binding }, includeQueues, includeResources, includeVariables, includeDurableObjects)
     bundle.value = draft.bundle
     services.value = draft.services
     queues.value = draft.queues
     resources.value = draft.resources
+    durableObjects.value = draft.durableObjects
     bindings.value = draft.variables.map(({ name, type, value }) => ({ name, type, value }))
     if (draft.assets) assets.value = draft.assets
     buildReceipt.value = draft.receipt
     compatibilityDate.value = draft.receipt.params.compatibilityDate
     flags.value = (draft.receipt.params.compatibilityFlags || []).join(', ')
-  } catch (cause) { reportError(cause) }
+  } catch (cause) { if (!sourceDisposed) reportError(controller.signal.aborted ? new Error('读取 DO 命名空间超时，原草稿未改变，请稍后重试') : cause) }
+  finally { clearTimeout(timeout); if (sourceRequest === controller) sourceRequest = undefined; sourceLoading.value = false }
 }
 function close() { if (!busy.value) emit('close') }
 
@@ -132,7 +143,7 @@ watch(task, result => {
   if (result && !activeTaskStates.includes(result.state)) finish(result)
 })
 
-onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; assets.value = undefined; requestBody = '' })
+onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); for (const binding of bindings.value) binding.value = ''; assets.value = undefined; requestBody = '' })
 </script>
 
 <template>

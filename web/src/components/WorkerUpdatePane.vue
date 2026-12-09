@@ -6,7 +6,7 @@ import { presentError } from '../errors'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow } from '../appTypes'
+import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow, WorkerNamespace } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import WorkerQueueBindings from './WorkerQueueBindings.vue'
@@ -61,6 +61,8 @@ const scriptSettingsPatch = computed(() => {
 const scriptSettingsError = computed(() => workerScriptSettingsError(scriptSettingsPatch.value || {}))
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
+const sourceLoading = ref(false)
+let sourceRequest: AbortController | undefined, sourceDisposed = false
 const buildReceipt = ref<SourceBuildReceipt>()
 watch(sourceMode, () => { buildReceipt.value = undefined }, { flush: 'sync' })
 const mode = ref<'source' | 'bindings' | 'resources' | 'services' | 'queues' | 'durableObjects' | 'assets' | 'compatibility' | 'runtime'>('source'), error = ref(''), loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref('')
@@ -85,7 +87,7 @@ const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(t
 const resourceChanges = computed(()=>resources.value.filter(row=>row.action!=='keep'))
 const fileInput = ref<HTMLInputElement>()
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value))
+const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value || sourceLoading.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const variablesError = computed(() => workerVariableDraftError(bindings.value))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
@@ -103,20 +105,29 @@ function openBundle() {
   sourceMode.value = 'bundle'
 }
 
-function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false, includeVariables = false) {
+async function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false, includeVariables = false, includeDurableObjects = false) {
+  if (sourceLoading.value || sourceDisposed || props.maintenance) return
+  const controller = new AbortController(), account = props.accountId, workerName = props.workerName
+  sourceRequest = controller; sourceLoading.value = true
+  const timeout = setTimeout(() => controller.abort(), 10000)
   try {
-    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, variables: bindings.value, bindings: [...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...newClasses.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...extensions.value], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name }, includeQueues, includeResources, includeVariables)
+    const namespaces = includeDurableObjects && result.receipt.params.durableObjects?.length ? (await api<{ items: WorkerNamespace[] }>(`apps/accounts/${encodeURIComponent(account)}/worker-durable-objects`, 'GET', undefined, undefined, controller.signal)).items : []
+    if (sourceDisposed || controller.signal.aborted) return
+    if (account !== props.accountId || workerName !== props.workerName) throw new Error('目标账号或 Worker 名称已变化，请重新载入源码草稿')
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, variables: bindings.value, bindings: extensions.value, durableObjects: durableObjects.value, classes: newClasses.value, namespaces, workerName, assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name }, includeQueues, includeResources, includeVariables, includeDurableObjects)
     bundle.value = draft.bundle
     services.value = draft.services
     queues.value = draft.queues
     resources.value = draft.resources
+    durableObjects.value = draft.durableObjects
     bindings.value = draft.variables
     if (draft.assets) assets.value = draft.assets
     buildReceipt.value = draft.receipt
     editCompatibility.value = true
     compatibilityDate.value = draft.receipt.params.compatibilityDate
     compatibilityFlags.value = (draft.receipt.params.compatibilityFlags || []).join(', ')
-  } catch (cause) { reportError(cause) }
+  } catch (cause) { if (!sourceDisposed) reportError(controller.signal.aborted ? new Error('读取 DO 命名空间超时，原草稿未改变，请稍后重试') : cause) }
+  finally { clearTimeout(timeout); if (sourceRequest === controller) sourceRequest = undefined; sourceLoading.value = false }
 }
 
 async function load() {
@@ -270,7 +281,7 @@ function finish(result: Task) {
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) finish(result) })
 watch(busy, value => emit('busy', value), { immediate: true })
 onMounted(load)
-onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; newClasses.value = []; compatibilityFlags.value = ''; skipped.value = []; requestBody = ''; emit('busy', false) })
+onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; newClasses.value = []; compatibilityFlags.value = ''; skipped.value = []; requestBody = ''; emit('busy', false) })
 </script>
 
 <template>

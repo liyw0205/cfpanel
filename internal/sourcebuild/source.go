@@ -60,6 +60,7 @@ type Params struct {
 	QueueConsumers     []QueueConsumerParams `json:"queueConsumers,omitempty"`
 	Resources          []ResourceParams      `json:"resources,omitempty"`
 	Variables          []VariableInfo        `json:"variables,omitempty"`
+	DurableObjects     []DurableObjectParams `json:"durableObjects,omitempty"`
 }
 type Inspection struct {
 	Params       Params          `json:"params"`
@@ -223,6 +224,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 		delete(selected, "d1_databases")
 		delete(selected, "r2_buckets")
 		delete(selected, "vars")
+		delete(selected, "durable_objects")
 		for key, value := range env {
 			selected[key] = value
 		}
@@ -231,6 +233,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 	result.Params.Services = nil
 	result.Params.Queues = nil
 	result.Params.QueueConsumers = nil
+	result.Params.DurableObjects = nil
 	variables, variableBlocked := inspectVariables(selected)
 	result.Variables = variables
 	result.Params.Variables, _ = variableInfos(variables)
@@ -245,6 +248,12 @@ func inspect(files []File, params Params) (Inspection, error) {
 		result.Blocked = append(result.Blocked, blocked...)
 	}
 	if params.Target == "workers" {
+		if value, exists := selected["durable_objects"]; exists {
+			bindings, review, blocked := inspectDurableObjects(value)
+			result.Params.DurableObjects = bindings
+			result.Review = append(result.Review, review...)
+			result.Blocked = append(result.Blocked, blocked...)
+		}
 		if value, exists := selected["queues"]; exists {
 			queues, review, blocked := inspectQueues(value)
 			result.Params.Queues = queues
@@ -298,6 +307,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 	known["services"] = true
 	known["vars"] = true
 	known["queues"] = params.Target == "workers"
+	known["durable_objects"] = params.Target == "workers"
 	for _, key := range []string{"kv_namespaces", "d1_databases", "r2_buckets"} {
 		known[key] = true
 	}
@@ -326,6 +336,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 	if !validVariables(result.Params) {
 		result.Blocked = append(result.Blocked, "源码变量与其他绑定名称冲突或超过数量限制")
 	}
+	if !validDurableObjects(result.Params) {
+		result.Blocked = append(result.Blocked, "源码 DO 与其他绑定名称冲突或超过数量限制")
+	}
 	if params.Target == "pages" && slices.ContainsFunc(result.Variables, func(variable Variable) bool { return variable.Type == "json" }) {
 		result.Review = append(result.Review, "Pages 源码包含 JSON 变量，当前配置接口不能载入，不会转为文本；请单独核对部署配置")
 	}
@@ -345,6 +358,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 }
 
 func validateParams(params Params) error {
+	if !validDurableObjects(params) {
+		return ErrInput
+	}
 	if !validVariables(params) {
 		return ErrInput
 	}

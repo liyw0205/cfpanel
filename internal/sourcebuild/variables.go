@@ -87,6 +87,9 @@ func validVariables(params Params) bool {
 	for _, queue := range params.Queues {
 		names = append(names, queue.Name)
 	}
+	for _, binding := range params.DurableObjects {
+		names = append(names, binding.Name)
+	}
 	if params.Assets != nil && params.Assets.Binding != "" {
 		names = append(names, params.Assets.Binding)
 	}

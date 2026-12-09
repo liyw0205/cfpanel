@@ -71,6 +71,9 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.BuildSource == nil {
 		return nil
 	}
+	if len(record.BuildSource.Receipt.Params.DurableObjects) > 0 {
+		record.Schema = max(record.Schema, 24)
+	}
 	if len(record.BuildSource.Receipt.Params.Variables) > 0 {
 		if record.Provider == "workers" {
 			record.Schema = max(record.Schema, 23)
@@ -140,6 +143,11 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	}
 	if len(record.BuildSource.Receipt.Params.Resources) > 0 && m.BeforeBuildResources != nil {
 		if err := m.BeforeBuildResources(); err != nil {
+			return err
+		}
+	}
+	if len(record.BuildSource.Receipt.Params.DurableObjects) > 0 && m.BeforeBuildDurableObjects != nil {
+		if err := m.BeforeBuildDurableObjects(); err != nil {
 			return err
 		}
 	}

@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.67.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.68.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -392,6 +392,10 @@ GraphQL 数据或权限错误及上游 HTTP 403 返回 `worker_analytics_unavail
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
 
 `params.variables` 和回执只接受 `{name,type,valueSha256}`，type为 `plain_text`/`json`，不接受null、未知扩展或原值。`Inspection.variables`、独立 `Result.variables` 为 `{name,type,value}`，字符串值是文本或原始JSON；最多100项、单值16 KiB、总值128 KiB。Wrangler `vars` 字符串为文本，其他JSON值保留类型和大整数精度；命名环境不继承顶层。构建重读可信源码覆盖客户端及执行器变量，结果回读校验变量摘要，变量不改变代码/Assets摘要；任务日志遮罩已知原值，任务和应用来源不保存原值。
+
+Worker `params.durableObjects` 及回执为 `[{name,className,scriptName?,environment?}]`，对应 Wrangler `durable_objects.bindings` 的 `name/class_name/script_name/environment`，不接受 `namespace_id`、null 或未知字段。名称、类和脚本沿用现有DO规则，所有来源绑定合计最多100项且不得同名；命名环境不继承顶层DO。Build重读可信源码，覆盖客户端DO参数，不改变代码/Assets摘要。旧式目标environment保留并列入review，不与构建environment混淆；Pages仅提示未自动应用，不增加DO配置写入。
+
+Worker前端默认不勾选DO来源，明确载入后只读当前账号完整命名空间，按脚本和类精确匹配唯一ID；可匹配已明确配置的新本机SQLite类，不自动创建类或迁移。缺失、歧义、只读/未知类型、旧式目标environment或其他绑定冲突均拒绝整套草稿。请求限10秒，账号/名称变化或组件卸载不得载入旧结果；之后仍需原部署确认。非空DO来源首次保存使用config46 / Worker24；空来源兼容旧格式，旧config45或Worker23携带新状态拒绝。ZIP只保存来源元数据，不包含DO数据，恢复不云写；已有strict inherit与缺接受回执时的unknown保护保持。
 
 Worker 前端必须明确勾选才合并变量草稿，Secret、其他绑定、不同类型或未知JSON冲突整套拒绝。Pages配置草稿需匹配部署来源的生产/预览环境、sourceId/target/root/config/命名环境及回执；主动读取结果缓存后另行确认保存，含JSON的来源整体拒绝，不转为文本。保存变量来源或JSON意图升级config45 / Worker23 / Pages20，旧格式携带新状态拒绝；配置ZIP只保留来源摘要，恢复不自动构建或云写。
 
