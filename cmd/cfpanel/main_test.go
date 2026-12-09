@@ -34,6 +34,32 @@ func TestSourceVersionMatchesProject(t *testing.T) {
 	}
 }
 
+func TestCommandHelpAndUnexpectedArgumentsBeforeDataAccess(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "not-created")
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"status", "--help"}, {"start", "--help"}, {"stop", "-h"}, {"restart", "--help"}, {"serve", "-h"}, {"config", "show", "--help"}, {"service", "install", "--help"}, {"auth", "reset", "--help"}, {"update-backups", "archive", "-h"}} {
+		if err := run(append([]string{"--data-dir", dir}, args...)); err != nil {
+			t.Fatal("subcommand help attempted execution", args, err)
+		}
+	}
+	for _, command := range []string{"version", "serve", "start", "stop", "restart", "status", "help", "config", "auth", "service", "update-backups"} {
+		if err := run([]string{"--data-dir", dir, command, "unexpected"}); err == nil {
+			t.Fatal("unexpected command argument ignored", command)
+		}
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("argument handling touched the data directory", err)
+	}
+}
+
+func TestCommandShapePreservesValidArguments(t *testing.T) {
+	for _, args := range [][]string{nil, {"serve"}, {"start"}, {"stop"}, {"restart"}, {"status"}, {"config", "show"}, {"config", "example"}, {"config", "set", "server.port", "19119"}, {"service", "status"}, {"auth", "reset"}, {"update-backups", "archive"}} {
+		got, err := commandArgs(args)
+		if err != nil || len(got) == 0 || len(args) != 0 && strings.Join(got, "|") != strings.Join(args, "|") {
+			t.Fatal("valid command changed", args, got, err)
+		}
+	}
+}
+
 func TestOfflineConfigRefusesRuntimeSwitchWithManagedTunnels(t *testing.T) {
 	dir := t.TempDir()
 	s, err := store.Open(dir)

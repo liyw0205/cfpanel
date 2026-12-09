@@ -146,15 +146,20 @@ func (c *Client) CreateWorkerBundle(ctx context.Context, token, accountID, name 
 }
 
 func (c *Client) CreateWorkerBundleWithAssets(ctx context.Context, token, accountID, name string, bundle WorkerBundle, compatibilityDate string, flags []string, bindings []UploadBinding, assets *WorkerAssets, assetsJWT string) error {
+	_, err := c.createWorkerBundle(ctx, token, accountID, name, bundle, compatibilityDate, flags, bindings, assets, assetsJWT, nil)
+	return err
+}
+
+func (c *Client) createWorkerBundle(ctx context.Context, token, accountID, name string, bundle WorkerBundle, compatibilityDate string, flags []string, bindings []UploadBinding, assets *WorkerAssets, assetsJWT string, classes []WorkerDurableObjectClass) (*WorkerExportsReconciliation, error) {
 	endpoint, err := workerEndpoint(accountID, name)
 	if err != nil || token == "" {
-		return errors.New("invalid Worker deployment input")
+		return nil, errors.New("invalid Worker deployment input")
 	}
 	if err := ValidateWorkerUpload(name, WorkerBundleEntry(bundle), compatibilityDate, flags, bindings); err != nil {
-		return err
+		return nil, err
 	}
 	if err := ValidateWorkerBundle(bundle); err != nil {
-		return err
+		return nil, err
 	}
 	metadataBindings := make([]map[string]string, 0, len(bindings))
 	for _, binding := range bindings {
@@ -167,11 +172,11 @@ func (c *Client) CreateWorkerBundleWithAssets(ctx context.Context, token, accoun
 	}
 	if assets != nil {
 		if ValidateWorkerAssets(*assets) != nil || !validAssetsJWT(assetsJWT) {
-			return ErrWorkerAssets
+			return nil, ErrWorkerAssets
 		}
 		for _, binding := range bindings {
 			if binding.Name == assets.Binding {
-				return ErrWorkerAssets
+				return nil, ErrWorkerAssets
 			}
 		}
 		if assets.Binding != "" {
@@ -182,7 +187,36 @@ func (c *Client) CreateWorkerBundleWithAssets(ctx context.Context, token, accoun
 	if len(metadataBindings) > 0 {
 		metadata["bindings"] = metadataBindings
 	}
-	return c.uploadWorkerBundle(ctx, token, endpoint, metadata, bundle, http.Header{"If-None-Match": {"*"}})
+	assetsBinding := ""
+	if assets != nil {
+		assetsBinding = assets.Binding
+	}
+	if len(classes) == 0 {
+		return nil, c.uploadWorkerBundle(ctx, token, endpoint, metadata, bundle, http.Header{"If-None-Match": {"*"}})
+	}
+	if err := ValidateWorkerDurableObjectClasses(classes, bindings, assetsBinding); err != nil {
+		return nil, err
+	}
+	exports := map[string]map[string]string{}
+	for _, class := range classes {
+		exports[class.ClassName] = map[string]string{"type": "durable-object", "storage": "sqlite"}
+		metadataBindings = append(metadataBindings, map[string]string{"name": class.Name, "type": "durable_object_namespace", "class_name": class.ClassName})
+	}
+	metadata["exports"], metadata["bindings"] = exports, metadataBindings
+	var result struct {
+		Reconciliation *WorkerExportsReconciliation `json:"exports_reconciliation"`
+	}
+	if err := c.uploadWorkerBundleResult(ctx, token, endpoint, metadata, bundle, http.Header{"If-None-Match": {"*"}}, &result); err != nil {
+		return nil, err
+	}
+	if !ValidWorkerExportsReconciliation(result.Reconciliation, classes) {
+		return nil, invalidWorkerExportsResponse()
+	}
+	redactWorkerExportsNotices(result.Reconciliation, token, assetsJWT, bindings)
+	if !ValidWorkerExportsReconciliation(result.Reconciliation, classes) {
+		return nil, invalidWorkerExportsResponse()
+	}
+	return result.Reconciliation, nil
 }
 
 // WorkerSourceHash reads only the single-module format deployed by this panel.

@@ -206,11 +206,15 @@ func workerBundleForm(metadata any, bundle WorkerBundle) (*bytes.Buffer, string,
 }
 
 func (c *Client) uploadWorkerBundle(ctx context.Context, token, endpoint string, metadata any, bundle WorkerBundle, headers http.Header) error {
+	return c.uploadWorkerBundleResult(ctx, token, endpoint, metadata, bundle, headers, nil)
+}
+
+func (c *Client) uploadWorkerBundleResult(ctx context.Context, token, endpoint string, metadata any, bundle WorkerBundle, headers http.Header, result any) error {
 	body, contentType, err := workerBundleForm(metadata, bundle)
 	if err != nil {
 		return err
 	}
-	_, err = c.do(ctx, token, http.MethodPut, endpoint, contentType, body, headers, nil)
+	_, err = c.do(ctx, token, http.MethodPut, endpoint, contentType, body, headers, result)
 	return err
 }
 

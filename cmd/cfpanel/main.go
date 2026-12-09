@@ -25,7 +25,7 @@ import (
 	"github.com/liyw0205/cfpanel/web"
 )
 
-var version = "v0.55.1"
+var version = "v0.56.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -58,11 +58,14 @@ func run(args []string) error {
 	f := flag.NewFlagSet("cfpanel", flag.ContinueOnError)
 	dir := f.String("data-dir", "", "private runtime data directory (environment default)")
 	if err := f.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
-	rest := f.Args()
-	if len(rest) == 0 {
-		rest = []string{"serve"}
+	rest, err := commandArgs(f.Args())
+	if err != nil {
+		return err
 	}
 	if rest[0] == "version" {
 		fmt.Println(version)
@@ -149,6 +152,34 @@ func run(args []string) error {
 	default:
 		return errors.New("unknown command; use cfpanel help")
 	}
+}
+
+func commandArgs(args []string) ([]string, error) {
+	if len(args) == 0 {
+		return []string{"serve"}, nil
+	}
+	if len(args) >= 2 && (args[len(args)-1] == "--help" || args[len(args)-1] == "-h") {
+		if len(args) == 2 || len(args) == 3 && (args[0] == "config" || args[0] == "service" || args[0] == "auth" || args[0] == "update-backups") {
+			return []string{"help"}, nil
+		}
+	}
+	valid := false
+	switch args[0] {
+	case "serve", "start", "stop", "restart", "status", "version", "help":
+		valid = len(args) == 1
+	case "service":
+		valid = len(args) == 2 && (args[1] == "install" || args[1] == "uninstall" || args[1] == "status")
+	case "auth":
+		valid = len(args) == 2 && args[1] == "reset"
+	case "update-backups":
+		valid = len(args) == 2 && args[1] == "archive"
+	case "config":
+		valid = len(args) == 2 && (args[1] == "show" || args[1] == "example") || len(args) == 4 && args[1] == "set"
+	}
+	if !valid {
+		return nil, errors.New("invalid command arguments; use cfpanel help")
+	}
+	return args, nil
 }
 
 func runningMessage(instance service.Instance) string {

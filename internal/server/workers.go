@@ -19,15 +19,16 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	var body struct {
-		Name               string                        `json:"name"`
-		ConfirmName        string                        `json:"confirmName"`
-		Source             string                        `json:"source"`
-		Bundle             *cloudflareapi.WorkerBundle   `json:"bundle,omitempty"`
-		CompatibilityDate  string                        `json:"compatibilityDate"`
-		CompatibilityFlags []string                      `json:"compatibilityFlags"`
-		Bindings           []cloudflareapi.UploadBinding `json:"bindings"`
-		Assets             *cloudflareapi.WorkerAssets   `json:"assets,omitempty"`
-		SourceBuildID      string                        `json:"sourceBuildId,omitempty"`
+		Name                 string                                   `json:"name"`
+		ConfirmName          string                                   `json:"confirmName"`
+		Source               string                                   `json:"source"`
+		Bundle               *cloudflareapi.WorkerBundle              `json:"bundle,omitempty"`
+		CompatibilityDate    string                                   `json:"compatibilityDate"`
+		CompatibilityFlags   []string                                 `json:"compatibilityFlags"`
+		Bindings             []cloudflareapi.UploadBinding            `json:"bindings"`
+		Assets               *cloudflareapi.WorkerAssets              `json:"assets,omitempty"`
+		SourceBuildID        string                                   `json:"sourceBuildId,omitempty"`
+		DurableObjectClasses []cloudflareapi.WorkerDurableObjectClass `json:"durableObjectClasses,omitempty"`
 	}
 	if !decodeLimit(w, r, &body, 200<<20) {
 		return
@@ -59,6 +60,20 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 			}
 		}
 	}
+	assetsBinding := ""
+	if body.Assets != nil {
+		assetsBinding = body.Assets.Binding
+	}
+	if len(body.DurableObjectClasses) > 0 {
+		if cloudflareapi.ValidateWorkerDurableObjectClasses(body.DurableObjectClasses, body.Bindings, assetsBinding) != nil {
+			fail(w, http.StatusBadRequest, "invalid_input", cloudflareapi.ErrWorkerDurableObjectClass.Error())
+			return
+		}
+		if body.Bundle == nil {
+			bundle := cloudflareapi.SingleWorkerBundle("index.js", body.Source)
+			body.Bundle = &bundle
+		}
+	}
 	sourceHash := sha256.Sum256([]byte(body.Source))
 	bindingsForLog := make([]map[string]string, 0, len(body.Bindings))
 	for _, binding := range body.Bindings {
@@ -77,6 +92,9 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 	}
 	params := map[string]any{"name": body.Name, "sourceSha256": hex.EncodeToString(sourceHash[:]), "compatibilityDate": body.CompatibilityDate, "compatibilityFlags": body.CompatibilityFlags, "bindings": bindingsForLog}
 	params["sourceBuildId"] = body.SourceBuildID
+	if len(body.DurableObjectClasses) > 0 {
+		params["durableObjectClasses"] = body.DurableObjectClasses
+	}
 	if body.Bundle != nil {
 		params["bundleSha256"] = cloudflareapi.WorkerBundleHash(*body.Bundle)
 	}
@@ -91,7 +109,9 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		}
 		var record apps.Record
 		var err error
-		if body.Assets != nil {
+		if len(body.DurableObjectClasses) > 0 {
+			record, err = s.App.Apps.CreateWorkerBundleWithDurableObjects(ctx, id, body.Name, *body.Bundle, body.CompatibilityDate, body.CompatibilityFlags, body.Bindings, body.Assets, body.DurableObjectClasses, run.ID(), run, body.SourceBuildID)
+		} else if body.Assets != nil {
 			bundle := body.Bundle
 			if bundle == nil {
 				value := cloudflareapi.SingleWorkerBundle("index.js", body.Source)
@@ -110,7 +130,13 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 			}
 			return map[string]any{"profileId": id, "name": body.Name}, err
 		}
-		return map[string]any{"profileId": id, "name": body.Name, "ownership": record.Ownership, "revision": record.Revision, "workerListed": true, "settingsVerified": true, "sourceVerified": true, "assetsAccepted": body.Assets != nil}, nil
+		result := map[string]any{"profileId": id, "name": body.Name, "ownership": record.Ownership, "revision": record.Revision, "workerListed": true, "settingsVerified": true, "sourceVerified": true, "assetsAccepted": body.Assets != nil}
+		if len(body.DurableObjectClasses) > 0 {
+			result["durableObjectClasses"] = body.DurableObjectClasses
+			result["exportsReconciliation"] = record.Intent.ExportsReconciliation
+			result["durableObjectsVerified"] = true
+		}
+		return result, nil
 	})
 }
 

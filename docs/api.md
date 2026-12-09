@@ -274,6 +274,12 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 
 `className` 使用独立规则 `[A-Za-z_$][A-Za-z0-9_$]{0,127}`，完整匹配且不接受尾随换行；`name` 仍使用最多64字符的绑定变量名规则，不扩展为DO类名规则。此修正不新增字段或改变config34 / Worker15格式。
 
+新建 Worker 可附加 `durableObjectClasses: [{ "name": "ROOM", "className": "ChatRoom" }]`，表示新 SQLite 类和本机绑定；不附带 namespaceId/scriptName/storage/migrations，不允许作为已有命名空间引用或更新参数。代码需导出对应类；支持 source 或 bundle，以及原有 bindings、Assets 和可信构建来源。全部绑定（含 Assets）合计最多100项；绑定与类名各自不能重复，绑定不可与其他配置冲突。无效输入在创建任务前返回400。
+
+任务参数包含完整类名和绑定名，幂等键对应的类或绑定改变返回409。写前持久化 config35 / Worker16 的 `intent.durableObjectClasses`，通过单次带 `If-None-Match: *` 的脚本上传提交 `metadata.exports`（type为durable-object、storage为sqlite），不使用versions upload或旧migrations。先完整读取命名空间并拒绝仍属于新Worker名称的旧命名空间；写后核对官方九数组回执、created精确匹配且无迁移/删除、代码与本机绑定、ID/class/script及use_sqlite。
+
+成功结果增加 `durableObjectsVerified: true`、`durableObjectClasses` 和 `exportsReconciliation`，有界去敏回执也保存于意图；warnings突出提醒，info进入低优先级提醒，完整结果在应用日志。缺少/异常回执、响应丢失或回读失败返回partial/verifyRequired并阻止重放；刷新仅验证当前最终状态，不补造原回执。新格式备份不能携带旧config版本。此接口不支持已有Worker的live exports保留/新增、类迁移/重命名/转移/删除及DO数据恢复，原严格继承、active/latest守卫和Worker删除保护不变。
+
 详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
 
 编辑和更新要求最近上传版本正以 100% 流量部署；草稿、分流或不支持的代码/设置返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。

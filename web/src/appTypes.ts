@@ -21,6 +21,7 @@ export type AppSnapshot = { items: CloudApplication[]; records?: WorkerRecord[];
 export type WorkerBinding = { name: string; type: string; text?: string; value?: unknown; resource?: string; jurisdiction?: string; resourceEditable?: boolean; service?: string; entrypoint?: string; serviceEditable?: boolean; namespaceId?: string; className?: string; scriptName?: string; durableObjectEditable?: boolean; sensitive: boolean }
 export type WorkerNamespace = { id: string; name: string; class: string; script: string }
 export type WorkerDurableObjectRow = { name: string; namespaceId: string; className: string; scriptName: string; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }
+export type WorkerDurableObjectClass = { name: string; className: string }
 export type WorkerServiceRow = { name: string; service: string; entrypoint: string; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }
 export type WorkerTailConsumer = { service: string; environment?: string; namespace?: string }
 export type WorkerScriptSettings = {

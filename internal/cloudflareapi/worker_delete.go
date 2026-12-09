@@ -14,10 +14,11 @@ import (
 var ErrWorkerDeleteBlocked = errors.New("删除检查未通过，请先处理关联入口、依赖或数据资源，再重新预览")
 
 type WorkerNamespace struct {
-	ID     string `json:"id"`
-	Name   string `json:"name"`
-	Class  string `json:"class"`
-	Script string `json:"script"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Class     string `json:"class"`
+	Script    string `json:"script"`
+	UseSQLite bool   `json:"use_sqlite,omitempty"`
 }
 
 type WorkerDeletePreview struct {
