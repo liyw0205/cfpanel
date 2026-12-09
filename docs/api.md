@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.66.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.67.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -173,7 +173,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/bind` | `accountId`、`provider`（dns/workers/pages）；使用有效应用 Token 或全局 Token 验证并固定身份，返回 `202 Task` |
 | `GET /api/apps/accounts/{id}/applications?provider=workers` | provider 为 workers/pages；返回本地缓存 `{ "items": [...], "records": [...], "checkedAt": "...", "stale": false, "cacheMiss": false }`，`records` 包含所选平台的本机管理记录，即使远端缓存为空也返回；不触发云端请求 |
 | `POST /api/apps/accounts/{id}/refresh` | `{ "provider": "workers", "automatic": false }`；读取所选平台的完整列表并更新缓存，返回 `202 Task` |
-| `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建 ES Module Worker，支持用下述 `bundle` 替代 `source`，可使用 `plain_text`、`secret_text` 绑定，返回 `202 Task` |
+| `POST /api/apps/accounts/{id}/workers` | `{ "name": "example-worker", "confirmName": "example-worker", "source": "export default {}", "compatibilityDate": "2026-12-01", "compatibilityFlags": ["nodejs_compat"], "bindings": [{ "name": "MODE", "type": "plain_text", "value": "production" }] }`；新建 ES Module Worker，支持用下述 `bundle` 替代 `source`，可使用 `plain_text`、`secret_text`、`json` 绑定，返回 `202 Task` |
 | `POST /api/apps/worker-bundle/preview` | 已登录且通过 CSRF 的单文件 multipart，字段 `file`，最多 20 MiB ZIP；只在内存解析并返回 `WorkerBundle`，不保存文件或访问 Cloudflare |
 | `GET /api/apps/accounts/{id}/resources?type=kv_namespace&provider=pages` | provider 为 workers/pages，省略默认 workers；使用对应平台的有效 Token。type 支持 `kv_namespace`、`d1`、`r2_bucket`；R2 可附加 `jurisdiction=eu/us/fedramp/fedramp-high`。返回 `{ "items": [{ "type": "kv_namespace", "id": "...", "name": "..." }], "checkedAt": "..." }`，不读取资源内容、不返回部分分页结果 |
 | `GET /api/apps/accounts/{id}/resources/managed` | 只读本机资源归属清单 `{ "items": [...] }`，包含本机 24 位十六进制 id、provider、ownership、资源元数据、revision 和可选 deleteIntent，不访问云端 |
@@ -258,7 +258,7 @@ Workers Token 保存、账号绑定与应用刷新采用同一发现策略。当
 
 `WorkerBundle` 格式为 `{ "mainModule": "src/main.mjs", "modules": [{ "name": "src/main.mjs", "type": "esm", "content": "ZXhwb3J0IGRlZmF1bHQge30=" }] }`。`content` 是文件原始字节的标准 base64，空文件用空字符串；类型支持 `esm`、`commonjs`、`wasm`、`text`、`data`，代码/文本需为 UTF-8，入口必须为非空 `esm`。最多 128 个文件，总原始字节不超过 16 MiB；名称需为相对路径，禁止重复、越界和文件/目录冲突。ZIP 预览保留包内路径，按扩展名推测类型和入口；未知类型为空，需要提交前选择，不运行编译或依赖安装。产物摘要覆盖入口及每个模块的路径、类型与内容，不受文件顺序影响。
 
-更新数组中的设置项为 `{ "name": "MODE", "action": "set", "type": "plain_text", "value": "production" }`，类型支持 `plain_text`/`secret_text`，允许空字符串。删除项为 `{ "name": "OLD_KEY", "action": "delete" }`，不能再携带类型或值。未列出的绑定按名称继承，资源/JSON/未知类型不能由变量接口替换或删除。省略 `source` 和 `bundle` 保留当前产物；仅传 `source` 替换入口代码并保留辅助文件；传 `bundle` 替换完整产物，可改变入口并新增或移除模块。代码与配置一次上传，默认保留兼容配置和静态资源。编辑指纹覆盖完整设置摘要、所有模块和部署身份，与只读详情指纹不同。
+更新数组中的设置项为 `{ "name": "MODE", "action": "set", "type": "plain_text", "value": "production" }`，类型支持 `plain_text`/`secret_text`/`json`，文本允许空字符串；JSON 的 value 是有效 JSON 原始文本字符串，最多16 KiB，数值精度不经浮点转换。删除项为 `{ "name": "OLD_KEY", "action": "delete" }`，不能再携带类型或值。未列出的绑定按名称继承，资源和未知类型不能由变量接口替换或删除。已有 JSON 仅允许字段完整的已知绑定明确替换或删除，扩展 JSON 只读，不允许隐式转为文本；公开绑定原值隐藏，通过 `variableEditable` 表示编辑能力。JSON 变更纳入指纹，Secret-only原值变化不影响公开指纹。省略 `source` 和 `bundle` 保留当前产物；仅传 `source` 替换入口代码并保留辅助文件；传 `bundle` 替换完整产物，可改变入口并新增或移除模块。代码与配置一次上传，默认保留兼容配置和静态资源。编辑指纹覆盖完整设置摘要、所有模块和部署身份，与只读详情指纹不同。
 
 `compatibility` 为可选 `{ "date": "2024-02-29", "flags": ["nodejs_compat"] }`；省略或 null 保留当前兼容配置，传入对象则显式设置日期及完整标记集合，flags 为空、null 或省略表示清空标记。日期必须为有效 `20xx-MM-DD`，标记最多 32 项、不能重复，且每项为 1 至 64 位字母、数字或下划线。允许仅修改兼容配置；其他配置保持当前值。仍要求当前上传版本 100% 部署，写前保存快照和意图，成功需核对配置摘要。
 
@@ -385,11 +385,15 @@ GraphQL 数据或权限错误及上游 HTTP 403 返回 `worker_analytics_unavail
 | `POST /api/apps/source-build/import` | 单文件 multipart `file`，源码 ZIP 最多 16 MiB；返回 `sourceId`（ZIP SHA256）、`files`、`bytes`、候选 `roots` 和 `configs` |
 | `POST /api/apps/source-build/github` | `repository` 为公开 `owner/repo` 或规范 GitHub HTTPS URL，`ref` 可为分支、Tag、完整 SHA 或空；返回 `202 Task`，支持 `Idempotency-Key` |
 | `POST /api/apps/source-build/updates` | `{ origin: { type: "github", repository, ref, commit }, force?: boolean }`，只读检查固定来源的上游；无需构建执行器或 Cloudflare Token，不创建部署任务 |
-| `POST /api/apps/source-build/inspect` | `sourceId`、`target`（workers/pages）、`root`、`config`、`environment`；返回建议 `params`、`name`、`environments`、待核对 `review` 和阻止构建的 `blocked`，不运行源码 |
+| `POST /api/apps/source-build/inspect` | `sourceId`、`target`（workers/pages）、`root`、`config`、`environment`；返回建议 `params`、`name`、`environments`、可选实际 `variables`、待核对 `review` 和阻止构建的 `blocked`，不运行源码 |
 | `POST /api/apps/source-build/build` | 完整构建参数及可选 `secrets: [{name, value}]`，返回 `202 Task`；支持 `Idempotency-Key`，不会自动重跑重启前任务 |
-| `GET /api/apps/source-build/results/{taskId}` | 仅成功且 `artifactReady: true` 的源码构建任务可读取；返回 `receipt` 及 Worker `bundle`、可选 `assets`，或 Pages `artifact`，重新校验完整产物摘要 |
+| `GET /api/apps/source-build/results/{taskId}` | 仅成功且 `artifactReady: true` 的源码构建任务可读取；返回 `receipt` 及 Worker `bundle`、可选 `assets`，或 Pages `artifact`，可附实际 `variables`；重新校验完整产物及变量摘要 |
 
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
+
+`params.variables` 和回执只接受 `{name,type,valueSha256}`，type为 `plain_text`/`json`，不接受null、未知扩展或原值。`Inspection.variables`、独立 `Result.variables` 为 `{name,type,value}`，字符串值是文本或原始JSON；最多100项、单值16 KiB、总值128 KiB。Wrangler `vars` 字符串为文本，其他JSON值保留类型和大整数精度；命名环境不继承顶层。构建重读可信源码覆盖客户端及执行器变量，结果回读校验变量摘要，变量不改变代码/Assets摘要；任务日志遮罩已知原值，任务和应用来源不保存原值。
+
+Worker 前端必须明确勾选才合并变量草稿，Secret、其他绑定、不同类型或未知JSON冲突整套拒绝。Pages配置草稿需匹配部署来源的生产/预览环境、sourceId/target/root/config/命名环境及回执；主动读取结果缓存后另行确认保存，含JSON的来源整体拒绝，不转为文本。保存变量来源或JSON意图升级config45 / Worker23 / Pages20，旧格式携带新状态拒绝；配置ZIP只保留来源摘要，恢复不自动构建或云写。
 
 Worker 和 Pages 参数可增加 `services: [{ name, service, entrypoint? }]`，最多100项；名称、目标及入口规则与服务部署接口相同，名称不能重复或与 Worker Assets 绑定冲突。识别器将 Wrangler `services` 的 `binding` 转为 `name`；命名环境不继承顶层服务，目标环境必须填写完整 Worker 名称。非数组、非法值、旧式 `environment` 或未知字段列入 `blocked`，不丢弃字段后继续构建。Pages 构建重读可信源码中的服务，覆盖客户端服务参数。构建回执保留服务默认值，服务不参与代码/Assets/Pages 产物摘要，也不表示已部署。Worker 前端明确勾选后合并为原新建 `bindings` 或更新 `services`；Pages 部署只保存来源，随后在匹配部署环境的配置页明确载入服务草稿，另行确认保存，不随构建、上传、刷新或备份恢复写云端服务。两者均保留未列出的绑定，冲突时整套草稿不变。
 

@@ -59,6 +59,7 @@ type Params struct {
 	Queues             []QueueParams         `json:"queues,omitempty"`
 	QueueConsumers     []QueueConsumerParams `json:"queueConsumers,omitempty"`
 	Resources          []ResourceParams      `json:"resources,omitempty"`
+	Variables          []VariableInfo        `json:"variables,omitempty"`
 }
 type Inspection struct {
 	Params       Params          `json:"params"`
@@ -66,6 +67,7 @@ type Inspection struct {
 	Environments []string        `json:"environments"`
 	Review       []string        `json:"review"`
 	Blocked      []string        `json:"blocked"`
+	Variables    []Variable      `json:"variables,omitempty"`
 	ConfigJSON   json.RawMessage `json:"-"`
 }
 
@@ -187,8 +189,13 @@ func inspect(files []File, params Params) (Inspection, error) {
 			if toml.Unmarshal(data, &config) != nil {
 				return Inspection{}, ErrInput
 			}
-		} else if json.Unmarshal(jsonc.ToJSON(data), &config) != nil {
-			return Inspection{}, ErrInput
+		} else {
+			data = jsonc.ToJSON(data)
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.UseNumber()
+			if !json.Valid(data) || decoder.Decode(&config) != nil {
+				return Inspection{}, ErrInput
+			}
 		}
 		if config == nil {
 			return Inspection{}, ErrInput
@@ -215,6 +222,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 		delete(selected, "kv_namespaces")
 		delete(selected, "d1_databases")
 		delete(selected, "r2_buckets")
+		delete(selected, "vars")
 		for key, value := range env {
 			selected[key] = value
 		}
@@ -223,6 +231,10 @@ func inspect(files []File, params Params) (Inspection, error) {
 	result.Params.Services = nil
 	result.Params.Queues = nil
 	result.Params.QueueConsumers = nil
+	variables, variableBlocked := inspectVariables(selected)
+	result.Variables = variables
+	result.Params.Variables, _ = variableInfos(variables)
+	result.Blocked = append(result.Blocked, variableBlocked...)
 	resources, resourceReview, resourceBlocked := inspectResources(selected)
 	result.Params.Resources = resources
 	result.Review = append(result.Review, resourceReview...)
@@ -284,6 +296,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 	}
 	known := map[string]bool{"$schema": true, "name": true, "main": true, "compatibility_date": true, "compatibility_flags": true, "build": true, "pages_build_output_dir": true, "env": true, "tsconfig": true, "rules": true, "minify": true, "define": true, "alias": true, "no_bundle": true, "find_additional_modules": true, "base_dir": true, "upload_source_maps": true, "keep_names": true, "assets": params.Target == "workers"}
 	known["services"] = true
+	known["vars"] = true
 	known["queues"] = params.Target == "workers"
 	for _, key := range []string{"kv_namespaces", "d1_databases", "r2_buckets"} {
 		known[key] = true
@@ -310,6 +323,12 @@ func inspect(files []File, params Params) (Inspection, error) {
 	if !validResources(result.Params.Resources, result.Params.Services, result.Params.Queues, result.Params.Assets) {
 		result.Blocked = append(result.Blocked, "源码资源与其他绑定名称冲突或超过数量限制")
 	}
+	if !validVariables(result.Params) {
+		result.Blocked = append(result.Blocked, "源码变量与其他绑定名称冲突或超过数量限制")
+	}
+	if params.Target == "pages" && slices.ContainsFunc(result.Variables, func(variable Variable) bool { return variable.Type == "json" }) {
+		result.Review = append(result.Review, "Pages 源码包含 JSON 变量，当前配置接口不能载入，不会转为文本；请单独核对部署配置")
+	}
 	if params.Target == "pages" && (slices.ContainsFunc(files, func(file File) bool {
 		return strings.HasPrefix(file.Name, path.Join(params.Root, "functions")+"/") || strings.HasPrefix(file.Name, path.Join(params.Root, result.Params.Output, "_worker.js"))
 	})) {
@@ -326,6 +345,9 @@ func inspect(files []File, params Params) (Inspection, error) {
 }
 
 func validateParams(params Params) error {
+	if !validVariables(params) {
+		return ErrInput
+	}
 	if !validResources(params.Resources, params.Services, params.Queues, params.Assets) {
 		return ErrInput
 	}

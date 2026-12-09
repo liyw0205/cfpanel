@@ -17,6 +17,7 @@ import { workerDurableObjectClasses } from '../workerDurableObjectClasses.mjs'
 import { workerDurableObjectRows, workerDurableObjectChanges } from '../workerDurableObjects.mjs'
 import { workerServiceRows, workerServiceChanges } from '../workerServices.mjs'
 import { workerSourceDraft } from '../workerSourceDraft.mjs'
+import { workerVariableDraftError } from '../sourceVariables.mjs'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, validateBundle } from '../workerBundle.mjs'
@@ -74,7 +75,7 @@ const durableObjects = ref<WorkerDurableObjectRow[]>([]), durableObjectsValid = 
 const newClasses = ref<WorkerDurableObjectClass[]>([]), newClassesValid = ref(true)
 const durableObjectChanges = computed(() => workerDurableObjectChanges(durableObjects.value))
 const liveExports = computed(() => Object.entries(state.value?.liveExports || {}).sort(([a], [b]) => a.localeCompare(b)))
-const extensions = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'kv_namespace', 'd1', 'r2_bucket', 'service', 'queue', 'durable_object_namespace', 'assets'].includes(binding.type)) || [])
+const extensions = computed(() => state.value?.worker.bindings.filter(binding => !['plain_text', 'secret_text', 'json', 'kv_namespace', 'd1', 'r2_bucket', 'service', 'queue', 'durable_object_namespace', 'assets'].includes(binding.type)) || [])
 const durableObjectReserved = computed(() => [...bindings.value, ...resources.value, ...services.value, ...queues.value, ...extensions.value, ...newClasses.value].filter(row => !('action' in row) || row.action !== 'delete').map(row => row.name.trim()).concat(assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name || '').filter(Boolean))
 const classBindingRows = computed(() => [...bindings.value, ...resources.value, ...services.value, ...queues.value, ...durableObjects.value, ...extensions.value])
 const classReserved = computed(() => [...(state.value?.worker.bindings.map(row => row.name) || []), ...classBindingRows.value.map(row => row.name.trim()), assets.value?.binding || ''].filter(Boolean))
@@ -86,6 +87,7 @@ const fileInput = ref<HTMLInputElement>()
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
+const variablesError = computed(() => workerVariableDraftError(bindings.value))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
 const changed = computed(() => codeChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || serviceChanges.value.length > 0 || queueChanges.value.length > 0 || durableObjectChanges.value.length > 0 || newClasses.value.length > 0 || !!assets.value || compatibilityChanged.value || !!scriptSettingsPatch.value)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
@@ -101,13 +103,14 @@ function openBundle() {
   sourceMode.value = 'bundle'
 }
 
-function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false) {
+function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false, includeResources = false, includeVariables = false) {
   try {
-    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, bindings: [...bindings.value, ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...newClasses.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...extensions.value], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name }, includeQueues, includeResources)
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, resources: resources.value, variables: bindings.value, bindings: [...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...newClasses.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...extensions.value], assetsBinding: assets.value?.binding || state.value?.worker.bindings.find(binding => binding.type === 'assets')?.name }, includeQueues, includeResources, includeVariables)
     bundle.value = draft.bundle
     services.value = draft.services
     queues.value = draft.queues
     resources.value = draft.resources
+    bindings.value = draft.variables
     if (draft.assets) assets.value = draft.assets
     buildReceipt.value = draft.receipt
     editCompatibility.value = true
@@ -128,8 +131,8 @@ async function load() {
     bundle.value = result.bundle || { mainModule: result.moduleName, modules: [{ name: result.moduleName, type: 'esm', content: encodeBytes(new TextEncoder().encode(result.source)) }] }
     originalBundle = JSON.stringify(bundle.value)
     sourceMode.value = props.initialGitHub || bundle.value.modules.length > 1 ? 'bundle' : 'source'
-    bindings.value = result.worker.bindings.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text')
-      .map(binding => ({ name: binding.name, type: binding.type as WorkerBindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true }))
+    bindings.value = result.worker.bindings.filter(binding => ['plain_text', 'secret_text', 'json'].includes(binding.type))
+      .map(binding => ({ name: binding.name, type: binding.type as WorkerBindingRow['type'], action: 'keep', value: binding.type === 'plain_text' ? binding.text || '' : '', existing: true, editable: binding.type !== 'json' || !!binding.variableEditable }))
     services.value = workerServiceRows(result.worker.bindings)
     queues.value = workerQueueRows(result.worker.bindings)
     durableObjects.value = workerDurableObjectRows(result.worker.bindings)
@@ -209,7 +212,7 @@ function showInvalid(event: Event) {
 }
 
 async function submit() {
-  if (busy.value || !resourcesValid.value || !servicesValid.value || !queuesValid.value || !durableObjectsValid.value || !newClassesValid.value || !assetsValid.value || !!compatibilityError.value || !!scriptSettingsError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
+  if (busy.value || variablesError.value || !resourcesValid.value || !servicesValid.value || !queuesValid.value || !durableObjectsValid.value || !newClassesValid.value || !assetsValid.value || !!compatibilityError.value || !!scriptSettingsError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -303,12 +306,14 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="bindings.push({ name: '', type: 'plain_text', action: 'set', value: '', existing: false })"><Plus :size="17"/>添加</button></div>
       <div v-for="(binding, index) in bindings" :key="index" class="worker-update-binding">
         <label>名称<input v-model="binding.name" :readonly="binding.existing" required maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" autocomplete="off" spellcheck="false"/></label>
-        <label>操作<select v-model="binding.action"><option v-if="binding.existing" value="keep">保留</option><option value="set">{{ binding.existing ? '替换' : '新增' }}</option><option v-if="binding.existing" value="delete">删除</option></select></label>
-        <label>类型<select v-model="binding.type" :disabled="binding.action !== 'set'"><option value="plain_text">普通变量</option><option value="secret_text">Secret</option></select></label>
-        <label>值<input v-model="binding.value" :disabled="binding.action !== 'set'" :type="binding.type === 'secret_text' ? 'password' : 'text'" :placeholder="binding.type === 'secret_text' && binding.action === 'keep' ? '已配置' : ''" maxlength="16384" autocomplete="off" spellcheck="false"/></label>
+        <label>操作<select v-model="binding.action" :disabled="binding.editable === false"><option v-if="binding.existing" value="keep">保留</option><option value="set">{{ binding.existing ? '替换' : '新增' }}</option><option v-if="binding.existing" value="delete">删除</option></select></label>
+        <label>类型<select v-model="binding.type" :disabled="binding.action !== 'set' || binding.existing && state.worker.bindings.find(row => row.name === binding.name)?.type === 'json'"><option value="plain_text">普通变量</option><option value="secret_text">Secret</option><option value="json">JSON</option></select></label>
+        <label v-if="binding.type === 'json'">JSON 值<textarea v-model="binding.value" :disabled="binding.action !== 'set'" :placeholder="binding.action === 'keep' ? '原值不显示' : ''" rows="3" maxlength="16384" class="mono" autocomplete="off" spellcheck="false"/></label>
+        <label v-else>值<input v-model="binding.value" :disabled="binding.action !== 'set'" :type="binding.type === 'secret_text' ? 'password' : 'text'" :placeholder="binding.type === 'secret_text' && binding.action === 'keep' ? '已配置' : ''" maxlength="16384" autocomplete="off" spellcheck="false"/></label>
         <button v-if="!binding.existing" type="button" class="icon-button quiet danger" title="移除新增变量" :aria-label="`移除第 ${index + 1} 个变量`" @click="bindings.splice(index, 1)"><Trash2 :size="18"/></button>
       </div>
       <p v-if="!bindings.length" class="meta">没有环境变量或 Secret</p>
+      <p v-if="variablesError" class="meta" role="status">{{ variablesError }}</p>
       <p v-if="resourceCount" class="meta">{{ resourceCount }} 项其他绑定保持原配置</p>
     </div>
     <WorkerResourceBindings v-show="mode === 'resources'" v-model="resources" :account-id="accountId" :tasks="tasks" :disabled="busy" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
@@ -368,7 +373,7 @@ onUnmounted(() => { source.value = ''; bundle.value = {mainModule: '', modules: 
     <p v-if="newClasses.length" class="meta">{{ newClasses.length }} 个新增 SQLite DO 类</p>
     <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · {{ compatibilityChanged ? `兼容配置改为 ${compatibility.date}` : `兼容日期 ${state.worker.compatibilityDate}` }} · {{ scriptSettingsPatch ? '包含脚本设置更改' : '脚本设置保持不变' }}</p>
     <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !resourcesValid || !servicesValid || !queuesValid || !durableObjectsValid || !newClassesValid || !assetsValid || !!compatibilityError || !!scriptSettingsError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !!variablesError || !resourcesValid || !servicesValid || !queuesValid || !durableObjectsValid || !newClassesValid || !assetsValid || !!compatibilityError || !!scriptSettingsError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
   </fieldset></form>
 </template>
 

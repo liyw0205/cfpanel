@@ -165,7 +165,7 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 		seen[change.Name] = true
 		switch change.Action {
 		case "set":
-			if change.Type != "plain_text" && change.Type != "secret_text" || len(change.Value) > 16<<10 || !utf8.ValidString(change.Value) {
+			if !ValidWorkerVariableValue(change.Type, change.Value) {
 				return errors.New("变量类型或值无效")
 			}
 		case "delete":
@@ -609,7 +609,10 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		if previous := bindings[change.Name]; previous != nil {
 			var item struct{ Type string }
 			_ = json.Unmarshal(previous, &item)
-			if item.Type != "plain_text" && item.Type != "secret_text" {
+			if item.Type == "json" && change.Action == "set" && change.Type != "json" {
+				return WorkerUpdatePlan{}, errors.New("JSON 变量只能明确替换为 JSON，不能转为普通变量或 Secret")
+			}
+			if item.Type != "plain_text" && item.Type != "secret_text" && !(item.Type == "json" && EditableWorkerJSON(previous)) {
 				return WorkerUpdatePlan{}, errors.New("此绑定是资源或其他配置，不能作为普通变量修改或删除")
 			}
 		} else if change.Action == "delete" {
@@ -774,7 +777,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			if change.Action == "delete" {
 				continue
 			}
-			binding := map[string]string{"name": name, "type": change.Type, "text": change.Value}
+			binding := uploadBindingMetadata(UploadBinding{Name: name, Type: change.Type, Value: change.Value})
 			uploadBindings = append(uploadBindings, binding)
 			expectedBindings[name], _ = json.Marshal(binding)
 			plan.NeedsAcceptance = plan.NeedsAcceptance || change.Type == "secret_text"

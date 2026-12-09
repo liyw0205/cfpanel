@@ -41,8 +41,16 @@ func TestWorkerBundleSourceResourcesPersistWithoutResourceWrites(t *testing.T) {
 	workerBundleLifecycle(t, true, false, false, true)
 }
 
+func TestWorkerBundleVariablesAndJSONOnlyCreationRecovery(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { workerBundleLifecycle(t, linked, false, false, false, true) })
+	}
+}
+
 func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resourceSource ...bool) {
 	resources := len(resourceSource) > 0 && resourceSource[0]
+	variables := len(resourceSource) > 1 && resourceSource[1]
+	jsonValue := `{"number":9007199254740993,"private":"private-source-json"}`
 	a, s, cookie, csrf := testServer(t)
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
@@ -66,10 +74,16 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 		if resources {
 			receipt.Params.Resources = []sourcebuild.ResourceParams{{Name: "CACHE", Type: "kv_namespace", Resource: strings.Repeat("b", 32)}}
 		}
-		return sourcebuild.Result{Receipt: receipt, Bundle: &bundle}, nil
+		result := sourcebuild.Result{Receipt: receipt, Bundle: &bundle}
+		if variables {
+			receipt.Params.Variables = []sourcebuild.VariableInfo{{Name: "CONFIG", Type: "json", ValueSHA256: cloudflareapi.WorkerVariableHash("json", jsonValue)}}
+			result.Receipt, result.Variables = receipt, []sourcebuild.Variable{{Name: "CONFIG", Type: "json", Value: jsonValue}}
+		}
+		return result, nil
 	}
 	kinds := map[string]string{"esm": "application/javascript+module", "text": "text/plain", "data": "application/octet-stream"}
 	var remote cloudflareapi.WorkerBundle
+	remoteBindings := map[string]json.RawMessage{}
 	version, mutations := 0, 0
 	mode := "success"
 	upstream := httptest.NewServer(legacyWorkerDiscoveryFixture(func(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +116,9 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 					t.Error("source not recorded before cloud write")
 				}
 			}
+			if variables {
+				expectedConfigSchema, expectedRecordSchema = 45, 23
+			}
 			if err != nil || parseErr != nil || record.Schema != expectedRecordSchema || record.Status != "deploying" || a.Config().SchemaVersion != expectedConfigSchema {
 				t.Error("bundle write preceded durable intent/schema protection")
 			}
@@ -116,11 +133,23 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 				return
 			}
 			var meta struct {
-				Main string `json:"main_module"`
+				Main     string                       `json:"main_module"`
+				Bindings []map[string]json.RawMessage `json:"bindings"`
 			}
 			if err := json.NewDecoder(part).Decode(&meta); err != nil {
 				t.Error(err)
 				return
+			}
+			for _, binding := range meta.Bindings {
+				var name, kind string
+				_ = json.Unmarshal(binding["name"], &name)
+				_ = json.Unmarshal(binding["type"], &kind)
+				if kind != "inherit" {
+					remoteBindings[name], _ = json.Marshal(binding)
+				}
+			}
+			if variables && !bytes.Contains(remoteBindings["CONFIG"], []byte(jsonValue)) {
+				t.Error("JSON create/update lost raw value or precision")
 			}
 			remote = cloudflareapi.WorkerBundle{MainModule: meta.Main}
 			for {
@@ -169,7 +198,11 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": items})
 		case strings.HasSuffix(r.URL.Path, "/settings"):
-			_, _ = io.WriteString(w, `{"success":true,"result":{"compatibility_date":"2026-01-01","bindings":[]}}`)
+			bindings := []json.RawMessage{}
+			for _, binding := range remoteBindings {
+				bindings = append(bindings, binding)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"compatibility_date": "2026-01-01", "bindings": bindings}})
 		case strings.HasSuffix(r.URL.Path, "/versions"):
 			_, _ = fmt.Fprintf(w, `{"success":true,"result":{"items":[{"id":"version-%d"}]}}`, version)
 		case strings.HasSuffix(r.URL.Path, "/deployments"):
@@ -211,7 +244,7 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 		}
 		task = waitForTask(t, a.Tasks, task.ID)
 		data, err := a.Store.Read("tasks/"+task.ID+".json", 1<<20)
-		if err != nil || bytes.Contains(data, bundle.Modules[1].Content) || bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(bundle.Modules[1].Content))) {
+		if err != nil || bytes.Contains(data, bundle.Modules[1].Content) || bytes.Contains(data, []byte(base64.StdEncoding.EncodeToString(bundle.Modules[1].Content))) || bytes.Contains(data, []byte("private-source-json")) {
 			t.Fatal("source/bundle leaked to persistent task")
 		}
 		return task
@@ -219,6 +252,15 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 	create := map[string]any{"name": "bundle-fixture", "confirmName": "bundle-fixture", "compatibilityDate": "2026-01-01", "bundle": bundle}
 	if linked {
 		create["sourceBuildId"] = strings.Repeat("b", 24)
+	}
+	if variables {
+		create["bindings"] = []cloudflareapi.UploadBinding{{Name: "CONFIG", Type: "json", Value: jsonValue}}
+		hook := a.Apps.BeforeVariables
+		a.Apps.BeforeVariables = func() error { return fmt.Errorf("fixture variable schema failure") }
+		if task := submit(base, create); task.State != "failed" || mutations != 0 {
+			t.Fatal("variable schema failure reached cloud write", task)
+		}
+		a.Apps.BeforeVariables = hook
 	}
 	if resources {
 		hook := a.Apps.BeforeBuildResources
@@ -310,8 +352,26 @@ func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool, resour
 		if resources && (record.Schema != 22 || len(record.BuildSource.Receipt.Params.Resources) != 1 || record.BuildSource.Receipt.Params.Resources[0].Resource != strings.Repeat("b", 32)) {
 			t.Fatal("backup lost resource source metadata")
 		}
+		if variables {
+			if record.Schema != 23 || a.Config().SchemaVersion != 45 || bytes.Contains(data, []byte("private-source-json")) {
+				t.Fatal("backup lost JSON schema or persisted raw source value")
+			}
+			if linked && (len(record.BuildSource.Receipt.Params.Variables) != 1 || record.BuildSource.Receipt.Params.Variables[0].ValueSHA256 != cloudflareapi.WorkerVariableHash("json", jsonValue)) {
+				t.Fatal("backup lost source variable summary")
+			}
+			oldRecord := record
+			oldRecord.Schema = 22
+			encoded, _ := json.Marshal(oldRecord)
+			if linked {
+				if _, err := apps.ParseRecord(recordPath, encoded); err == nil {
+					t.Fatal("old Worker format accepted variable source")
+				}
+			}
+		}
 		cfg := a.Config()
-		if resources {
+		if variables {
+			cfg.SchemaVersion = 44
+		} else if resources {
 			cfg.SchemaVersion = 43
 		} else if consumers {
 			cfg.SchemaVersion = 40

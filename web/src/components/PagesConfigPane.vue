@@ -4,11 +4,12 @@ import { Check, FileInput, Plus, RefreshCw, Save, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
-import { createPagesConfigDraft, pagesConfigChange, pagesServiceSourceDraft, pagesResourceSourceDraft, validatePagesConfigDraft } from '../pagesConfig.mjs'
+import { createPagesConfigDraft, pagesConfigChange, pagesServiceSourceDraft, pagesResourceSourceDraft, pagesVariableSourceDraft, validatePagesConfigDraft } from '../pagesConfig.mjs'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import type { PagesConfigDraft, PagesSnapshot } from '../appTypes'
 import type { Task } from '../types'
+import type { SourceBuildResult } from '../sourceBuildTypes'
 
 const props = defineProps<{ accountId: string; projectName: string; tasks: Task[]; maintenance?: boolean }>()
 const emit = defineEmits<{ changed: [task?: Task, message?: string]; busy: [value: boolean]; recordChanged: [] }>()
@@ -18,21 +19,23 @@ const confirmation = ref(''), accepting = ref(false), acknowledged = ref(false),
 const resourcesValid = ref(true)
 const servicesValid = ref(true), sourceLoaded = ref(false), sourceError = ref('')
 const resourceSourceLoaded = ref(false), resourceSourceError = ref('')
+const variableSourceLoaded = ref(false), variableSourceError = ref(''), variableSourceReading = ref(false)
 const resourcesBusy = ref(false)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
-const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value || resourcesBusy.value)
+const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value || resourcesBusy.value || variableSourceReading.value)
 const record = computed(() => snapshot.value?.record), unresolved = computed(() => record.value?.pagesConfigIntent)
 const env = computed(() => snapshot.value?.project?.environments[environment.value]), draft = computed(() => drafts.value[environment.value])
 const editable = computed(() => record.value && ['ready', 'failed'].includes(record.value.status || '') && !record.value.pagesDomainIntent && !record.value.pagesDeleteIntent && !unresolved.value)
 const source = computed(() => record.value?.buildSource)
 const sourceServices = computed(() => source.value?.receipt.params.services || [])
 const sourceResources = computed(() => source.value?.receipt.params.resources || [])
+const sourceVariables = computed(() => source.value?.receipt.params.variables || [])
 const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.value) || (!resourcesValid.value ? '请读取并选择当前账号的有效资源' : '') || (!servicesValid.value ? '请读取并选择当前账号的目标 Worker' : '') : '正在读取配置')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 let disposed = false
 const finished = new Set<string>(), controller = new AbortController()
-watch(() => reading.value || submitting.value || pending.value || resourcesBusy.value, value => emit('busy', value), { immediate: true })
-watch(environment, () => { confirmation.value = ''; accepting.value = false; acknowledged.value = false; sourceLoaded.value = false; sourceError.value = ''; resourceSourceLoaded.value = false; resourceSourceError.value = '' })
+watch(() => reading.value || submitting.value || pending.value || resourcesBusy.value || variableSourceReading.value, value => emit('busy', value), { immediate: true })
+watch(environment, () => { confirmation.value = ''; accepting.value = false; acknowledged.value = false; sourceLoaded.value = false; sourceError.value = ''; resourceSourceLoaded.value = false; resourceSourceError.value = ''; variableSourceLoaded.value = false; variableSourceError.value = '' })
 
 async function load() {
   reading.value = true
@@ -43,6 +46,7 @@ async function load() {
     if (result.project) {
       sourceLoaded.value = false; sourceError.value = ''
       resourceSourceLoaded.value = false; resourceSourceError.value = ''
+      variableSourceLoaded.value = false; variableSourceError.value = ''
       for (const [key, value] of Object.entries(result.project.environments)) drafts.value[key] = createPagesConfigDraft(value)
     }
   } catch (cause) { if (!disposed) { failed.value = true; reportError(cause) } }
@@ -92,6 +96,20 @@ function loadSourceResources() {
     resourceSourceLoaded.value = true; confirmation.value = ''; saved.value = false
   } catch (cause) { resourceSourceError.value = cause instanceof Error ? cause.message : '源码资源配置未载入' }
 }
+async function loadSourceVariables() {
+  if (busy.value || !editable.value || !source.value || !env.value || !draft.value) return
+  variableSourceError.value = ''
+  const currentSource = source.value, currentEnvironment = environment.value
+  variableSourceReading.value = true
+  try {
+    if (sourceVariables.value.some(item => item.type !== 'plain_text')) throw new Error('Pages 配置接口不支持 JSON 变量，未载入任何变量；不会转为普通文本')
+    const result = await api<SourceBuildResult>(`apps/source-build/results/${encodeURIComponent(currentSource.receipt.buildId)}`, 'GET', undefined, undefined, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]))
+    if (disposed || source.value !== currentSource || environment.value !== currentEnvironment) return
+    drafts.value[currentEnvironment] = pagesVariableSourceDraft(draft.value, env.value, currentSource, currentEnvironment, result)
+    variableSourceLoaded.value = true; confirmation.value = ''; saved.value = false
+  } catch (cause) { if (!disposed) variableSourceError.value = cause instanceof Error ? cause.message : '源码变量缓存无法读取，请重新构建' }
+  finally { variableSourceReading.value = false }
+}
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) void finish(result) })
 onMounted(async () => { await load(); if (snapshot.value?.cacheMiss) void start('refresh', true) })
 onUnmounted(() => { disposed = true; controller.abort(); for (const value of Object.values(drafts.value)) for (const row of value.variables) row.value = ''; emit('busy', false) })
@@ -113,6 +131,13 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
       <label v-if="!env.wranglerManaged" class="check-label"><input v-model="draft.editCompatibility" type="checkbox"/>修改兼容设置</label>
       <div v-if="draft.editCompatibility" class="form-stack"><label class="check-label"><input v-model="draft.alwaysUseLatest" type="checkbox"/>自动使用最新兼容日期</label><label>兼容日期<input v-model="draft.compatibilityDate" type="date" :disabled="draft.alwaysUseLatest" :required="!draft.alwaysUseLatest"/></label><label>兼容标记<input v-model="draft.compatibilityFlags" placeholder="nodejs_compat" autocomplete="off" spellcheck="false"/></label></div>
       <div class="section-title"><h3 class="subsection-title">变量与 Secret</h3><button type="button" class="quiet" :disabled="draft.variables.length >= 100" @click="add"><Plus :size="17"/>添加变量</button></div>
+      <div v-if="sourceVariables.length" class="form-stack">
+        <div class="section-title"><h3 class="subsection-title">源码变量配置</h3><button type="button" class="quiet" :disabled="busy || !editable || env.wranglerManaged || source?.environment !== environment" @click="loadSourceVariables"><FileInput :size="17"/>载入源码变量草稿</button></div>
+        <p class="meta">{{ source?.environment === 'production' ? '生产' : '预览' }} · {{ source?.receipt.params.config || '默认配置' }} / {{ source?.receipt.params.environment || '默认' }}</p>
+        <p v-for="item in sourceVariables" :key="item.name" class="meta mono">{{ item.name }} · {{ item.type === 'json' ? 'JSON' : '普通变量' }}</p>
+        <p v-if="variableSourceError" class="notice" role="status">{{ variableSourceError }}</p>
+        <p v-else-if="variableSourceLoaded" class="meta" role="status">源码变量草稿已载入，尚未保存。</p>
+      </div>
       <div v-for="(row, index) in draft.variables" :key="index" class="pages-variable-row">
         <label>变量名称<input v-model="row.name" :readonly="row.existing" required maxlength="64" autocomplete="off" spellcheck="false"/></label>
         <label>变量类型<select v-model="row.type" aria-label="变量类型" :disabled="!row.editable || row.action !== 'set' || env.wranglerManaged"><option v-if="!['plain_text','secret_text'].includes(row.type)" :value="row.type">{{ row.type }}</option><option value="plain_text">普通变量</option><option value="secret_text">Secret</option></select></label>

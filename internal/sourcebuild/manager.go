@@ -45,10 +45,11 @@ type Receipt struct {
 	Origin         *Origin   `json:"origin,omitempty"`
 }
 type Result struct {
-	Receipt  Receipt                      `json:"receipt"`
-	Bundle   *cloudflareapi.WorkerBundle  `json:"bundle,omitempty"`
-	Assets   *cloudflareapi.WorkerAssets  `json:"assets,omitempty"`
-	Artifact *cloudflareapi.PagesArtifact `json:"artifact,omitempty"`
+	Receipt   Receipt                      `json:"receipt"`
+	Bundle    *cloudflareapi.WorkerBundle  `json:"bundle,omitempty"`
+	Assets    *cloudflareapi.WorkerAssets  `json:"assets,omitempty"`
+	Artifact  *cloudflareapi.PagesArtifact `json:"artifact,omitempty"`
+	Variables []Variable                   `json:"variables,omitempty"`
 }
 type Manager struct {
 	store    *store.Store
@@ -205,6 +206,7 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 	}
 	params.QueueConsumers = inspection.Params.QueueConsumers
 	params.Resources = inspection.Params.Resources
+	params.Variables = inspection.Params.Variables
 	if params.Target == "workers" {
 		params.Queues = inspection.Params.Queues
 	}
@@ -241,7 +243,13 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 		return nil, err
 	}
 	data, logs, err := m.Executor.Build(ctx, run.ID(), status.Image, input, func(phase string) error { return run.Phase(phase, true) })
-	progress["buildLog"] = redactBuildLog(logs, secrets)
+	logValues := append([]Secret(nil), secrets...)
+	for _, variable := range inspection.Variables {
+		if variable.Value != "" {
+			logValues = append(logValues, Secret{Name: variable.Name, Value: variable.Value})
+		}
+	}
+	progress["buildLog"] = redactBuildLog(logs, logValues)
 	if err != nil {
 		if ctx.Err() != nil {
 			return progress, ctx.Err()
@@ -256,6 +264,7 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 		return progress, ErrBuild
 	}
 	result.Receipt = receipt
+	result.Variables = inspection.Variables
 	if result.Bundle != nil {
 		for _, module := range result.Bundle.Modules {
 			if containsBuildSecret([]byte(module.Name), forms) || containsBuildSecret(module.Content, forms) {
@@ -313,7 +322,7 @@ func (m *Manager) Result(id string) (Result, error) {
 		return Result{}, ErrMissing
 	}
 	var result Result
-	if json.Unmarshal(data, &result) != nil || result.Receipt.BuildID != id || ValidateReceipt(result.Receipt) != nil {
+	if json.Unmarshal(data, &result) != nil || result.Receipt.BuildID != id || ValidateReceipt(result.Receipt) != nil || !ValidResultVariables(result) {
 		return Result{}, ErrBuild
 	}
 	if digest, err := resultHash(result); err == nil && digest == result.Receipt.ArtifactSHA256 {

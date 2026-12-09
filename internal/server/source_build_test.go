@@ -290,8 +290,8 @@ func TestSourceBuildAPIImportInspectBuildAndReadArtifact(t *testing.T) {
 	data, _ := json.Marshal(params)
 	response = call(s, "POST", "/api/apps/source-build/inspect", string(data), cookie, csrf, "http://panel.test")
 	var inspection sourcebuild.Inspection
-	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inspection) != nil || inspection.Params.Entry != "src/index.ts" || len(inspection.Review) != 1 || fixture.calls != 0 {
-		t.Fatal("inspection ran source or omitted warning", response.Body)
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &inspection) != nil || inspection.Params.Entry != "src/index.ts" || len(inspection.Review) != 0 || fixture.calls != 0 || len(inspection.Variables) != 1 || inspection.Variables[0].Name != "NAME" || inspection.Variables[0].Value != "example" || len(inspection.Params.Variables) != 1 || inspection.Params.Variables[0].ValueSHA256 != cloudflareapi.WorkerVariableHash("plain_text", "example") {
+		t.Fatal("inspection ran source or lost source variables", response.Body)
 	}
 	params = inspection.Params
 	for _, target := range []string{"workers", "pages"} {

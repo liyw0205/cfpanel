@@ -10,13 +10,14 @@ import type { GitHubSelection, SourceBuildParams, SourceBuildSecret, SourceImpor
 import EditorDialog from './EditorDialog.vue'
 
 const props = defineProps<{ target: 'workers' | 'pages'; tasks: Task[]; disabled?: boolean; initialGitHub?: GitHubSelection }>()
-const emit = defineEmits<{ close: []; built: [result: SourceBuildResult, includeServices: boolean, includeQueues: boolean, includeResources: boolean]; changed: [task?: Task, message?: string]; busy: [value: boolean] }>()
+const emit = defineEmits<{ close: []; built: [result: SourceBuildResult, includeServices: boolean, includeQueues: boolean, includeResources: boolean, includeVariables: boolean]; changed: [task?: Task, message?: string]; busy: [value: boolean] }>()
 const source = ref<SourceImport>(), inspection = ref<SourceInspection>(), params = ref<SourceBuildParams>(), status = ref<SourceBuildStatus>()
 const loading = ref(false), submitting = ref(false), pending = ref(false), taskId = ref(''), recentId = ref(''), review = ref(false)
 const root = ref('.'), config = ref(''), environment = ref(''), flags = ref(''), result = ref<SourceBuildResult>()
 const includeServices = ref(false)
 const includeQueues = ref(false)
 const includeResources = ref(false)
+const includeVariables = ref(false)
 const sourceMode = ref<'zip' | 'github'>(props.initialGitHub ? 'github' : 'zip'), repository = ref(props.initialGitHub?.repository || ''), githubRef = ref(props.initialGitHub?.ref || '')
 const fileInput = ref<HTMLInputElement>()
 const buildSecrets = ref<SourceBuildSecret[]>([])
@@ -99,7 +100,7 @@ async function importGitHub() {
 }
 function changeRoot() { config.value = configs.value[0] || ''; environment.value = ''; void recognize() }
 async function readResult(id: string) {
-  loading.value = true; result.value = undefined; review.value = false; includeServices.value = false; includeQueues.value = false; includeResources.value = false
+  loading.value = true; result.value = undefined; review.value = false; includeServices.value = false; includeQueues.value = false; includeResources.value = false; includeVariables.value = false
   try {
     const value = await api<SourceBuildResult>(`apps/source-build/results/${encodeURIComponent(id)}`, 'GET', undefined, undefined, controller.signal)
     if (!disposed) {
@@ -136,7 +137,7 @@ async function cancel() {
   catch (cause) { reportError(cause) }
   finally { submitting.value = false }
 }
-function accept() { if (result.value && !busy.value && (!result.value.receipt.review.length || review.value)) { emit('built', result.value, props.target === 'workers' && includeServices.value, props.target === 'workers' && includeQueues.value, props.target === 'workers' && includeResources.value); emit('close') } }
+function accept() { if (result.value && !busy.value && (!result.value.receipt.review.length || review.value)) { emit('built', result.value, props.target === 'workers' && includeServices.value, props.target === 'workers' && includeQueues.value, props.target === 'workers' && includeResources.value, props.target === 'workers' && includeVariables.value); emit('close') } }
 watch(task, value => { if (value && !activeTaskStates.includes(value.state)) void finish(value) })
 onMounted(loadStatus)
 onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []; requestKey = ''; requestBody = ''; emit('busy', false) })
@@ -186,6 +187,7 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
               </template>
             </template>
             <div class="source-build-grid"><label>兼容日期<input v-model="params.compatibilityDate" type="date" required/></label><label>兼容标记<input v-model="flags" autocomplete="off" spellcheck="false"/></label></div>
+            <div v-if="params.variables?.length" class="form-stack"><h3 class="subsection-title">源码变量</h3><p v-for="item in params.variables" :key="item.name" class="meta">{{ item.name }} · {{ item.type === 'json' ? 'JSON' : '普通变量' }}</p></div>
             <div v-if="params.services?.length" class="form-stack"><h3 class="subsection-title">源码服务绑定</h3><p v-for="item in params.services" :key="item.name" class="meta">{{ item.name }} → {{ item.service }}{{ item.entrypoint ? ` / ${item.entrypoint}` : '' }}</p></div>
             <div v-if="params.resources?.length" class="form-stack"><h3 class="subsection-title">源码资源绑定</h3><p v-for="item in params.resources" :key="item.name" class="meta">{{ item.name }} · {{ item.type }} → {{ item.resource }}{{ item.jurisdiction ? ` · ${item.jurisdiction}` : '' }}</p></div>
             <div v-if="params.queues?.length" class="form-stack"><h3 class="subsection-title">源码队列绑定</h3><p v-for="item in params.queues" :key="item.name" class="meta">{{ item.name }} → {{ item.queueName }} · {{ workerQueueDelayLabel(item.deliveryDelay) }}</p></div>
@@ -203,6 +205,11 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
         <p class="meta">{{ result.bundle ? `${result.bundle.modules.length} 个模块 · ${result.bundle.mainModule}` : `${result.artifact?.files.length} 个产物文件` }}</p>
         <p v-if="result.assets" class="meta">{{ result.assets.artifact.files.length }} 个静态资源文件 · {{ result.assets.binding || '无代码绑定' }}</p>
         <p class="meta mono">SHA256 {{ result.receipt.artifactSha256 }}</p>
+        <div v-if="result.receipt.params.variables?.length" class="form-stack">
+          <h3 class="subsection-title">源码变量</h3>
+          <p v-for="item in result.receipt.params.variables" :key="item.name" class="meta">{{ item.name }} · {{ item.type === 'json' ? 'JSON' : '普通变量' }}</p>
+          <label v-if="target === 'workers'" class="check-label"><input v-model="includeVariables" type="checkbox" :disabled="busy"/>同时载入源码变量草稿</label>
+        </div>
         <div v-if="result.receipt.params.services?.length" class="form-stack">
           <h3 class="subsection-title">源码服务绑定</h3>
           <p v-for="item in result.receipt.params.services" :key="item.name" class="meta">{{ item.name }} → {{ item.service }}{{ item.entrypoint ? ` / ${item.entrypoint}` : '' }}</p>

@@ -267,6 +267,11 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		return *record, err
 	}
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 4), "deploying", run.ID()
+	for _, binding := range request.Bindings {
+		if binding.Type == "json" {
+			record.Schema = max(record.Schema, 23)
+		}
+	}
 	if len(request.Services) > 0 {
 		record.Schema = max(record.Schema, 13)
 	}

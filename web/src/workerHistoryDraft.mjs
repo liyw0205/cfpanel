@@ -70,9 +70,9 @@ export function createWorkerHistoryDraft(current, settings) {
     historical.set(binding.name, binding)
   }
   const skipped = new Set()
-  const bindings = current.filter(binding => binding.type === 'plain_text' || binding.type === 'secret_text').map(binding => {
+  const bindings = current.filter(binding => ['plain_text', 'secret_text', 'json'].includes(binding.type)).map(binding => {
     const old = historical.get(binding.name)
-    const row = { name: binding.name, type: binding.type, value: binding.type === 'plain_text' ? binding.text || '' : '', action: 'keep', existing: true }
+    const row = { name: binding.name, type: binding.type, value: binding.type === 'plain_text' ? binding.text || '' : '', action: 'keep', existing: true, ...(binding.type === 'json' ? { editable: !!binding.variableEditable } : {}) }
     if (binding.type !== 'plain_text') return row
     if (!old) row.action = 'delete'
     else if (old.type !== 'plain_text') skipped.add(binding.name)

@@ -32,8 +32,13 @@ func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
 
 func TestPagesSourceResourcesDeploymentAndBackup(t *testing.T) { pagesLifecycle(t, true, false, true) }
 
+func TestPagesSourceVariablesDeploymentAndBackup(t *testing.T) {
+	pagesLifecycle(t, true, false, false, true)
+}
+
 func pagesLifecycle(t *testing.T, linked, services bool, resourceSource ...bool) {
 	resources := len(resourceSource) > 0 && resourceSource[0]
+	variables := len(resourceSource) > 1 && resourceSource[1]
 	a, s, cookie, csrf := testServer(t)
 	accountID, name := strings.Repeat("a", 32), "fixture"
 	base := "/api/apps/accounts/legacy/pages/" + name
@@ -56,7 +61,12 @@ func pagesLifecycle(t *testing.T, linked, services bool, resourceSource ...bool)
 		if resources {
 			receipt.Params.Resources = []sourcebuild.ResourceParams{{Name: "CACHE", Type: "kv_namespace", Resource: strings.Repeat("b", 32)}}
 		}
-		return sourcebuild.Result{Receipt: receipt, Artifact: &artifact}, nil
+		result := sourcebuild.Result{Receipt: receipt, Artifact: &artifact}
+		if variables {
+			receipt.Params.Variables = []sourcebuild.VariableInfo{{Name: "TEXT", Type: "plain_text", ValueSHA256: cloudflareapi.WorkerVariableHash("plain_text", "private-source-variable")}}
+			result.Receipt, result.Variables = receipt, []sourcebuild.Variable{{Name: "TEXT", Type: "plain_text", Value: "private-source-variable"}}
+		}
+		return result, nil
 	}
 	project := func() map[string]any {
 		result := map[string]any{"id": projectID, "name": name, "created_on": "2026-01-01T00:00:00Z", "production_branch": "main", "domains": []string{"fixture.pages.dev"}, "source": nil, "uses_functions": usesFunctions, "deployment_configs": map[string]any{
@@ -145,6 +155,9 @@ func pagesLifecycle(t *testing.T, linked, services bool, resourceSource ...bool)
 			}
 			if resources {
 				schema, configSchema = 19, 44
+			}
+			if variables {
+				schema, configSchema = 20, 45
 			}
 			if linked && (record.BuildSource == nil || record.BuildSource.TaskID != record.TaskID || record.BuildSource.Environment != record.Pages.Environment || record.Schema != schema || a.Config().SchemaVersion != configSchema) {
 				t.Error("Pages source not recorded before cloud write")
@@ -391,6 +404,22 @@ func pagesLifecycle(t *testing.T, linked, services bool, resourceSource ...bool)
 			t.Fatal("old Pages record accepted resource source")
 		}
 	}
+	if variables {
+		cfg := a.Config()
+		cfg.SchemaVersion = 44
+		files["config.json"], _ = json.Marshal(cfg)
+		old, _ := backup.Pack(files, "v0.66.0")
+		if _, err := a.ValidateBackup(old); err == nil {
+			t.Fatal("variable source accepted before schema 45")
+		}
+		snapshot, _ = a.Apps.CachedPages("legacy", name)
+		oldRecord := *snapshot.Record
+		oldRecord.Schema = 19
+		encoded, _ := json.Marshal(oldRecord)
+		if _, err := apps.ParseRecord(recordPath, encoded); err == nil {
+			t.Fatal("old Pages format accepted variable source")
+		}
+	}
 	cfg := a.Config()
 	cfg.SchemaVersion = 11
 	old, _ := json.Marshal(cfg)
@@ -421,6 +450,9 @@ func pagesLifecycle(t *testing.T, linked, services bool, resourceSource ...bool)
 	if resources && (snapshot.Record.Schema != 19 || a.Config().SchemaVersion != 44 || len(snapshot.Record.BuildSource.Receipt.Params.Resources) != 1 || snapshot.Record.BuildSource.Receipt.Params.Resources[0].Resource != strings.Repeat("b", 32)) {
 		t.Fatal("Pages resource source defaults not restored")
 	}
+	if variables && (snapshot.Record.Schema != 20 || a.Config().SchemaVersion != 45 || len(snapshot.Record.BuildSource.Receipt.Params.Variables) != 1 || snapshot.Record.BuildSource.Receipt.Params.Variables[0].ValueSHA256 != cloudflareapi.WorkerVariableHash("plain_text", "private-source-variable")) {
+		t.Fatal("Pages variable source summary not restored")
+	}
 	if services {
 		defaults := snapshot.Record.BuildSource.Receipt.Params.Services
 		if snapshot.Record.Schema != 18 || a.Config().SchemaVersion != 42 || len(defaults) != 1 || defaults[0].Name != "API" || defaults[0].Service != "api" || defaults[0].Entrypoint != "Api" {
@@ -432,7 +464,7 @@ func pagesLifecycle(t *testing.T, linked, services bool, resourceSource ...bool)
 		if response.Code != 200 {
 			t.Fatalf("%s %d", route, response.Code)
 		}
-		for _, secret := range []string{"private-static-code", "must-not-leak-secret", "must-not-leak-preview", effectiveToken, "fixture-pages-jwt"} {
+		for _, secret := range []string{"private-static-code", "private-source-variable", "must-not-leak-secret", "must-not-leak-preview", effectiveToken, "fixture-pages-jwt"} {
 			if bytes.Contains(response.Body.Bytes(), []byte(secret)) {
 				t.Fatal("leak", route, secret)
 			}

@@ -98,6 +98,7 @@ type Manager struct {
 	BeforeBuildQueues         func() error
 	BeforeBuildQueueConsumers func() error
 	BeforeBuildResources      func() error
+	BeforeVariables           func() error
 	ResolveBuild              func(string) (sourcebuild.Result, error)
 	mu                        sync.Mutex
 	cache                     map[string]Snapshot

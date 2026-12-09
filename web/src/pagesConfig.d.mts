@@ -1,5 +1,5 @@
 import type { PagesConfigDraft, PagesProject } from './appTypes'
-import type { AppBuildSource } from './sourceBuildTypes'
+import type { AppBuildSource, SourceBuildResult } from './sourceBuildTypes'
 export function createPagesConfigDraft(env: PagesProject['environments'][string]): PagesConfigDraft
 export function pagesConfigChange(draft: PagesConfigDraft, environment: string): {
   environment: string
@@ -11,3 +11,4 @@ export function pagesConfigChange(draft: PagesConfigDraft, environment: string):
 export function validatePagesConfigDraft(draft: PagesConfigDraft): string
 export function pagesServiceSourceDraft(draft: PagesConfigDraft, env: PagesProject['environments'][string], source: AppBuildSource, environment: string): PagesConfigDraft
 export function pagesResourceSourceDraft(draft: PagesConfigDraft, env: PagesProject['environments'][string], source: AppBuildSource, environment: string): PagesConfigDraft
+export function pagesVariableSourceDraft(draft: PagesConfigDraft, env: PagesProject['environments'][string], source: AppBuildSource, environment: string, result: SourceBuildResult): PagesConfigDraft

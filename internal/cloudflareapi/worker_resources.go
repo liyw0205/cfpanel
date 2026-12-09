@@ -296,6 +296,8 @@ func uploadBindingMetadata(binding UploadBinding) map[string]any {
 		if binding.Jurisdiction != "" {
 			value["jurisdiction"] = binding.Jurisdiction
 		}
+	case "json":
+		value["json"] = json.RawMessage(binding.Value)
 	default:
 		value["text"] = binding.Value
 	}
@@ -324,7 +326,7 @@ func validUploadBinding(binding UploadBinding) bool {
 	if IsWorkerResource(binding.Type) {
 		return binding.Value == "" && ValidResourceReference(binding.Type, binding.Resource, binding.Jurisdiction)
 	}
-	return (binding.Type == "plain_text" || binding.Type == "secret_text") && binding.Resource == "" && binding.Jurisdiction == "" && len(binding.Value) <= 16<<10 && utf8.ValidString(binding.Value)
+	return binding.Resource == "" && binding.Jurisdiction == "" && ValidWorkerVariableValue(binding.Type, binding.Value)
 }
 
 func editableResourceBinding(raw json.RawMessage) bool {

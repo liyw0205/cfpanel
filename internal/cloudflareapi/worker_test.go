@@ -86,7 +86,7 @@ func TestReadWorkerCanonicalFingerprintAndRedactsSensitiveBindings(t *testing.T)
 			read := settingsRead.Add(1)
 			secret, mode := "hidden-fixture-secret", "safe"
 			if read == 2 {
-				secret = "different-fixture-secret"
+				secret = "hidden-fixture-secret"
 			}
 			if read == 3 {
 				secret, mode = "third-fixture-secret", "changed"

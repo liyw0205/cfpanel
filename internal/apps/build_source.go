@@ -47,6 +47,9 @@ func (m *Manager) buildSource(buildID, provider, digest, environment, branch, ta
 	if result.Receipt.ArtifactSHA256 != digest {
 		return nil, ErrBuildSource
 	}
+	if !sourcebuild.ValidResultVariables(result) {
+		return nil, ErrBuildSource
+	}
 	source := &BuildSource{Receipt: result.Receipt, TaskID: taskID, Environment: environment, Branch: branch, RecordedAt: time.Now().UTC()}
 	if !validBuildSource(source, provider) {
 		return nil, ErrBuildSource
@@ -67,6 +70,13 @@ func oneBuildID(ids []string) (string, error) {
 func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.BuildSource == nil {
 		return nil
+	}
+	if len(record.BuildSource.Receipt.Params.Variables) > 0 {
+		if record.Provider == "workers" {
+			record.Schema = max(record.Schema, 23)
+		} else if record.Provider == "pages" {
+			record.Schema = max(record.Schema, 20)
+		}
 	}
 	if record.Provider == "workers" && record.BuildSource.Receipt.Params.Assets != nil {
 		record.Schema = max(record.Schema, 12)

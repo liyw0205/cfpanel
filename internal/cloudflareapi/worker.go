@@ -46,6 +46,8 @@ type WorkerBinding struct {
 	ScriptName            string          `json:"scriptName,omitempty"`
 	DurableObjectEditable bool            `json:"durableObjectEditable,omitempty"`
 	Sensitive             bool            `json:"sensitive"`
+	VariableEditable      bool            `json:"variableEditable,omitempty"`
+	ValueSHA256           string          `json:"-"`
 }
 
 type Worker struct {
@@ -353,8 +355,11 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 				fingerprintBinding["text"] = *binding.Text
 			}
 		case "json":
-			// JSON values may contain credentials; keep them private until an editor can preserve them safely.
+			// Existing JSON values remain private; only an explicit full replacement is editable.
 			view.Sensitive = true
+			view.VariableEditable = EditableWorkerJSON(raw)
+			view.ValueSHA256 = WorkerVariableHash("json", string(binding.Value))
+			fingerprintBinding["valueSha256"] = view.ValueSHA256
 		case "kv_namespace":
 			view.Resource = binding.NamespaceID
 			fingerprintBinding["namespace_id"] = binding.NamespaceID

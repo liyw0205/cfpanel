@@ -1,5 +1,6 @@
 import { validWorkerService, workerServiceBuildDraft, workerServiceChanges } from './workerServices.mjs'
 import { workerResourceBuildDraft } from './workerResourceSource.mjs'
+import { sourceVariableBuildDraft, sourceVariableResult } from './sourceVariables.mjs'
 
 export function createPagesConfigDraft(env) {
   return {
@@ -79,4 +80,18 @@ export function pagesResourceSourceDraft(draft, env, source, environment) {
   const resourceNames = new Set((env.resources || []).map(item => item.name))
   const reserved = [...draft.variables, ...(draft.services || [])].map(row => row.name.trim()).concat((env.bindingNames || []).filter(name => !resourceNames.has(name)))
   return { ...draft, resources: workerResourceBuildDraft(draft.resources, resources, reserved) }
+}
+
+export function pagesVariableSourceDraft(draft, env, source, environment, result) {
+  if (env.wranglerManaged) throw new Error('Wrangler 管理的环境不能从面板覆盖普通变量')
+  if (source?.receipt?.params?.target !== 'pages' || source.environment !== environment) throw new Error('源码部署尝试与当前配置环境不一致')
+  const variables = sourceVariableResult(source.receipt, result)
+  if (!variables.length) throw new Error('此源码来源没有变量配置')
+  if (variables.some(item => item.type !== 'plain_text')) throw new Error('Pages 配置接口不支持 JSON 变量，未载入任何变量；不会转为普通文本')
+  const variableNames = new Set(env.variables.map(item => item.name))
+  const reserved = [...draft.resources, ...(draft.services || [])].map(row => row.name.trim()).concat((env.bindingNames || []).filter(name => !variableNames.has(name)))
+  const merged = sourceVariableBuildDraft(draft.variables, variables, reserved)
+  const total = merged.filter(row => row.action === 'set').reduce((sum, row) => sum + new TextEncoder().encode(row.value).length, 0)
+  if (total > 128 * 1024) throw new Error('合并后的变量总值超过 128 KiB')
+  return { ...draft, variables: merged }
 }
