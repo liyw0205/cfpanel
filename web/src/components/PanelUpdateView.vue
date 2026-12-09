@@ -49,9 +49,9 @@ function invalidateCandidate() {
   props.checks.invalidate()
   dialogOpen.value = false; acknowledged.value = false
 }
-async function request<T>(path: string, method = 'GET', body?: unknown, controller = new AbortController()): Promise<T> {
+async function request<T>(path: string, method = 'GET', body?: unknown, controller = new AbortController(), timeoutMs = 10000): Promise<T> {
   requests.add(controller)
-  const timeout = setTimeout(() => controller.abort(), 10000)
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
   try { return await api<T>(path, method, body, undefined, controller.signal) }
   finally { clearTimeout(timeout); requests.delete(controller) }
 }
@@ -67,7 +67,7 @@ function loadNotes(): Promise<void> {
   if (notesRequest) return notesRequest
   if (disposed) return Promise.resolve()
   notesLoading.value = true; notesError.value = ''
-  const pending = request<{ items: typeof releases.value }>('panel-update/releases').then(result => {
+  const pending = request<{ items: typeof releases.value }>('panel-update/releases', 'GET', undefined, undefined, 35000).then(result => {
     if (!disposed) releases.value = result.items
   }).catch(() => { if (!disposed) notesError.value = '更新说明暂时无法加载' })
     .finally(() => { notesRequest = undefined; notesLoading.value = false })

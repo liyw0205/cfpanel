@@ -27,7 +27,7 @@ func channelFixture(t *testing.T) *Manager {
 		var body []byte
 		if r.URL.Path == "/repos/"+Repository+"/releases/latest" {
 			body, _ = json.Marshal(release)
-		} else if r.URL.Query().Get("per_page") == "100" {
+		} else if r.URL.Path == "/repos/"+Repository+"/releases" && r.URL.Query().Get("per_page") == "20" && r.URL.Query().Get("page") == "1" {
 			release.Tag, release.Prerelease = "v0.3.0-rc.1", true
 			body, _ = json.Marshal([]Release{release})
 		} else {

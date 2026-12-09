@@ -43,9 +43,24 @@ func (m *Manager) metadata(ctx context.Context, endpoint string, target any) err
 }
 
 func (m *Manager) listReleases(ctx context.Context) ([]Release, error) {
-	var releases []Release
-	if err := m.metadata(ctx, m.apiBase+"/releases?per_page=100", &releases); err != nil {
-		return nil, err
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	const pageSize, limit = 20, 100
+	releases := make([]Release, 0, limit)
+	// Keep each response bounded as release notes and platform assets accumulate.
+	for page := 1; len(releases) < limit; page++ {
+		var items []Release
+		endpoint := fmt.Sprintf("%s/releases?per_page=%d&page=%d", m.apiBase, pageSize, page)
+		if err := m.metadata(ctx, endpoint, &items); err != nil {
+			return nil, err
+		}
+		if len(items) > pageSize {
+			return nil, errors.New("CFPanel release metadata page exceeds its item limit")
+		}
+		releases = append(releases, items...)
+		if len(items) < pageSize {
+			break
+		}
 	}
 	out := make([]Release, 0, len(releases))
 	for _, release := range releases {

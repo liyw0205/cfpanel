@@ -15,8 +15,8 @@ func TestSourceUsesOfficialMetadataAndSelectedPackage(t *testing.T) {
 		for _, selection := range []struct{ tag, channel, current, version, endpoint string }{
 			{"", "stable", "v0.1.0", "v0.3.0", "/releases/latest"},
 			{"v0.2.0", "stable", "v0.1.0", "v0.2.0", "/releases/tags/v0.2.0"},
-			{"", "prerelease", "v0.1.0", "v0.4.0-rc.1", "/releases?per_page=100"},
-			{"", "auto", "v0.1.0-rc.1", "v0.4.0-rc.1", "/releases?per_page=100"},
+			{"", "prerelease", "v0.1.0", "v0.4.0-rc.1", "/releases?per_page=20&page=1"},
+			{"", "auto", "v0.1.0-rc.1", "v0.4.0-rc.1", "/releases?per_page=20&page=1"},
 		} {
 			t.Run(option.ID+"/"+selection.channel+"/"+selection.tag, func(t *testing.T) {
 				archive := makePackage(t, selection.version, "")
