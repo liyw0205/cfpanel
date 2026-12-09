@@ -29,8 +29,17 @@ func TestSourceQueueDefaultsSchemaAndArtifactIdentity(t *testing.T) {
 	if err := m.prepareBuildRecord(&record); err != nil || record.Schema != 19 || len(hooks) != 2 || hooks[0] != 38 || parse() != nil {
 		t.Fatal("queue build schema gate failed", hooks, err)
 	}
+	zero := 0
+	record.BuildSource.Receipt.Params.Queues[0].DeliveryDelay = &zero
+	if parse() == nil {
+		t.Fatal("delay source accepted by old record")
+	}
+	m.BeforeWorkerQueueDelay = func() error { hooks = append(hooks, 43); return nil }
+	if err := m.prepareBuildRecord(&record); err != nil || record.Schema != 21 || parse() != nil || len(hooks) != 5 || hooks[3] != 43 {
+		t.Fatal("delay source schema failed", hooks, err)
+	}
 	record.BuildSource.Receipt.Params.Queues[0].QueueName = " invalid"
-	if err := m.prepareBuildRecord(&record); err == nil || len(hooks) != 2 {
+	if err := m.prepareBuildRecord(&record); err == nil || len(hooks) != 5 {
 		t.Fatal("invalid source mutated config")
 	}
 }

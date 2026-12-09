@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Check, Download, FileArchive, Hammer, Plus, RefreshCw, Trash2, X } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
+import { workerQueueDelayLabel } from '../workerQueues.mjs'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import type { GitHubSelection, SourceBuildParams, SourceBuildSecret, SourceImport, SourceInspection, SourceBuildResult, SourceBuildStatus } from '../sourceBuildTypes'
@@ -185,7 +186,7 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
             </template>
             <div class="source-build-grid"><label>兼容日期<input v-model="params.compatibilityDate" type="date" required/></label><label>兼容标记<input v-model="flags" autocomplete="off" spellcheck="false"/></label></div>
             <div v-if="params.services?.length" class="form-stack"><h3 class="subsection-title">源码服务绑定</h3><p v-for="item in params.services" :key="item.name" class="meta">{{ item.name }} → {{ item.service }}{{ item.entrypoint ? ` / ${item.entrypoint}` : '' }}</p></div>
-            <div v-if="params.queues?.length" class="form-stack"><h3 class="subsection-title">源码队列绑定</h3><p v-for="item in params.queues" :key="item.name" class="meta">{{ item.name }} → {{ item.queueName }}</p></div>
+            <div v-if="params.queues?.length" class="form-stack"><h3 class="subsection-title">源码队列绑定</h3><p v-for="item in params.queues" :key="item.name" class="meta">{{ item.name }} → {{ item.queueName }} · {{ workerQueueDelayLabel(item.deliveryDelay) }}</p></div>
             <div v-if="params.queueConsumers?.length" class="form-stack"><h3 class="subsection-title">源码队列消费者草稿</h3><p v-for="item in params.queueConsumers" :key="item.queueName" class="meta">{{ item.queueName }}{{ item.deadLetterQueue ? ` · 死信 ${item.deadLetterQueue}` : '' }}</p></div>
             <p v-for="item in inspection?.blocked" :key="item" class="notice" role="status">{{ item }}</p>
             <div v-if="inspection?.review.length" class="source-build-review"><h3 class="subsection-title">部署配置待核对</h3><ul><li v-for="item in inspection.review" :key="item">{{ item }}</li></ul></div>
@@ -207,7 +208,7 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
         </div>
         <div v-if="target === 'workers' && result.receipt.params.queues?.length" class="form-stack">
           <h3 class="subsection-title">源码队列绑定</h3>
-          <p v-for="item in result.receipt.params.queues" :key="item.name" class="meta">{{ item.name }} → {{ item.queueName }}</p>
+          <p v-for="item in result.receipt.params.queues" :key="item.name" class="meta">{{ item.name }} → {{ item.queueName }} · {{ workerQueueDelayLabel(item.deliveryDelay) }}</p>
           <label class="check-label"><input v-model="includeQueues" type="checkbox" :disabled="busy"/>同时载入队列生产者绑定</label>
         </div>
         <ul v-if="result.receipt.review.length"><li v-for="item in result.receipt.review" :key="item">{{ item }}</li></ul>

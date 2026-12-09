@@ -1,20 +1,85 @@
 package sourcebuild
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+	"github.com/liyw0205/cfpanel/internal/store"
+	"github.com/liyw0205/cfpanel/internal/tasks"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestBuildQueueDelayUsesTrustedSourceConfig(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	m := New(s)
+	m.Executor = &fixtureExecutor{t: t}
+	source, err := m.Import(sourceZIP(t, map[string]string{"src/index.ts": "export default {}", "wrangler.json": `{"main":"src/index.ts","compatibility_date":"2026-01-01","queues":{"producers":[{"binding":"JOBS","queue":"jobs","delivery_delay":0}]}}`}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspection, err := m.Inspect(Params{SourceID: source.ID, Target: "workers", Root: ".", Config: "wrangler.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seconds := 60
+	inspection.Params.Queues = []QueueParams{{Name: "INJECTED", QueueName: "wrong", DeliveryDelay: &seconds}}
+	tm, err := tasks.Open(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tm.Close()
+	task, err := tm.Start("apps.source.build", "source-build", "", inspection.Params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+		return m.Build(ctx, run, inspection.Params)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 200 {
+		task, _ = tm.Get(task.ID)
+		if task.State == "succeeded" || task.State == "failed" {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	result, err := m.Result(task.ID)
+	if task.State != "succeeded" || err != nil || len(result.Receipt.Params.Queues) != 1 {
+		t.Fatal("source build failed", task, err)
+	}
+	queue := result.Receipt.Params.Queues[0]
+	if queue.Name != "JOBS" || queue.QueueName != "jobs" || queue.DeliveryDelay == nil || *queue.DeliveryDelay != 0 {
+		t.Fatal("untrusted request replaced source delay", queue)
+	}
+	if result.Receipt.ArtifactSHA256 != cloudflareapi.WorkerBundleHash(*result.Bundle) {
+		t.Fatal("queue delay changed code artifact digest")
+	}
+}
+
+func TestInspectQueueDeliveryDelayPreservesZeroAndOmission(t *testing.T) {
+	for _, delay := range []string{"0", "60", "86400"} {
+		p := Params{SourceID: strings.Repeat("a", 64), Target: "workers", Root: ".", Config: "wrangler.json"}
+		r, err := inspect([]File{{Name: p.Config, Data: []byte(`{"main":"index.ts","queues":{"producers":[{"binding":"JOBS","queue":"jobs","delivery_delay":` + delay + `}]}}`)}}, p)
+		data, _ := json.Marshal(r.Params.Queues)
+		if err != nil || len(r.Blocked) != 0 || !strings.Contains(string(data), `"deliveryDelay":`+delay) {
+			t.Fatalf("supported producer delay lost: %s blocked=%v err=%v", data, r.Blocked, err)
+		}
+	}
+}
 
 func TestInspectQueuesFormatsAndNonInheritedEnvironment(t *testing.T) {
 	for _, format := range []string{"json", "jsonc", "toml"} {
-		config := `{"main":"index.ts","queues":{"producers":[{"binding":"JOBS","queue":"jobs"}]},"env":{"staging":{"queues":{"producers":[{"binding":"JOBS","queue":"staging-jobs"}]}},"empty":{}}}`
+		config := `{"main":"index.ts","queues":{"producers":[{"binding":"JOBS","queue":"jobs","delivery_delay":0}]},"env":{"staging":{"queues":{"producers":[{"binding":"JOBS","queue":"staging-jobs","delivery_delay":60}]}},"empty":{}}}`
 		if format == "jsonc" {
 			config = "// queues\n" + config
 		}
 		if format == "toml" {
-			config = "main = 'index.ts'\n[[queues.producers]]\nbinding = 'JOBS'\nqueue = 'jobs'\n[[env.staging.queues.producers]]\nbinding = 'JOBS'\nqueue = 'staging-jobs'\n[env.empty]\n"
+			config = "main = 'index.ts'\n[[queues.producers]]\nbinding = 'JOBS'\nqueue = 'jobs'\ndelivery_delay = 0\n[[env.staging.queues.producers]]\nbinding = 'JOBS'\nqueue = 'staging-jobs'\ndelivery_delay = 60\n[env.empty]\n"
 		}
 		for _, env := range []string{"", "staging", "empty"} {
 			p := Params{SourceID: strings.Repeat("a", 64), Target: "workers", Root: ".", Config: "wrangler." + format, Environment: env}
@@ -22,9 +87,11 @@ func TestInspectQueuesFormatsAndNonInheritedEnvironment(t *testing.T) {
 			if err != nil || len(r.Blocked) != 0 || len(r.Review) != 0 || validateParams(r.Params) != nil {
 				t.Fatal(format, env, r, err)
 			}
-			want := []QueueParams{{Name: "JOBS", QueueName: "jobs"}}
+			zero, seconds := 0, 60
+			want := []QueueParams{{Name: "JOBS", QueueName: "jobs", DeliveryDelay: &zero}}
 			if env == "staging" {
 				want[0].QueueName = "staging-jobs"
+				want[0].DeliveryDelay = &seconds
 			}
 			if env == "empty" {
 				want = nil
@@ -40,8 +107,30 @@ func TestInspectQueuesFormatsAndNonInheritedEnvironment(t *testing.T) {
 	}
 }
 
+func TestQueueSourceDelayRejectsLossAndKeepsOptionalValues(t *testing.T) {
+	for _, value := range []string{"null", `"0"`, "1.5", "-1", "86401"} {
+		var queue QueueParams
+		if json.Unmarshal([]byte(`{"name":"JOBS","queueName":"jobs","deliveryDelay":`+value+`}`), &queue) == nil {
+			t.Fatal("invalid persisted delay accepted", value)
+		}
+		p := Params{SourceID: strings.Repeat("a", 64), Target: "workers", Root: ".", Config: "wrangler.json"}
+		r, err := inspect([]File{{Name: p.Config, Data: []byte(`{"main":"index.ts","queues":{"producers":[{"binding":"JOBS","queue":"jobs","delivery_delay":` + value + `}]}}`)}}, p)
+		if err != nil || len(r.Blocked) == 0 || len(r.Params.Queues) != 0 {
+			t.Fatal("invalid source delay accepted", value)
+		}
+	}
+	var queue QueueParams
+	if err := json.Unmarshal([]byte(`{"name":"JOBS","queueName":"jobs"}`), &queue); err != nil || queue.DeliveryDelay != nil {
+		t.Fatal("omission changed", err)
+	}
+	data, _ := json.Marshal(queue)
+	if strings.Contains(string(data), "deliveryDelay") {
+		t.Fatal("omission converted to zero")
+	}
+}
+
 func TestInspectQueuesRejectsLossyMappingsAndReviewsConsumers(t *testing.T) {
-	for _, value := range []string{`null`, `[]`, `{"producers":null}`, `{"producers":[{}]}`, `{"producers":[{"binding":"JOBS","queue":42}]}`, `{"producers":[{"binding":"JOBS","queue":"jobs","delivery_delay":0}]}`, `{"producers":[{"binding":"JOBS","queue":"jobs"},{"binding":"JOBS","queue":"other"}]}`, `{"future":true}`} {
+	for _, value := range []string{`null`, `[]`, `{"producers":null}`, `{"producers":[{}]}`, `{"producers":[{"binding":"JOBS","queue":42}]}`, `{"producers":[{"binding":"JOBS","queue":"jobs","remote":true}]}`, `{"producers":[{"binding":"JOBS","queue":"jobs"},{"binding":"JOBS","queue":"other"}]}`, `{"future":true}`} {
 		p := Params{SourceID: strings.Repeat("a", 64), Target: "workers", Root: ".", Config: "wrangler.json"}
 		r, err := inspect([]File{{Name: p.Config, Data: []byte(`{"main":"index.ts","queues":` + value + `}`)}}, p)
 		if err != nil || len(r.Blocked) == 0 || len(r.Params.Queues) != 0 {

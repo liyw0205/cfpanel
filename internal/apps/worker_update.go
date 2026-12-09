@@ -301,6 +301,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		Queues:         request.Queues,
 		LiveExports:    liveExports,
 	}
+	if recordHasQueueDelay(*record) {
+		record.Schema = max(record.Schema, 21)
+	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
 		return *record, err
 	}

@@ -80,6 +80,9 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.QueueConsumers) > 0 {
 		record.Schema = max(record.Schema, 20)
 	}
+	if recordHasQueueDelay(*record) {
+		record.Schema = max(record.Schema, 21)
+	}
 	if record.Provider == "pages" && len(record.BuildSource.Receipt.Params.Services) > 0 {
 		record.Schema = max(record.Schema, 18)
 	}
@@ -99,6 +102,11 @@ func (m *Manager) prepareBuildRecord(record *Record) error {
 	}
 	if record.Provider == "workers" && len(record.BuildSource.Receipt.Params.Queues) > 0 && m.BeforeBuildQueues != nil {
 		if err := m.BeforeBuildQueues(); err != nil {
+			return err
+		}
+	}
+	if recordHasQueueDelay(*record) && m.BeforeWorkerQueueDelay != nil {
+		if err := m.BeforeWorkerQueueDelay(); err != nil {
 			return err
 		}
 	}

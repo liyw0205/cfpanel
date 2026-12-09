@@ -39,6 +39,7 @@ type WorkerBinding struct {
 	Entrypoint            string          `json:"entrypoint,omitempty"`
 	ServiceEditable       bool            `json:"serviceEditable,omitempty"`
 	QueueName             string          `json:"queueName,omitempty"`
+	DeliveryDelay         *int            `json:"deliveryDelay,omitempty"`
 	QueueEditable         bool            `json:"queueEditable,omitempty"`
 	NamespaceID           string          `json:"namespaceId,omitempty"`
 	ClassName             string          `json:"className,omitempty"`
@@ -88,18 +89,19 @@ type WorkerObservabilityLogs struct {
 }
 
 type UploadBinding struct {
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	Value        string `json:"value"`
-	Resource     string `json:"resource,omitempty"`
-	Jurisdiction string `json:"jurisdiction,omitempty"`
-	Service      string `json:"service,omitempty"`
-	Entrypoint   string `json:"entrypoint,omitempty"`
-	NamespaceID  string `json:"namespaceId,omitempty"`
-	ClassName    string `json:"className,omitempty"`
-	ScriptName   string `json:"scriptName,omitempty"`
-	QueueName    string `json:"queueName,omitempty"`
-	QueueID      string `json:"queueId,omitempty"`
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	Value         string `json:"value"`
+	Resource      string `json:"resource,omitempty"`
+	Jurisdiction  string `json:"jurisdiction,omitempty"`
+	Service       string `json:"service,omitempty"`
+	Entrypoint    string `json:"entrypoint,omitempty"`
+	NamespaceID   string `json:"namespaceId,omitempty"`
+	ClassName     string `json:"className,omitempty"`
+	ScriptName    string `json:"scriptName,omitempty"`
+	QueueName     string `json:"queueName,omitempty"`
+	QueueID       string `json:"queueId,omitempty"`
+	DeliveryDelay *int   `json:"deliveryDelay,omitempty"`
 }
 
 const MaxWorkerSourceSize = 16 << 20
@@ -165,7 +167,7 @@ func (c *Client) createWorkerBundle(ctx context.Context, token, accountID, name 
 	if err := ValidateWorkerBundle(bundle); err != nil {
 		return nil, err
 	}
-	metadataBindings := make([]map[string]string, 0, len(bindings))
+	metadataBindings := make([]any, 0, len(bindings))
 	for _, binding := range bindings {
 		// The upload protocol accepts secret_text bindings in the same atomic deployment.
 		metadataBindings = append(metadataBindings, uploadBindingMetadata(binding))
@@ -381,6 +383,12 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 				fingerprintBinding["queue_name"] = binding.QueueName
 			}
 			view.QueueEditable = EditableWorkerQueue(raw)
+			var fields map[string]json.RawMessage
+			_ = json.Unmarshal(raw, &fields)
+			if delay, err := ParseWorkerQueueDelay(fields["delivery_delay"]); err == nil && delay != nil {
+				view.DeliveryDelay = delay
+				fingerprintBinding["delivery_delay"] = *delay
+			}
 		case "service":
 			if ValidWorkerService(binding.Service, binding.Entrypoint) {
 				view.Service, view.Entrypoint = binding.Service, binding.Entrypoint

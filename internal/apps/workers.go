@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -71,18 +72,19 @@ type WorkerIntent struct {
 }
 
 type WorkerBindingIntent struct {
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	ValueSHA256  string `json:"valueSha256,omitempty"`
-	Resource     string `json:"resource,omitempty"`
-	Jurisdiction string `json:"jurisdiction,omitempty"`
-	Service      string `json:"service,omitempty"`
-	Entrypoint   string `json:"entrypoint,omitempty"`
-	NamespaceID  string `json:"namespaceId,omitempty"`
-	ClassName    string `json:"className,omitempty"`
-	ScriptName   string `json:"scriptName,omitempty"`
-	QueueName    string `json:"queueName,omitempty"`
-	QueueID      string `json:"queueId,omitempty"`
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	ValueSHA256   string `json:"valueSha256,omitempty"`
+	Resource      string `json:"resource,omitempty"`
+	Jurisdiction  string `json:"jurisdiction,omitempty"`
+	Service       string `json:"service,omitempty"`
+	Entrypoint    string `json:"entrypoint,omitempty"`
+	NamespaceID   string `json:"namespaceId,omitempty"`
+	ClassName     string `json:"className,omitempty"`
+	ScriptName    string `json:"scriptName,omitempty"`
+	QueueName     string `json:"queueName,omitempty"`
+	QueueID       string `json:"queueId,omitempty"`
+	DeliveryDelay *int   `json:"deliveryDelay,omitempty"`
 }
 
 func RecordPath(profileID, provider, name string) string {
@@ -122,10 +124,13 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if record.BuildSource != nil && len(record.BuildSource.Receipt.Params.QueueConsumers) > 0 && record.Schema < 20 {
 		return Record{}, ErrRecord
 	}
+	if recordHasQueueDelay(record) && record.Schema < 21 {
+		return Record{}, ErrRecord
+	}
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 20) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 21) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -782,6 +787,14 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 		if hasQueues {
 			saved.Schema = max(saved.Schema, 19)
 		}
+		if recordHasQueueDelay(saved) {
+			if m.BeforeWorkerQueueDelay != nil {
+				if err := m.BeforeWorkerQueueDelay(); err != nil {
+					return err
+				}
+			}
+			saved.Schema = max(saved.Schema, 21)
+		}
 		if assets != nil {
 			summary := cloudflareapi.SummarizeWorkerAssets(*assets)
 			saved.Schema, saved.Intent.Assets = max(saved.Schema, 8), &summary
@@ -963,6 +976,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 21 && m.BeforeWorkerQueueDelay != nil {
+			if err := m.BeforeWorkerQueueDelay(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -1020,7 +1038,7 @@ func (m *Manager) verifyCreatedWorkerCode(ctx context.Context, token, accountID,
 	queues := []cloudflareapi.UploadBinding{}
 	for _, binding := range intent.Bindings {
 		if binding.Type == "queue" {
-			queues = append(queues, cloudflareapi.UploadBinding{Name: binding.Name, Type: "queue", QueueName: binding.QueueName, QueueID: binding.QueueID})
+			queues = append(queues, cloudflareapi.UploadBinding{Name: binding.Name, Type: "queue", QueueName: binding.QueueName, QueueID: binding.QueueID, DeliveryDelay: binding.DeliveryDelay})
 		}
 	}
 	if err := m.Client.VerifyWorkerQueues(ctx, token, accountID, queues); err != nil {
@@ -1050,7 +1068,7 @@ func makeWorkerIntent(source, compatibilityDate string, flags []string, bindings
 	sourceHash := sha256.Sum256([]byte(source))
 	intent := WorkerIntent{SourceSHA256: fmt.Sprintf("%x", sourceHash), CompatibilityDate: compatibilityDate, CompatibilityFlags: append([]string(nil), flags...), Bindings: make([]WorkerBindingIntent, 0, len(bindings))}
 	for _, binding := range bindings {
-		item := WorkerBindingIntent{Name: binding.Name, Type: binding.Type, Resource: binding.Resource, Jurisdiction: binding.Jurisdiction, Service: binding.Service, Entrypoint: binding.Entrypoint, NamespaceID: binding.NamespaceID, ClassName: binding.ClassName, ScriptName: binding.ScriptName, QueueName: binding.QueueName, QueueID: binding.QueueID}
+		item := WorkerBindingIntent{Name: binding.Name, Type: binding.Type, Resource: binding.Resource, Jurisdiction: binding.Jurisdiction, Service: binding.Service, Entrypoint: binding.Entrypoint, NamespaceID: binding.NamespaceID, ClassName: binding.ClassName, ScriptName: binding.ScriptName, QueueName: binding.QueueName, QueueID: binding.QueueID, DeliveryDelay: binding.DeliveryDelay}
 		if binding.Type == "plain_text" {
 			valueHash := sha256.Sum256([]byte(binding.Value))
 			item.ValueSHA256 = fmt.Sprintf("%x", valueHash)
@@ -1071,12 +1089,12 @@ func validIntentBindings(bindings []WorkerBindingIntent) bool {
 		}
 		seen[binding.Name] = true
 		if binding.Type == "queue" {
-			if binding.ValueSHA256 != "" || binding.Resource != "" || binding.Jurisdiction != "" || binding.Service != "" || binding.Entrypoint != "" || binding.NamespaceID != "" || binding.ClassName != "" || binding.ScriptName != "" || !cloudflareapi.ValidWorkerQueueName(binding.QueueName) || !cloudflareapi.ValidAccountID(binding.QueueID) {
+			if binding.ValueSHA256 != "" || binding.Resource != "" || binding.Jurisdiction != "" || binding.Service != "" || binding.Entrypoint != "" || binding.NamespaceID != "" || binding.ClassName != "" || binding.ScriptName != "" || !cloudflareapi.ValidWorkerQueueName(binding.QueueName) || !cloudflareapi.ValidAccountID(binding.QueueID) || !cloudflareapi.ValidWorkerQueueDelay(binding.DeliveryDelay) {
 				return false
 			}
 			continue
 		}
-		if binding.QueueName != "" || binding.QueueID != "" {
+		if binding.QueueName != "" || binding.QueueID != "" || binding.DeliveryDelay != nil {
 			return false
 		}
 		if binding.Type == "durable_object_namespace" {
@@ -1150,7 +1168,7 @@ func workerMatchesIntent(worker cloudflareapi.Worker, intent *WorkerIntent) bool
 		if expected.Type == "service" && (actual.Service != expected.Service || actual.Entrypoint != expected.Entrypoint || !actual.ServiceEditable) {
 			return false
 		}
-		if expected.Type == "queue" && (actual.QueueName != expected.QueueName || !actual.QueueEditable) {
+		if expected.Type == "queue" && (actual.QueueName != expected.QueueName || !actual.QueueEditable || !reflect.DeepEqual(actual.DeliveryDelay, expected.DeliveryDelay)) {
 			return false
 		}
 		if expected.Type == "durable_object_namespace" && (actual.NamespaceID != expected.NamespaceID || actual.ClassName != expected.ClassName || actual.ScriptName != expected.ScriptName || !actual.DurableObjectEditable) {

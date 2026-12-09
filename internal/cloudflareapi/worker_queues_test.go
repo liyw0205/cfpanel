@@ -9,6 +9,101 @@ import (
 	"testing"
 )
 
+func TestWorkerQueueDeliveryDelayMetadata(t *testing.T) {
+	for _, delay := range []string{"0", "60", "86400"} {
+		var binding UploadBinding
+		if err := json.Unmarshal([]byte(`{"name":"JOBS","type":"queue","queueName":"jobs","queueId":"`+strings.Repeat("b", 32)+`","deliveryDelay":`+delay+`}`), &binding); err != nil {
+			t.Fatal(err)
+		}
+		metadata, _ := json.Marshal(uploadBindingMetadata(binding))
+		if !strings.Contains(string(metadata), `"delivery_delay":`+delay) {
+			t.Fatalf("producer delay lost or encoded as string: %s", metadata)
+		}
+		if !EditableWorkerQueue(json.RawMessage(`{"name":"JOBS","type":"queue","queue_name":"jobs","delivery_delay":` + delay + `}`)) {
+			t.Fatal("supported producer delay considered opaque")
+		}
+	}
+}
+
+func TestWorkerQueueDelayValidationAndUpdateVerification(t *testing.T) {
+	id := strings.Repeat("b", 32)
+	for _, value := range []string{"null", `"0"`, "1.5", "-1", "86401"} {
+		var upload UploadBinding
+		if json.Unmarshal([]byte(`{"name":"JOBS","type":"queue","queueName":"jobs","queueId":"`+id+`","deliveryDelay":`+value+`}`), &upload) == nil {
+			t.Fatal("invalid upload delay accepted", value)
+		}
+		var change WorkerQueueChange
+		if json.Unmarshal([]byte(`{"name":"JOBS","action":"set","queueName":"jobs","queueId":"`+id+`","deliveryDelay":`+value+`}`), &change) == nil {
+			t.Fatal("invalid update delay accepted", value)
+		}
+		if EditableWorkerQueue(json.RawMessage(`{"name":"JOBS","type":"queue","queue_name":"jobs","delivery_delay":` + value + `}`)) {
+			t.Fatal("invalid cloud delay editable", value)
+		}
+	}
+	zero, seconds := 0, 60
+	if validUploadBinding(UploadBinding{Name: "MODE", Type: "plain_text", Value: "test", DeliveryDelay: &zero}) || ValidateWorkerUpdate(WorkerUpdateInput{Queues: []WorkerQueueChange{{Name: "JOBS", Action: "delete", DeliveryDelay: &zero}}}) == nil {
+		t.Fatal("delay accepted on a non-queue or removal")
+	}
+	state := updateFixture()
+	settings := func(delay string) json.RawMessage {
+		return json.RawMessage(`{"compatibility_date":"2026-01-01","bindings":[{"name":"JOBS","type":"queue","queue_name":"jobs"` + delay + `}]}`)
+	}
+	state.Worker.Settings = settings(`,"delivery_delay":60`)
+	plans := []WorkerUpdatePlan{}
+	for _, delay := range []*int{nil, &zero, &seconds} {
+		plan, err := PrepareWorkerUpdate(state, WorkerUpdateInput{Queues: []WorkerQueueChange{{Name: "JOBS", Action: "set", QueueName: "jobs", QueueID: id, DeliveryDelay: delay}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plans = append(plans, plan)
+	}
+	if plans[0].SettingsSHA256 == plans[1].SettingsSHA256 || plans[1].SettingsSHA256 == plans[2].SettingsSHA256 {
+		t.Fatal("default, zero and explicit delay share intent identity")
+	}
+	for i, raw := range []string{"", `,"delivery_delay":0`, `,"delivery_delay":60`} {
+		state.Worker.Settings = settings(raw)
+		for j, plan := range plans {
+			if WorkerUpdateMatches(state, plan.SourceSHA256, plan.SettingsSHA256) != (i == j) {
+				t.Fatal("delay drift not detected", i, j)
+			}
+		}
+	}
+}
+
+func TestWorkerQueueDelayProjectionChangesFingerprint(t *testing.T) {
+	account := strings.Repeat("a", 32)
+	delay := ""
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("unexpected mutation")
+			w.WriteHeader(405)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/settings") {
+			_, _ = w.Write([]byte(`{"success":true,"result":{"compatibility_date":"2026-01-01","bindings":[{"name":"JOBS","type":"queue","queue_name":"jobs"` + delay + `}]}}`))
+		} else if strings.HasSuffix(r.URL.Path, "/scripts") {
+			_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"producer","etag":"fixed","has_modules":true}]}`))
+		} else {
+			w.WriteHeader(404)
+		}
+	}))
+	defer upstream.Close()
+	client := New()
+	client.BaseURL = upstream.URL
+	seen := map[string]bool{}
+	for _, value := range []string{"", `,"delivery_delay":0`, `,"delivery_delay":60`} {
+		delay = value
+		worker, err := client.ReadWorker(context.Background(), "fixture", account, "producer")
+		if err != nil || !worker.Bindings[0].QueueEditable || seen[worker.Fingerprint] {
+			t.Fatal("projection/fingerprint lost delay distinction", err)
+		}
+		if value == "" && worker.Bindings[0].DeliveryDelay != nil || value != "" && worker.Bindings[0].DeliveryDelay == nil {
+			t.Fatal("delay projection lost omission")
+		}
+		seen[worker.Fingerprint] = true
+	}
+}
+
 func TestWorkerQueuesValidationAndSafeEdits(t *testing.T) {
 	id := strings.Repeat("b", 32)
 	good := UploadBinding{Name: "JOBS", Type: "queue", QueueName: "jobs", QueueID: id}
@@ -47,7 +142,7 @@ func TestWorkerQueuesValidationAndSafeEdits(t *testing.T) {
 		t.Fatal("queue name drift not detected")
 	}
 	for _, raw := range []string{
-		`{"name":"JOBS","type":"queue","queue_name":"jobs","delivery_delay":0}`,
+		`{"name":"JOBS","type":"queue","queue_name":"jobs","remote":true}`,
 		`{"name":"JOBS","type":"queue","queue_name":"jobs","queue_id":"` + id + `"}`,
 		`{"name":"JOBS","type":"plain_text","text":"secret"}`,
 	} {

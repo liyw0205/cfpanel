@@ -75,16 +75,19 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 		}
 	}
 	sourceHash := sha256.Sum256([]byte(body.Source))
-	bindingsForLog := make([]map[string]string, 0, len(body.Bindings))
+	bindingsForLog := make([]map[string]any, 0, len(body.Bindings))
 	for _, binding := range body.Bindings {
 		valueHash := sha256.Sum256([]byte(binding.Value))
-		item := map[string]string{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:]), "resource": binding.Resource, "jurisdiction": binding.Jurisdiction}
+		item := map[string]any{"name": binding.Name, "type": binding.Type, "valueSha256": hex.EncodeToString(valueHash[:]), "resource": binding.Resource, "jurisdiction": binding.Jurisdiction}
 		if binding.Type == "service" {
 			item["service"] = binding.Service
 			item["entrypoint"] = binding.Entrypoint
 		}
 		if binding.Type == "queue" {
 			item["queueName"], item["queueId"] = binding.QueueName, binding.QueueID
+			if binding.DeliveryDelay != nil {
+				item["deliveryDelay"] = *binding.DeliveryDelay
+			}
 		}
 		if binding.Type == "durable_object_namespace" {
 			item["namespaceId"] = binding.NamespaceID

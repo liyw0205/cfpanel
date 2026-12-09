@@ -213,10 +213,10 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 		}
 		seen[change.Name] = true
 		if change.Action == "set" {
-			if !ValidWorkerQueueName(change.QueueName) || !ValidAccountID(change.QueueID) {
+			if !ValidWorkerQueueName(change.QueueName) || !ValidAccountID(change.QueueID) || !ValidWorkerQueueDelay(change.DeliveryDelay) {
 				return ErrWorkerQueue
 			}
-		} else if change.Action != "delete" || change.QueueName != "" || change.QueueID != "" {
+		} else if change.Action != "delete" || change.QueueName != "" || change.QueueID != "" || change.DeliveryDelay != nil {
 			return ErrWorkerQueue
 		}
 	}
@@ -696,7 +696,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			bindings[summary.Binding], _ = json.Marshal(map[string]string{"name": summary.Binding, "type": "assets"})
 		}
 	}
-	uploadBindings := []map[string]string{}
+	uploadBindings := []any{}
 	expectedBindings := map[string]json.RawMessage{}
 	names := make([]string, 0, len(bindings)+len(changes))
 	for name := range bindings {
@@ -753,7 +753,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			if change.Action == "delete" {
 				continue
 			}
-			binding := uploadBindingMetadata(UploadBinding{Name: name, Type: "queue", QueueName: change.QueueName, QueueID: change.QueueID})
+			binding := uploadBindingMetadata(UploadBinding{Name: name, Type: "queue", QueueName: change.QueueName, QueueID: change.QueueID, DeliveryDelay: change.DeliveryDelay})
 			uploadBindings = append(uploadBindings, binding)
 			expectedBindings[name], _ = json.Marshal(binding)
 		} else if change, ok := serviceChanges[name]; ok {

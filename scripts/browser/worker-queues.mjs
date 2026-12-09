@@ -1,4 +1,4 @@
-export default async function workerQueues(browserPage, { baseURL = 'http://127.0.0.1:19659', screenshotDir } = {}) {
+export default async function workerQueues(browserPage, { baseURL = 'http://127.0.0.1:19659', screenshotDir, delayed = false } = {}) {
   const context = await browserPage.context().browser().newContext(), page = await context.newPage()
   const errors = [], submitted = [], results = [], now = new Date().toISOString(), id = 'b'.repeat(32), nextID = 'd'.repeat(32)
   let denied = false, reads = 0, seq = 0
@@ -7,6 +7,7 @@ export default async function workerQueues(browserPage, { baseURL = 'http://127.
   const worker = { name: 'producer', hasModules: true, hasAssets: false, compatibilityDate: '2026-01-01', compatibilityFlags: [], scriptSettings: {}, bindings: [{ name: 'JOBS', type: 'queue', queueName: 'jobs', queueEditable: true }, { name: 'EXTENDED', type: 'queue', queueName: 'extended', queueEditable: false }, { name: 'KEY', type: 'secret_text', sensitive: true }] }
   const bundle = { mainModule: 'index.js', modules: [{ name: 'index.js', type: 'esm', content: 'ZXhwb3J0IGRlZmF1bHQge30=' }] }
   const receipt = { buildId: 'e'.repeat(24), params: { sourceId: 'a'.repeat(64), target: 'workers', root: '.', config: 'wrangler.json', environment: '', entry: 'index.js', output: '', command: '', compatibilityDate: '2026-01-01', compatibilityFlags: [], install: false, queues: [{ name: 'JOBS', queueName: 'next-jobs' }] }, review: [], artifactSha256: 'f'.repeat(64), createdAt: now }
+  if (delayed) { worker.bindings[0].deliveryDelay = 300; receipt.params.queues[0].deliveryDelay = 0 }
   await page.route('**/api/**', async route => {
     const request = route.request(), path = request.url().split('?')[0]
     let result = {}, status = 200
@@ -16,7 +17,7 @@ export default async function workerQueues(browserPage, { baseURL = 'http://127.
       if (denied) { status = 403; result = { error: { code: 'upstream_error', message: 'fixture queue permission denied' } } }
       else result = { items: [{ queue_id: id, queue_name: 'jobs' }, { queue_id: nextID, queue_name: 'next-jobs' }], checkedAt: now }
     } else if (path.endsWith('/edit')) result = { worker, source: 'export default {}', moduleName: 'index.js', versionId: 'version-current', deploymentId: 'deployment-current', fingerprint: 'f'.repeat(64), revision: 1, bundle }
-    else if (path.includes('/history/')) result = { bundle, entry: { versionId: 'version-old' }, settings: { compatibility_date: '2026-01-01', bindings: [{ name: 'JOBS', type: 'queue', queue_name: 'next-jobs' }, { name: 'EXTENDED', type: 'queue', queue_name: 'extended', delivery_delay: 0 }, { name: 'KEY', type: 'secret_text' }] } }
+    else if (path.includes('/history/')) result = { bundle, entry: { versionId: 'version-old' }, settings: { compatibility_date: '2026-01-01', bindings: [{ name: 'JOBS', type: 'queue', queue_name: 'next-jobs', ...(delayed ? { delivery_delay: 60 } : {}) }, { name: 'EXTENDED', type: 'queue', queue_name: 'extended', remote: true }, { name: 'KEY', type: 'secret_text' }] } }
     else if (path.endsWith('/source-build/status')) result = { ready: true, message: 'fixture executor ready' }
     else if (path.includes('/source-build/results/')) result = { receipt, bundle }
     else if (request.method() === 'POST') {
@@ -50,11 +51,18 @@ export default async function workerQueues(browserPage, { baseURL = 'http://127.
       await page.getByRole('button', { name: '添加队列绑定', exact: true }).click()
       await page.getByLabel('队列绑定名称', { exact: true }).fill('JOBS')
       await page.getByLabel('目标队列', { exact: true }).selectOption(id)
+      if (delayed) {
+        await page.getByLabel('队列投递延迟模式', { exact: true }).selectOption('override')
+        await page.getByLabel('队列投递延迟秒数', { exact: true }).fill('86401')
+        await page.waitForFunction(() => [...document.querySelectorAll('button')].find(node => node.textContent.includes('创建并部署'))?.disabled)
+        await page.getByLabel('队列投递延迟秒数', { exact: true }).fill('0')
+      }
       if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/queues-create-${width}.png`, fullPage: true })
       await page.getByRole('button', { name: '创建并部署', exact: true }).click()
       await page.getByRole('dialog').waitFor({ state: 'detached' })
       const created = submitted.at(-1).body
       if (created.bindings.length !== 1 || created.bindings[0].type !== 'queue' || created.bindings[0].queueName !== 'jobs' || created.bindings[0].queueId !== id) throw Error('creation lost queue identity')
+      if (delayed && created.bindings[0].deliveryDelay !== 0 || !delayed && Object.hasOwn(created.bindings[0], 'deliveryDelay')) throw Error('creation confused zero and default')
       await mount('update')
       await page.getByRole('tab', { name: 'Queues', exact: true }).click()
       const row = page.locator('.queue-binding-row').first(), extended = page.locator('.queue-binding-row').nth(1)
@@ -67,6 +75,10 @@ export default async function workerQueues(browserPage, { baseURL = 'http://127.
       denied = false
       await page.getByRole('button', { name: '刷新队列列表', exact: true }).click()
       await row.getByLabel('目标队列', { exact: true }).selectOption(nextID)
+      if (delayed) {
+        if (await row.getByLabel('队列投递延迟秒数', { exact: true }).inputValue() !== '300') throw Error('current delay not loaded')
+        await row.getByLabel('队列投递延迟秒数', { exact: true }).fill('60')
+      }
       const fits = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('dialog[open]')].every(node => node.getBoundingClientRect().right <= innerWidth && node.getBoundingClientRect().left >= 0))
       if (!fits) throw Error('queue editor overflow')
       if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/queues-update-${width}.png`, fullPage: true })
@@ -74,6 +86,7 @@ export default async function workerQueues(browserPage, { baseURL = 'http://127.
       await page.waitForFunction(() => !document.querySelector('.queue-binding-row'))
       const updated = submitted.at(-1).body
       if (updated.queues.length !== 1 || updated.queues[0].queueId !== nextID || updated.queues[0].queueName !== 'next-jobs' || updated.bindings.length || updated.resources.length || updated.source || updated.bundle) throw Error('queue-only update changed other fields')
+      if (delayed && updated.queues[0].deliveryDelay !== 60) throw Error('update lost producer delay')
       await mount('update', true)
       await page.getByRole('tab', { name: 'Queues', exact: true }).click()
       await page.waitForFunction(id => document.querySelector('.queue-binding-target select')?.value === id, nextID)
@@ -81,6 +94,21 @@ export default async function workerQueues(browserPage, { baseURL = 'http://127.
       await page.getByRole('button', { name: '更新并部署', exact: true }).click()
       await page.waitForFunction(() => !document.querySelector('.queue-binding-row'))
       if (submitted.at(-1).body.queues[0].queueId !== nextID || submitted.at(-1).body.queues.length !== 1) throw Error('history failed fresh ID resolution')
+      if (delayed && submitted.at(-1).body.queues[0].deliveryDelay !== 60) throw Error('history lost producer delay')
+      if (delayed) for (const delay of ['0', 'default']) {
+        await mount('update')
+        await page.getByRole('tab', { name: 'Queues', exact: true }).click()
+        const row = page.locator('.queue-binding-row').first()
+        await row.getByLabel('队列绑定操作', { exact: true }).selectOption('set')
+        await page.waitForFunction(id => document.querySelector('.queue-binding-target select')?.value === id, id)
+        if (delay === 'default') await row.getByLabel('队列投递延迟模式', { exact: true }).selectOption('default')
+        else await row.getByLabel('队列投递延迟秒数', { exact: true }).fill(delay)
+        await page.getByLabel('输入完整名称确认立即部署', { exact: true }).fill('producer')
+        await page.getByRole('button', { name: '更新并部署', exact: true }).click()
+        await page.waitForFunction(() => !document.querySelector('.queue-binding-row'))
+        const input = submitted.at(-1).body
+        if (input.queues[0].queueId !== id || input.queues[0].queueName !== 'jobs' || input.source || input.bundle || delay === 'default' && Object.hasOwn(input.queues[0], 'deliveryDelay') || delay === '0' && input.queues[0].deliveryDelay !== 0) throw Error('delay-only update changed identity or confused omission')
+      }
       await mount('update')
       await page.getByRole('tab', { name: 'Queues', exact: true }).click()
       await page.locator('.queue-binding-row').first().getByLabel('队列绑定操作', { exact: true }).selectOption('delete')
@@ -106,8 +134,9 @@ export default async function workerQueues(browserPage, { baseURL = 'http://127.
         await page.getByRole('dialog').waitFor({ state: 'detached' })
         const built = submitted.at(-1).body
         if (!built.bundle || built.sourceBuildId !== receipt.buildId || built.bindings.length !== (selected ? 1 : 0) || selected && built.bindings[0].queueId !== nextID) throw Error('source binding event lost or accidentally enabled')
+        if (delayed && selected && built.bindings[0].deliveryDelay !== 0) throw Error('source zero delay not preserved')
       }
-      results.push({ width, fits, create: true, update: true, history: true, unbind: true, deniedRecovery: true, sourceOptIn: true })
+      results.push({ width, fits, create: true, update: true, history: true, unbind: true, deniedRecovery: true, sourceOptIn: true, producerDelay: delayed, delayOnly: delayed })
     }
     if (errors.length) throw Error(errors.join('; '))
     return { results, simulatedSubmissions: submitted.length, queueReads: reads, cloudWrites: 0, errors }

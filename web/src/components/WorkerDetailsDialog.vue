@@ -3,6 +3,7 @@ import BuildSourceDetails from './BuildSourceDetails.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { Check, RefreshCw, Trash2, Unlink } from '@lucide/vue'
 import { api } from '../api'
+import { workerQueueDelayLabel } from '../workerQueues.mjs'
 import { presentError } from '../errors'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
@@ -185,7 +186,7 @@ onMounted(async () => {
       </dl>
       <h3 class="subsection-title">配置与资源绑定</h3>
       <div class="table-scroll"><table class="worker-binding-table"><thead><tr><th>名称</th><th>类型</th><th>值 / 状态</th></tr></thead><tbody>
-        <tr v-for="binding in snapshot.worker.bindings" :key="binding.name"><td class="mono">{{ binding.name }}</td><td>{{ binding.type }}</td><td><code v-if="binding.text !== undefined">{{ binding.text }}</code><span v-else-if="binding.className">{{ binding.scriptName || workerName }} / {{ binding.className }} · {{ binding.namespaceId }}</span><span v-else-if="binding.service">{{ binding.service }}{{ binding.entrypoint ? ` · ${binding.entrypoint}` : '' }}</span><span v-else-if="binding.resource">{{ binding.resource }}{{ binding.jurisdiction ? ` · ${binding.jurisdiction}` : '' }}</span><span v-else>{{ binding.sensitive ? '已配置，值不回读' : '未提供值' }}</span></td></tr>
+        <tr v-for="binding in snapshot.worker.bindings" :key="binding.name"><td class="mono">{{ binding.name }}</td><td>{{ binding.type }}</td><td><code v-if="binding.text !== undefined">{{ binding.text }}</code><span v-else-if="binding.className">{{ binding.scriptName || workerName }} / {{ binding.className }} · {{ binding.namespaceId }}</span><span v-else-if="binding.service">{{ binding.service }}{{ binding.entrypoint ? ` · ${binding.entrypoint}` : '' }}</span><span v-else-if="binding.queueName">{{ binding.queueName }} · {{ workerQueueDelayLabel(binding.deliveryDelay) }}{{ binding.queueEditable ? '' : ' · 扩展配置' }}</span><span v-else-if="binding.resource">{{ binding.resource }}{{ binding.jurisdiction ? ` · ${binding.jurisdiction}` : '' }}</span><span v-else>{{ binding.sensitive ? '已配置，值不回读' : '未提供值' }}</span></td></tr>
         <tr v-if="!snapshot.worker.bindings.length"><td colspan="3" class="meta">没有配置项或资源绑定</td></tr>
       </tbody></table></div>
       <BuildSourceDetails :source="snapshot.record?.buildSource" :can-select="!!canEdit && !editorOpen" :disabled="busy" @select="selectUpstream"/>

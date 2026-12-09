@@ -3,7 +3,7 @@ import type { QueueConsumerSettings } from './queueTypes'
 
 export type SourceBuildAssets = { directory: string; binding: string; config: WorkerAssets['config'] }
 export type SourceBuildService = { name: string; service: string; entrypoint?: string }
-export type SourceBuildQueue = { name: string; queueName: string }
+export type SourceBuildQueue = { name: string; queueName: string; deliveryDelay?: number }
 export type SourceBuildQueueConsumer = { queueName: string; deadLetterQueue?: string; settings: QueueConsumerSettings }
 export type SourceBuildParams = { sourceId: string; target: 'workers' | 'pages'; root: string; config: string; environment: string; command: string; install: boolean; entry: string; output: string; compatibilityDate: string; compatibilityFlags: string[]; assets?: SourceBuildAssets; services?: SourceBuildService[]; queues?: SourceBuildQueue[]; queueConsumers?: SourceBuildQueueConsumer[] }
 export type SourceBuildSecret = { name: string; value: string }

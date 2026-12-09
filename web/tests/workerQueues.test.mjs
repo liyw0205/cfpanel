@@ -1,8 +1,38 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { validWorkerQueueName, workerQueueRows, workerQueueChanges, workerQueueBuildDraft, workerQueueHistoryDraft } from '../src/workerQueues.mjs'
+import { validWorkerQueueName, validWorkerQueueDelay, workerQueueRows, workerQueueChanges, workerQueueBuildDraft, workerQueueHistoryDraft } from '../src/workerQueues.mjs'
 import { createWorkerHistoryDraft } from '../src/workerHistoryDraft.mjs'
 import { workerSourceDraft } from '../src/workerSourceDraft.mjs'
+
+test('producer delay survives source, history and explicit zero without changing the queue', () => {
+  for (const delay of [0, 60, 86400]) {
+    const rows = workerQueueRows([{ name: 'JOBS', type: 'queue', queueName: 'jobs', queueEditable: true, deliveryDelay: delay }])
+    assert.equal(rows[0].deliveryDelay, delay)
+    rows[0].action = 'set'; rows[0].queueId = 'b'.repeat(32)
+    assert.equal(workerQueueChanges(rows)[0].deliveryDelay, delay)
+    const draft = workerQueueBuildDraft([], [{ name: 'JOBS', queueName: 'jobs', deliveryDelay: delay }], [])
+    assert.equal(draft[0].deliveryDelay, delay)
+    const historical = workerQueueHistoryDraft([{ name: 'JOBS', type: 'queue', queueName: 'jobs', queueEditable: true }], [{ name: 'JOBS', type: 'queue', queue_name: 'jobs', delivery_delay: delay }])
+    assert.equal(historical.rows[0].action, 'set')
+    assert.equal(historical.rows[0].deliveryDelay, delay)
+  }
+  for (const delay of [null, NaN, '0', 1.5, -1, 86401]) {
+    assert.equal(validWorkerQueueDelay(delay), false)
+    assert.throws(() => workerQueueBuildDraft([], [{ name: 'JOBS', queueName: 'jobs', deliveryDelay: delay }], []), /延迟/)
+    const draft = workerQueueHistoryDraft([], [{ name: 'JOBS', type: 'queue', queue_name: 'jobs', delivery_delay: delay }])
+    assert.deepEqual(draft.rows, [])
+    assert.deepEqual(draft.skipped, ['JOBS'])
+  }
+  const rows = workerQueueRows([{ name: 'JOBS', type: 'queue', queueName: 'jobs', queueEditable: true, deliveryDelay: 0 }])
+  const restored = workerQueueHistoryDraft([{ name: 'JOBS', type: 'queue', queueName: 'jobs', queueEditable: true, deliveryDelay: 0 }], [{ name: 'JOBS', type: 'queue', queue_name: 'jobs' }]).rows
+  assert.equal(restored[0].action, 'set')
+  assert.equal(restored[0].deliveryDelay, undefined)
+  restored[0].queueId = 'b'.repeat(32)
+  assert.equal(Object.hasOwn(workerQueueChanges(restored)[0], 'deliveryDelay'), false)
+  assert.equal(workerQueueBuildDraft(rows, [{ name: 'JOBS', queueName: 'jobs' }], [])[0].deliveryDelay, undefined)
+  rows[0].action = 'delete'
+  assert.deepEqual(workerQueueChanges(rows), [{ name: 'JOBS', action: 'delete' }])
+})
 
 test('queue producer changes preserve keep, require explicit removal and exact IDs', () => {
   const rows = workerQueueRows([{ name: 'JOBS', type: 'queue', queueName: 'jobs', queueEditable: true }])

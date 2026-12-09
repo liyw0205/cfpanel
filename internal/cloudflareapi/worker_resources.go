@@ -269,8 +269,8 @@ func (c *Client) VerifyWorkerResources(ctx context.Context, token, accountID str
 	return nil
 }
 
-func uploadBindingMetadata(binding UploadBinding) map[string]string {
-	value := map[string]string{"name": binding.Name, "type": binding.Type}
+func uploadBindingMetadata(binding UploadBinding) map[string]any {
+	value := map[string]any{"name": binding.Name, "type": binding.Type}
 	switch binding.Type {
 	case "durable_object_namespace":
 		value["class_name"] = binding.ClassName
@@ -279,6 +279,9 @@ func uploadBindingMetadata(binding UploadBinding) map[string]string {
 		}
 	case "queue":
 		value["queue_name"] = binding.QueueName
+		if binding.DeliveryDelay != nil {
+			value["delivery_delay"] = *binding.DeliveryDelay
+		}
 	case "service":
 		value["service"] = binding.Service
 		if binding.Entrypoint != "" {
@@ -301,9 +304,9 @@ func uploadBindingMetadata(binding UploadBinding) map[string]string {
 
 func validUploadBinding(binding UploadBinding) bool {
 	if binding.Type == "queue" {
-		return binding.Value == "" && binding.Resource == "" && binding.Jurisdiction == "" && binding.Service == "" && binding.Entrypoint == "" && binding.NamespaceID == "" && binding.ClassName == "" && binding.ScriptName == "" && ValidWorkerQueueName(binding.QueueName) && ValidAccountID(binding.QueueID)
+		return binding.Value == "" && binding.Resource == "" && binding.Jurisdiction == "" && binding.Service == "" && binding.Entrypoint == "" && binding.NamespaceID == "" && binding.ClassName == "" && binding.ScriptName == "" && ValidWorkerQueueName(binding.QueueName) && ValidAccountID(binding.QueueID) && ValidWorkerQueueDelay(binding.DeliveryDelay)
 	}
-	if binding.QueueName != "" || binding.QueueID != "" {
+	if binding.QueueName != "" || binding.QueueID != "" || binding.DeliveryDelay != nil {
 		return false
 	}
 	if binding.Type == "durable_object_namespace" {

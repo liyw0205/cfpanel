@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.64.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.65.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -351,13 +351,13 @@ QueueConsumerRequest 包含 `provider`、`confirmName`、`queueFingerprint`、`c
 
 首次消费者写入升级 config40，queue-operations schema2 保存 consumer_create/update/delete 的独立意图，不授队列归属。消费者成功返回 `consumerVerified`/`consumerDeleted`，未知沿用 `intentId`/`verifyRequired`；未取得创建 ID 时只读 resolve 返回 `consumerCandidates`，明确 candidateId 接受后仍不重放。未决死信引用阻断相关队列写入和删除。解除只删除消费者关联，不删除 Worker、队列或消息；不调用 pull/ack/purge。PUT 无原子条件更新保证，需停止其他并行配置修改。
 
-Worker 新建的 `bindings` 支持 `{ "name": "JOBS", "type": "queue", "queueName": "jobs", "queueId": "32位队列ID" }`，不得携带普通变量值、资源、服务或 DO 字段。Worker 更新通过 `queues` 数组添加或更换：`{ "name": "JOBS", "action": "set", "queueName": "jobs", "queueId": "32位队列ID" }`；解除只提交 `{ "name": "JOBS", "action": "delete" }`。各类绑定名称不能重复，更新变更合计最多100项，未提交的绑定严格继承。`worker.bindings` 返回安全的 `queueName` 和 `queueEditable`，扩展字段保持只读。
+Worker 新建的 `bindings` 支持 `{ "name": "JOBS", "type": "queue", "queueName": "jobs", "queueId": "32位队列ID", "deliveryDelay": 60 }`，不得携带普通变量值、资源、服务或 DO 字段。Worker 更新通过 `queues` 数组添加或修改：`{ "name": "JOBS", "action": "set", "queueName": "jobs", "queueId": "32位队列ID", "deliveryDelay": 60 }`；解除只提交 `{ "name": "JOBS", "action": "delete" }`。`deliveryDelay` 可选，支持0至86400整数，省略使用队列默认值，显式0保留；null、字符串、小数、越界、非queue或解除携带延迟均拒绝。各类绑定名称不能重复，更新变更合计最多100项，未提交的绑定严格继承。`worker.bindings` 返回安全的 `queueName`、可选 `deliveryDelay` 和 `queueEditable`，其他扩展字段保持只读。
 
-上传前按所选 ID 核实当前账号及队列名称，云端仅使用官方 `queue_name`，不发送本机核验 ID。绑定随 Worker 部署生效，不删除队列或消息。需要当前 Workers 有效 Token 的 Workers 编辑及 Queues 读取权限；队列改名、身份不符或扩展绑定修改为 `422 worker_queue_invalid`，任务内失败归应用日志。代码或其他配置更新未修改队列时，不增加队列查询权限要求。
+上传前按所选 ID 核实当前账号及队列名称，云端使用官方 `queue_name` 及可选JSON数字 `delivery_delay`，不发送本机核验 ID。绑定随 Worker 部署生效，不修改队列settings、不删除队列或消息。需要当前 Workers 有效 Token 的 Workers 编辑及 Queues 读取权限；队列改名、身份不符或扩展绑定修改为 `422 worker_queue_invalid`，任务内失败归应用日志。代码或其他配置更新未修改队列时，不增加队列查询权限要求。
 
-创建幂等身份包含队列名称与 ID；首次保存队列变更或带队列默认值的构建来源升级 config38 / Worker19。`update.queues` 保存非敏感的明确意图，写前快照、strict inherit 和 active/latest 守卫保持。成功前核对部署、完整设置及队列身份；未知只读恢复也重新核对 ID，不自动重放。配置备份不包含消息，旧格式备份携带新状态拒绝。
+创建幂等身份包含队列名称、ID及可选延迟，省略与0不共用身份；首次保存队列变更或带队列默认值的构建来源升级 config38 / Worker19，新增延迟意图或来源升级 config43 / Worker21。`update.queues` 保存非敏感的明确意图，写前快照、strict inherit 和 active/latest 守卫保持。成功前核对部署、完整设置、队列身份及延迟；未知只读恢复也重新核对 ID，不自动重放。配置备份不包含消息，旧格式备份携带新状态拒绝。
 
-源码构建 `params.queues` 为 `{ name, queueName }` 数组，从所选 Wrangler 环境的 `queues.producers` 中 `binding`/`queue` 识别，命名环境不继承顶层。生产者未知字段阻止自动载入。默认值不参与代码摘要、不代表线上绑定；前端明确勾选后转换为上述 Worker 参数，并从当前账号列表取得核验 ID。服务、队列及 Assets 名称冲突拒绝整套载入，不自动创建队列。
+源码构建 `params.queues` 为 `{ name, queueName, deliveryDelay? }` 数组，从所选 Wrangler 环境的 `queues.producers` 中 `binding`/`queue`/可选 `delivery_delay` 识别，命名环境不继承顶层。构建重新读取可信源码配置，覆盖客户端生产者参数；生产者未知字段阻止自动载入。默认值不参与代码摘要、不代表线上绑定；前端明确勾选后转换为上述 Worker 参数，并从当前账号列表取得核验 ID。服务、队列及 Assets 名称冲突拒绝整套载入，不自动创建队列。
 
 `params.queueConsumers` 为 `{ queueName, deadLetterQueue?, settings }` 数组，从所选环境 `queues.consumers` 读取，最多100项且队列名称不重复。支持 `queue`、可选 `type:"worker"`、`dead_letter_queue`、`max_batch_size`、`max_batch_timeout`、`max_retries`、`retry_delay` 和 `max_concurrency`；等待秒数转换为 `max_wait_time_ms`，并发保留缺失、null、整数三态。未知字段、HTTP类型、无效值或自指死信列入 blocked，不静默省略。构建重新读取所选源码环境，以实际识别值覆盖客户端消费者参数；回执保留草稿，不参与代码/Assets摘要，不增加云写。
 

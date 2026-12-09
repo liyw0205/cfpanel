@@ -64,6 +64,7 @@ type Manager struct {
 	BeforeWorkerResources     func() error
 	BeforeWorkerServices      func() error
 	BeforeWorkerQueues        func() error
+	BeforeWorkerQueueDelay    func() error
 	BeforeWorkerDO            func() error
 	BeforeWorkerClasses       func() error
 	BeforeWorkerLiveExports   func() error

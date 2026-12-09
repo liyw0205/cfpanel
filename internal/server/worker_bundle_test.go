@@ -25,15 +25,19 @@ import (
 
 func TestWorkerBundleLifecycleVerifiesAllModulesAndRecoversReadOnly(t *testing.T) {
 	for _, linked := range []bool{false, true} {
-		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { workerBundleLifecycle(t, linked, false) })
+		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { workerBundleLifecycle(t, linked, false, false) })
 	}
 }
 
 func TestWorkerBundleSourceConsumersPersistWithoutTriggerWrites(t *testing.T) {
-	workerBundleLifecycle(t, true, true)
+	workerBundleLifecycle(t, true, true, false)
 }
 
-func workerBundleLifecycle(t *testing.T, linked, consumers bool) {
+func TestWorkerBundleSourceProducerDelayPersistsWithoutQueueWrites(t *testing.T) {
+	workerBundleLifecycle(t, true, false, true)
+}
+
+func workerBundleLifecycle(t *testing.T, linked, consumers, delayed bool) {
 	a, s, cookie, csrf := testServer(t)
 	ctx := context.Background()
 	accountID := strings.Repeat("c", 32)
@@ -49,6 +53,10 @@ func workerBundleLifecycle(t *testing.T, linked, consumers bool) {
 		receipt := buildReceiptFixture("workers", cloudflareapi.WorkerBundleHash(bundle))
 		if consumers {
 			receipt.Params.QueueConsumers = []sourcebuild.QueueConsumerParams{{QueueName: "jobs", Settings: cloudflareapi.QueueConsumerSettings{ConcurrencyAutomatic: true}}}
+		}
+		if delayed {
+			zero := 0
+			receipt.Params.Queues = []sourcebuild.QueueParams{{Name: "JOBS", QueueName: "jobs", DeliveryDelay: &zero}}
 		}
 		return sourcebuild.Result{Receipt: receipt, Bundle: &bundle}, nil
 	}
@@ -75,6 +83,9 @@ func workerBundleLifecycle(t *testing.T, linked, consumers bool) {
 				expectedConfigSchema, expectedRecordSchema = 26, 11
 				if consumers {
 					expectedConfigSchema, expectedRecordSchema = 41, 20
+				}
+				if delayed {
+					expectedConfigSchema, expectedRecordSchema = 43, 21
 				}
 				if record.BuildSource == nil || record.BuildSource.Receipt.ArtifactSHA256 != cloudflareapi.WorkerBundleHash(bundle) || record.BuildSource.TaskID != record.TaskID {
 					t.Error("source not recorded before cloud write")
@@ -274,9 +285,14 @@ func workerBundleLifecycle(t *testing.T, linked, consumers bool) {
 		if consumers && (record.Schema != 20 || len(record.BuildSource.Receipt.Params.QueueConsumers) != 1 || !record.BuildSource.Receipt.Params.QueueConsumers[0].Settings.ConcurrencyAutomatic) {
 			t.Fatal("backup lost consumer source metadata")
 		}
+		if delayed && (record.Schema != 21 || len(record.BuildSource.Receipt.Params.Queues) != 1 || record.BuildSource.Receipt.Params.Queues[0].DeliveryDelay == nil || *record.BuildSource.Receipt.Params.Queues[0].DeliveryDelay != 0) {
+			t.Fatal("backup lost producer delay source metadata")
+		}
 		cfg := a.Config()
 		if consumers {
 			cfg.SchemaVersion = 40
+		} else if delayed {
+			cfg.SchemaVersion = 42
 		} else {
 			cfg.SchemaVersion = 6
 		}

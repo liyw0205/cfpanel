@@ -1,10 +1,35 @@
 package sourcebuild
 
-import "github.com/liyw0205/cfpanel/internal/cloudflareapi"
+import (
+	"bytes"
+	"encoding/json"
+
+	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
+)
 
 type QueueParams struct {
-	Name      string `json:"name"`
-	QueueName string `json:"queueName"`
+	Name          string `json:"name"`
+	QueueName     string `json:"queueName"`
+	DeliveryDelay *int   `json:"deliveryDelay,omitempty"`
+}
+
+func (queue *QueueParams) UnmarshalJSON(data []byte) error {
+	type plain QueueParams
+	var value plain
+	var fields map[string]json.RawMessage
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	if _, err := cloudflareapi.ParseWorkerQueueDelay(fields["deliveryDelay"]); err != nil {
+		return err
+	}
+	*queue = QueueParams(value)
+	return nil
 }
 
 func validQueues(queues []QueueParams, services []ServiceParams, assets *AssetsParams) bool {
@@ -19,7 +44,7 @@ func validQueues(queues []QueueParams, services []ServiceParams, assets *AssetsP
 		seen[assets.Binding] = true
 	}
 	for _, queue := range queues {
-		if seen[queue.Name] || !cloudflareapi.ValidWorkerBindingName(queue.Name) || !cloudflareapi.ValidWorkerQueueName(queue.QueueName) {
+		if seen[queue.Name] || !cloudflareapi.ValidWorkerBindingName(queue.Name) || !cloudflareapi.ValidWorkerQueueName(queue.QueueName) || !cloudflareapi.ValidWorkerQueueDelay(queue.DeliveryDelay) {
 			return false
 		}
 		seen[queue.Name] = true
@@ -54,7 +79,19 @@ func inspectQueues(value any) ([]QueueParams, []string, []string) {
 		if item == nil {
 			return nil, nil, []string{"queues.producers 每项必须为对象"}
 		}
+		queue := QueueParams{Name: stringValue(item["binding"]), QueueName: stringValue(item["queue"])}
 		for key, value := range item {
+			if key == "delivery_delay" {
+				raw, err := json.Marshal(value)
+				if err != nil {
+					return nil, nil, []string{"queues.producers.delivery_delay 无效"}
+				}
+				queue.DeliveryDelay, err = cloudflareapi.ParseWorkerQueueDelay(raw)
+				if err != nil {
+					return nil, nil, []string{"queues.producers.delivery_delay 须为0至86400的整数"}
+				}
+				continue
+			}
 			if key != "binding" && key != "queue" {
 				return nil, nil, []string{"queues.producers." + key + " 暂不支持自动载入"}
 			}
@@ -62,7 +99,7 @@ func inspectQueues(value any) ([]QueueParams, []string, []string) {
 				return nil, nil, []string{"queues.producers." + key + " 必须为字符串"}
 			}
 		}
-		queues = append(queues, QueueParams{Name: stringValue(item["binding"]), QueueName: stringValue(item["queue"])})
+		queues = append(queues, queue)
 	}
 	if !validQueues(queues, nil, nil) {
 		return nil, nil, []string{"队列绑定名称或队列名称无效，绑定不能重复，最多 100 项"}
