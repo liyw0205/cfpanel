@@ -81,6 +81,8 @@ type WorkerBindingIntent struct {
 	NamespaceID  string `json:"namespaceId,omitempty"`
 	ClassName    string `json:"className,omitempty"`
 	ScriptName   string `json:"scriptName,omitempty"`
+	QueueName    string `json:"queueName,omitempty"`
+	QueueID      string `json:"queueId,omitempty"`
 }
 
 func RecordPath(profileID, provider, name string) string {
@@ -114,10 +116,13 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if record.BuildSource != nil && len(record.BuildSource.Receipt.Params.Services) > 0 && record.Schema < 14 {
 		return Record{}, ErrRecord
 	}
+	if record.BuildSource != nil && len(record.BuildSource.Receipt.Params.Queues) > 0 && record.Schema < 19 {
+		return Record{}, ErrRecord
+	}
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 18) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 19) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -132,6 +137,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		}
 		assetBindings := 0
 		for _, binding := range record.Intent.Bindings {
+			if binding.Type == "queue" && record.Schema < 19 {
+				return Record{}, ErrRecord
+			}
 			if binding.Type == "durable_object_namespace" && record.Schema < 15 {
 				return Record{}, ErrRecord
 			}
@@ -186,6 +194,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && len(record.Update.DurableObjects) > 0 && record.Schema < 15 {
+		return Record{}, ErrRecord
+	}
+	if record.Update != nil && len(record.Update.Queues) > 0 && record.Schema < 19 {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && record.Update.LiveExports != nil && record.Schema < 17 {
@@ -630,6 +641,9 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 	if err := m.Client.VerifyWorkerServices(ctx, credential.Token, profile.AccountID, bindings); err != nil {
 		return Record{}, err
 	}
+	if err := m.Client.VerifyWorkerQueues(ctx, credential.Token, profile.AccountID, bindings); err != nil {
+		return Record{}, err
+	}
 	if err := m.Client.VerifyWorkerDurableObjects(ctx, credential.Token, profile.AccountID, name, bindings); err != nil {
 		return Record{}, err
 	}
@@ -662,10 +676,14 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 			}
 		}
 	}
-	hasResources, hasServices, hasDurableObjects := false, false, false
+	if err := m.Client.VerifyWorkerQueues(ctx, credential.Token, profile.AccountID, bindings); err != nil {
+		return Record{}, err
+	}
+	hasResources, hasServices, hasDurableObjects, hasQueues := false, false, false, false
 	for _, binding := range bindings {
 		hasResources = hasResources || cloudflareapi.IsWorkerResource(binding.Type)
 		hasServices = hasServices || binding.Type == "service"
+		hasQueues = hasQueues || binding.Type == "queue"
 		hasDurableObjects = hasDurableObjects || binding.Type == "durable_object_namespace"
 	}
 	var saved Record
@@ -711,6 +729,11 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 				return err
 			}
 		}
+		if hasQueues && m.BeforeWorkerQueues != nil {
+			if err := m.BeforeWorkerQueues(); err != nil {
+				return err
+			}
+		}
 		if hasDurableObjects && m.BeforeWorkerDO != nil {
 			if err := m.BeforeWorkerDO(); err != nil {
 				return err
@@ -742,6 +765,9 @@ func (m *Manager) createWorker(ctx context.Context, id, name, source, compatibil
 		if len(classes) > 0 {
 			saved.Schema = 16
 			saved.Intent.DurableObjectClasses = append([]cloudflareapi.WorkerDurableObjectClass(nil), classes...)
+		}
+		if hasQueues {
+			saved.Schema = max(saved.Schema, 19)
 		}
 		if assets != nil {
 			summary := cloudflareapi.SummarizeWorkerAssets(*assets)
@@ -919,6 +945,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
+		if record.Schema >= 19 && m.BeforeWorkerQueues != nil {
+			if err := m.BeforeWorkerQueues(); err != nil {
+				return err
+			}
+		}
 		next := *record
 		next.Revision++
 		next.UpdatedAt = time.Now().UTC()
@@ -973,6 +1004,15 @@ func intentVerifiable(intent *WorkerIntent) bool {
 }
 
 func (m *Manager) verifyCreatedWorkerCode(ctx context.Context, token, accountID, name string, intent *WorkerIntent) error {
+	queues := []cloudflareapi.UploadBinding{}
+	for _, binding := range intent.Bindings {
+		if binding.Type == "queue" {
+			queues = append(queues, cloudflareapi.UploadBinding{Name: binding.Name, Type: "queue", QueueName: binding.QueueName, QueueID: binding.QueueID})
+		}
+	}
+	if err := m.Client.VerifyWorkerQueues(ctx, token, accountID, queues); err != nil {
+		return err
+	}
 	if intent.BundleSHA256 != "" {
 		state, err := m.Client.ReadWorkerEditState(ctx, token, accountID, name)
 		if err != nil {
@@ -997,7 +1037,7 @@ func makeWorkerIntent(source, compatibilityDate string, flags []string, bindings
 	sourceHash := sha256.Sum256([]byte(source))
 	intent := WorkerIntent{SourceSHA256: fmt.Sprintf("%x", sourceHash), CompatibilityDate: compatibilityDate, CompatibilityFlags: append([]string(nil), flags...), Bindings: make([]WorkerBindingIntent, 0, len(bindings))}
 	for _, binding := range bindings {
-		item := WorkerBindingIntent{Name: binding.Name, Type: binding.Type, Resource: binding.Resource, Jurisdiction: binding.Jurisdiction, Service: binding.Service, Entrypoint: binding.Entrypoint, NamespaceID: binding.NamespaceID, ClassName: binding.ClassName, ScriptName: binding.ScriptName}
+		item := WorkerBindingIntent{Name: binding.Name, Type: binding.Type, Resource: binding.Resource, Jurisdiction: binding.Jurisdiction, Service: binding.Service, Entrypoint: binding.Entrypoint, NamespaceID: binding.NamespaceID, ClassName: binding.ClassName, ScriptName: binding.ScriptName, QueueName: binding.QueueName, QueueID: binding.QueueID}
 		if binding.Type == "plain_text" {
 			valueHash := sha256.Sum256([]byte(binding.Value))
 			item.ValueSHA256 = fmt.Sprintf("%x", valueHash)
@@ -1017,6 +1057,15 @@ func validIntentBindings(bindings []WorkerBindingIntent) bool {
 			return false
 		}
 		seen[binding.Name] = true
+		if binding.Type == "queue" {
+			if binding.ValueSHA256 != "" || binding.Resource != "" || binding.Jurisdiction != "" || binding.Service != "" || binding.Entrypoint != "" || binding.NamespaceID != "" || binding.ClassName != "" || binding.ScriptName != "" || !cloudflareapi.ValidWorkerQueueName(binding.QueueName) || !cloudflareapi.ValidAccountID(binding.QueueID) {
+				return false
+			}
+			continue
+		}
+		if binding.QueueName != "" || binding.QueueID != "" {
+			return false
+		}
 		if binding.Type == "durable_object_namespace" {
 			if binding.ValueSHA256 != "" || binding.Resource != "" || binding.Jurisdiction != "" || binding.Service != "" || binding.Entrypoint != "" || !cloudflareapi.ValidWorkerDurableObject(binding.NamespaceID, binding.ClassName, binding.ScriptName) {
 				return false
@@ -1086,6 +1135,9 @@ func workerMatchesIntent(worker cloudflareapi.Worker, intent *WorkerIntent) bool
 			return false
 		}
 		if expected.Type == "service" && (actual.Service != expected.Service || actual.Entrypoint != expected.Entrypoint || !actual.ServiceEditable) {
+			return false
+		}
+		if expected.Type == "queue" && (actual.QueueName != expected.QueueName || !actual.QueueEditable) {
 			return false
 		}
 		if expected.Type == "durable_object_namespace" && (actual.NamespaceID != expected.NamespaceID || actual.ClassName != expected.ClassName || actual.ScriptName != expected.ScriptName || !actual.DurableObjectEditable) {

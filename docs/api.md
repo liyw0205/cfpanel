@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.59.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.60.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -207,7 +207,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/refresh` | `{ "automatic": false }`；只读核验近期部署及未决回滚，返回 `202 Task`，不重发回滚 |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/rollback` | `confirmName`、本机 `revision`、最新部署 `fingerprint`、`targetVersionId`、可选 `confirmSecrets`。目标须来自近期部署且不是当前单版本 100% 部署；返回 `202 Task`。首次不得强制，只有此前收到同目标 Secret 不兼容拒绝后才接受 `confirmSecrets: true` |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/acknowledge` | `confirmName`、本机 `revision`、最新部署 `fingerprint`；仅接受当前同身份 Worker 的部署，解除未决回滚锁，不调用部署写接口 |
-| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组、可选 `resources` 资源绑定变更数组、`services` 服务绑定变更数组、`compatibility` 兼容配置及 `scriptSettings` 脚本设置；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
+| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组、可选 `resources` 资源绑定变更数组、`services` 服务绑定变更数组、`queues` 队列生产者绑定变更数组、`compatibility` 兼容配置及 `scriptSettings` 脚本设置；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
 | `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
@@ -326,6 +326,14 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 `queue` 保留 `queue_id`、`queue_name`、区域、创建/修改时间、已知投递 `settings`、`producers`/`consumers` 及可选总数。消费者仅返回已知的身份、类型、目标、死信队列和设置，不转发未知扩展字段。缺失总数不是零，详情关联可能部分返回；列表中缺失/重复身份、错误分页或未读完整均失败。
 
 需要登录；复用所选平台的有效 Token 并核实响应时账号/凭据身份未变，需要 Queues 读取权限。不支持 POST/PUT/DELETE，不创建任务、不读取或消费消息、不改变 Token。
+
+Worker 新建的 `bindings` 支持 `{ "name": "JOBS", "type": "queue", "queueName": "jobs", "queueId": "32位队列ID" }`，不得携带普通变量值、资源、服务或 DO 字段。Worker 更新通过 `queues` 数组添加或更换：`{ "name": "JOBS", "action": "set", "queueName": "jobs", "queueId": "32位队列ID" }`；解除只提交 `{ "name": "JOBS", "action": "delete" }`。各类绑定名称不能重复，更新变更合计最多100项，未提交的绑定严格继承。`worker.bindings` 返回安全的 `queueName` 和 `queueEditable`，扩展字段保持只读。
+
+上传前按所选 ID 核实当前账号及队列名称，云端仅使用官方 `queue_name`，不发送本机核验 ID。绑定随 Worker 部署生效，不删除队列或消息。需要当前 Workers 有效 Token 的 Workers 编辑及 Queues 读取权限；队列改名、身份不符或扩展绑定修改为 `422 worker_queue_invalid`，任务内失败归应用日志。代码或其他配置更新未修改队列时，不增加队列查询权限要求。
+
+创建幂等身份包含队列名称与 ID；首次保存队列变更或带队列默认值的构建来源升级 config38 / Worker19。`update.queues` 保存非敏感的明确意图，写前快照、strict inherit 和 active/latest 守卫保持。成功前核对部署、完整设置及队列身份；未知只读恢复也重新核对 ID，不自动重放。配置备份不包含消息，旧格式备份携带新状态拒绝。
+
+源码构建 `params.queues` 为 `{ name, queueName }` 数组，从所选 Wrangler 环境的 `queues.producers` 中 `binding`/`queue` 识别，命名环境不继承顶层。生产者未知字段阻止自动载入，消费者配置列入 review。默认值不参与代码摘要、不代表线上绑定；前端明确勾选后转换为上述 Worker 参数，并从当前账号列表取得核验 ID。服务、队列及 Assets 名称冲突拒绝整套载入。不包含队列自身写入或消费者管理。
 
 ### Worker 监控
 

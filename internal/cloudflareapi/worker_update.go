@@ -37,6 +37,7 @@ type WorkerUpdateInput struct {
 	Bindings             []WorkerBindingChange       `json:"bindings"`
 	Resources            []WorkerResourceChange      `json:"resources,omitempty"`
 	Services             []WorkerServiceChange       `json:"services,omitempty"`
+	Queues               []WorkerQueueChange         `json:"queues,omitempty"`
 	DurableObjects       []WorkerDurableObjectChange `json:"durableObjects,omitempty"`
 	DurableObjectClasses []WorkerDurableObjectClass  `json:"durableObjectClasses,omitempty"`
 	Assets               *WorkerAssets               `json:"assets,omitempty"`
@@ -95,7 +96,7 @@ type WorkerUpdatePlan struct {
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
-	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && len(input.Services) == 0 && len(input.DurableObjects) == 0 && len(input.DurableObjectClasses) == 0 && input.Assets == nil && input.Compatibility == nil && input.ScriptSettings == nil || len(input.Bindings)+len(input.Resources)+len(input.Services)+len(input.DurableObjects)+len(input.DurableObjectClasses) > 100 {
+	if input.Source == nil && input.Bundle == nil && len(input.Bindings) == 0 && len(input.Resources) == 0 && len(input.Services) == 0 && len(input.Queues) == 0 && len(input.DurableObjects) == 0 && len(input.DurableObjectClasses) == 0 && input.Assets == nil && input.Compatibility == nil && input.ScriptSettings == nil || len(input.Bindings)+len(input.Resources)+len(input.Services)+len(input.Queues)+len(input.DurableObjects)+len(input.DurableObjectClasses) > 100 {
 		return errors.New("请填写要更新的代码或配置")
 	}
 	if input.Compatibility != nil && validateWorkerCompatibility(input.Compatibility.Date, input.Compatibility.Flags) != nil {
@@ -204,6 +205,19 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 			}
 		} else if change.Action != "delete" || change.Service != "" || change.Entrypoint != "" {
 			return ErrWorkerService
+		}
+	}
+	for _, change := range input.Queues {
+		if !ValidWorkerBindingName(change.Name) || seen[change.Name] {
+			return ErrWorkerQueue
+		}
+		seen[change.Name] = true
+		if change.Action == "set" {
+			if !ValidWorkerQueueName(change.QueueName) || !ValidAccountID(change.QueueID) {
+				return ErrWorkerQueue
+			}
+		} else if change.Action != "delete" || change.QueueName != "" || change.QueueID != "" {
+			return ErrWorkerQueue
 		}
 	}
 	for _, change := range input.DurableObjects {
@@ -628,6 +642,17 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		serviceChanges[change.Name] = change
 	}
 	durableObjectChanges := map[string]WorkerDurableObjectChange{}
+	queueChanges := map[string]WorkerQueueChange{}
+	for _, change := range input.Queues {
+		if previous := bindings[change.Name]; previous != nil {
+			if !EditableWorkerQueue(previous) {
+				return WorkerUpdatePlan{}, ErrWorkerQueue
+			}
+		} else if change.Action == "delete" {
+			return WorkerUpdatePlan{}, ErrWorkerUpdateChanged
+		}
+		queueChanges[change.Name] = change
+	}
 	for _, change := range input.DurableObjects {
 		if previous := bindings[change.Name]; previous != nil {
 			if !EditableWorkerDurableObject(previous) {
@@ -697,6 +722,11 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			names = append(names, name)
 		}
 	}
+	for name := range queueChanges {
+		if bindings[name] == nil {
+			names = append(names, name)
+		}
+	}
 	for name := range newClasses {
 		names = append(names, name)
 	}
@@ -718,6 +748,13 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 			// The API resolves this read-only identifier from class/script; verify the selected namespace too.
 			binding = uploadBindingMetadata(durableObjectUpload(change))
 			binding["namespace_id"] = change.NamespaceID
+			expectedBindings[name], _ = json.Marshal(binding)
+		} else if change, ok := queueChanges[name]; ok {
+			if change.Action == "delete" {
+				continue
+			}
+			binding := uploadBindingMetadata(UploadBinding{Name: name, Type: "queue", QueueName: change.QueueName, QueueID: change.QueueID})
+			uploadBindings = append(uploadBindings, binding)
 			expectedBindings[name], _ = json.Marshal(binding)
 		} else if change, ok := serviceChanges[name]; ok {
 			if change.Action == "delete" {

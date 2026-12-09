@@ -118,6 +118,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeBuildSource = func() error { return a.upgradeSchema(26) }
 	a.Apps.BeforeBuildAssets = func() error { return a.upgradeSchema(27) }
 	a.Apps.BeforeBuildServices = func() error { return a.upgradeSchema(33) }
+	a.Apps.BeforeBuildQueues = func() error { return a.upgradeSchema(38) }
 	a.Apps.BeforeWrite = a.UpgradeAppsSchema
 	a.Apps.BeforeTokenWrite = func() error { return a.upgradeSchema(20) }
 	a.Apps.BeforeGlobalWrite = a.Accounts.HasAnyPendingDNSWrites
@@ -127,6 +128,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeWorkerBundle = func() error { return a.upgradeSchema(7) }
 	a.Apps.BeforeWorkerResources = func() error { return a.upgradeSchema(8) }
 	a.Apps.BeforeWorkerServices = func() error { return a.upgradeSchema(32) }
+	a.Apps.BeforeWorkerQueues = func() error { return a.upgradeSchema(38) }
 	a.Apps.BeforeWorkerDO = func() error { return a.upgradeSchema(34) }
 	a.Apps.BeforeWorkerClasses = func() error { return a.upgradeSchema(35) }
 	a.Apps.BeforeWorkerLiveExports = func() error { return a.upgradeSchema(36) }

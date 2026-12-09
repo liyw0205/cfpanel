@@ -277,6 +277,8 @@ func uploadBindingMetadata(binding UploadBinding) map[string]string {
 		if binding.ScriptName != "" {
 			value["script_name"] = binding.ScriptName
 		}
+	case "queue":
+		value["queue_name"] = binding.QueueName
 	case "service":
 		value["service"] = binding.Service
 		if binding.Entrypoint != "" {
@@ -298,6 +300,12 @@ func uploadBindingMetadata(binding UploadBinding) map[string]string {
 }
 
 func validUploadBinding(binding UploadBinding) bool {
+	if binding.Type == "queue" {
+		return binding.Value == "" && binding.Resource == "" && binding.Jurisdiction == "" && binding.Service == "" && binding.Entrypoint == "" && binding.NamespaceID == "" && binding.ClassName == "" && binding.ScriptName == "" && ValidWorkerQueueName(binding.QueueName) && ValidAccountID(binding.QueueID)
+	}
+	if binding.QueueName != "" || binding.QueueID != "" {
+		return false
+	}
 	if binding.Type == "durable_object_namespace" {
 		return binding.Value == "" && binding.Resource == "" && binding.Jurisdiction == "" && binding.Service == "" && binding.Entrypoint == "" && ValidWorkerDurableObject(binding.NamespaceID, binding.ClassName, binding.ScriptName)
 	}

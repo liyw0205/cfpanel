@@ -1,5 +1,6 @@
 import { workerServiceHistoryDraft } from './workerServices.mjs'
 import { workerDurableObjectHistoryDraft } from './workerDurableObjects.mjs'
+import { workerQueueHistoryDraft } from './workerQueues.mjs'
 
 export function workerCompatibilityError(value) {
   if (!value || typeof value.date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(value.date)) return '请选择有效的兼容日期'
@@ -81,7 +82,7 @@ export function createWorkerHistoryDraft(current, settings) {
   for (const binding of historical.values()) {
     const existing = online.get(binding.name)
     if (binding.type === 'plain_text' && !existing) bindings.push({ name: binding.name, type: 'plain_text', action: 'set', value: binding.text, existing: false })
-    else if (!['service', 'durable_object_namespace'].includes(binding.type) && (!existing || existing.type !== binding.type)) skipped.add(binding.name)
+    else if (!['service', 'durable_object_namespace', 'queue'].includes(binding.type) && (!existing || existing.type !== binding.type)) skipped.add(binding.name)
   }
   if (bindings.filter(row => row.action !== 'keep').length > 100) invalid()
   const scriptSettings = historyScriptSettings(settings, skipped)
@@ -89,6 +90,8 @@ export function createWorkerHistoryDraft(current, settings) {
   for (const name of services.skipped) skipped.add(name)
   const durableObjects = workerDurableObjectHistoryDraft(current, settings.bindings)
   for (const name of durableObjects.skipped) skipped.add(name)
-  if (bindings.filter(row => row.action !== 'keep').length + services.rows.filter(row => row.action !== 'keep').length + durableObjects.rows.filter(row => row.action !== 'keep').length > 100) invalid()
-  return { bindings, services: services.rows, durableObjects: durableObjects.rows, compatibility: { date: compatibility.date, flags: [...compatibility.flags] }, scriptSettings, skipped: [...skipped] }
+  const queues = workerQueueHistoryDraft(current, settings.bindings)
+  for (const name of queues.skipped) skipped.add(name)
+  if (bindings.filter(row => row.action !== 'keep').length + services.rows.filter(row => row.action !== 'keep').length + durableObjects.rows.filter(row => row.action !== 'keep').length + queues.rows.filter(row => row.action !== 'keep').length > 100) invalid()
+  return { bindings, services: services.rows, durableObjects: durableObjects.rows, queues: queues.rows, compatibility: { date: compatibility.date, flags: [...compatibility.flags] }, scriptSettings, skipped: [...skipped] }
 }

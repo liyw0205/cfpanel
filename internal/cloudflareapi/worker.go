@@ -38,6 +38,8 @@ type WorkerBinding struct {
 	Service               string          `json:"service,omitempty"`
 	Entrypoint            string          `json:"entrypoint,omitempty"`
 	ServiceEditable       bool            `json:"serviceEditable,omitempty"`
+	QueueName             string          `json:"queueName,omitempty"`
+	QueueEditable         bool            `json:"queueEditable,omitempty"`
 	NamespaceID           string          `json:"namespaceId,omitempty"`
 	ClassName             string          `json:"className,omitempty"`
 	ScriptName            string          `json:"scriptName,omitempty"`
@@ -96,6 +98,8 @@ type UploadBinding struct {
 	NamespaceID  string `json:"namespaceId,omitempty"`
 	ClassName    string `json:"className,omitempty"`
 	ScriptName   string `json:"scriptName,omitempty"`
+	QueueName    string `json:"queueName,omitempty"`
+	QueueID      string `json:"queueId,omitempty"`
 }
 
 const MaxWorkerSourceSize = 16 << 20
@@ -332,6 +336,7 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 			Entrypoint    string          `json:"entrypoint"`
 			ClassName     string          `json:"class_name"`
 			ScriptName    string          `json:"script_name"`
+			QueueName     string          `json:"queue_name"`
 		}
 		if json.Unmarshal(raw, &binding) != nil || binding.Name == "" || binding.Type == "" || seen[binding.Name] {
 			return Worker{}, &Error{Status: 200}
@@ -370,6 +375,12 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 			if view.Jurisdiction != "" {
 				fingerprintBinding["jurisdiction"] = view.Jurisdiction
 			}
+		case "queue":
+			if ValidWorkerQueueName(binding.QueueName) {
+				view.QueueName = binding.QueueName
+				fingerprintBinding["queue_name"] = binding.QueueName
+			}
+			view.QueueEditable = EditableWorkerQueue(raw)
 		case "service":
 			if ValidWorkerService(binding.Service, binding.Entrypoint) {
 				view.Service, view.Entrypoint = binding.Service, binding.Entrypoint

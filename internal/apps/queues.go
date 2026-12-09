@@ -12,6 +12,16 @@ type QueuesSnapshot struct {
 	CheckedAt time.Time             `json:"checkedAt"`
 }
 
+func queueUploads(changes []cloudflareapi.WorkerQueueChange) []cloudflareapi.UploadBinding {
+	bindings := []cloudflareapi.UploadBinding{}
+	for _, change := range changes {
+		if change.Action == "set" {
+			bindings = append(bindings, cloudflareapi.UploadBinding{Name: change.Name, Type: "queue", QueueName: change.QueueName, QueueID: change.QueueID})
+		}
+	}
+	return bindings
+}
+
 func (m *Manager) ReadQueues(ctx context.Context, id, provider, queueID string) (QueuesSnapshot, error) {
 	if provider == "" {
 		provider = "workers"

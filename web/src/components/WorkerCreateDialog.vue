@@ -8,9 +8,11 @@ import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
-import type { WorkerBundle, WorkerResourceRow, WorkerAssets, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass } from '../appTypes'
+import type { WorkerBundle, WorkerResourceRow, WorkerAssets, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
+import WorkerQueueBindings from './WorkerQueueBindings.vue'
+import { workerQueueChanges } from '../workerQueues.mjs'
 import WorkerDurableObjectBindings from './WorkerDurableObjectBindings.vue'
 import WorkerDurableObjectClasses from './WorkerDurableObjectClasses.vue'
 import { workerDurableObjectClasses } from '../workerDurableObjectClasses.mjs'
@@ -37,12 +39,14 @@ watch(sourceMode, () => { buildReceipt.value = undefined }, { flush: 'sync' })
 const resources = ref<WorkerResourceRow[]>([]), resourcesValid = ref(true)
 const resourcesBusy = ref(false)
 const services = ref<WorkerServiceRow[]>([]), servicesValid = ref(true)
+const queues = ref<WorkerQueueRow[]>([]), queuesValid = ref(true)
+const queueReserved = computed(() => [...bindings.value, ...resources.value, ...services.value, ...durableObjects.value, ...classes.value].map(row => row.name.trim()).concat(assets.value?.binding || '').filter(Boolean))
 const durableObjects = ref<WorkerDurableObjectRow[]>([]), durableObjectsValid = ref(true)
 const classes = ref<WorkerDurableObjectClass[]>([]), classesValid = ref(true)
-const otherBindingNames = computed(() => [...bindings.value, ...resources.value, ...services.value].map(row => row.name.trim()).concat(assets.value?.binding || '').filter(Boolean))
+const otherBindingNames = computed(() => [...bindings.value, ...resources.value, ...services.value, ...queues.value].map(row => row.name.trim()).concat(assets.value?.binding || '').filter(Boolean))
 const durableObjectReserved = computed(() => [...otherBindingNames.value, ...classes.value.map(row => row.name.trim()).filter(Boolean)])
 const classReserved = computed(() => [...otherBindingNames.value, ...durableObjects.value.map(row => row.name.trim()).filter(Boolean)])
-const bindingCount = computed(() => bindings.value.length + resources.value.length + services.value.length + durableObjects.value.length + (assets.value?.binding ? 1 : 0))
+const bindingCount = computed(() => bindings.value.length + resources.value.length + services.value.length + queues.value.length + durableObjects.value.length + (assets.value?.binding ? 1 : 0))
 const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(true)
 const sourceValid = computed(() => sourceMode.value === 'source' ? !!source.value.trim() : !validateBundle(bundle.value))
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
@@ -60,11 +64,12 @@ async function loadFile(event: Event) {
 }
 
 function addBinding() { bindings.value.push({ name: '', type: 'plain_text', value: '' }) }
-function acceptBuild(result: SourceBuildResult, includeServices = false) {
+function acceptBuild(result: SourceBuildResult, includeServices = false, includeQueues = false) {
   try {
-    const draft = workerSourceDraft(result, includeServices, { services: services.value, bindings: [...bindings.value, ...resources.value, ...classes.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' }))], assetsBinding: assets.value?.binding })
+    const draft = workerSourceDraft(result, includeServices, { services: services.value, queues: queues.value, bindings: [...bindings.value, ...resources.value, ...classes.value.map(row => ({ ...row, type: 'durable_object_namespace' })), ...durableObjects.value.map(row => ({ ...row, type: 'durable_object_namespace' }))], assetsBinding: assets.value?.binding }, includeQueues)
     bundle.value = draft.bundle
     services.value = draft.services
+    queues.value = draft.queues
     if (draft.assets) assets.value = draft.assets
     buildReceipt.value = draft.receipt
     compatibilityDate.value = draft.receipt.params.compatibilityDate
@@ -74,7 +79,7 @@ function acceptBuild(result: SourceBuildResult, includeServices = false) {
 function close() { if (!busy.value) emit('close') }
 
 async function submit() {
-  if (busy.value || !resourcesValid.value || !servicesValid.value || !durableObjectsValid.value || !classesValid.value || !assetsValid.value) return
+  if (busy.value || !resourcesValid.value || !servicesValid.value || !queuesValid.value || !durableObjectsValid.value || !classesValid.value || !assetsValid.value) return
   submitting.value = true
   error.value = ''
   const body = {
@@ -82,7 +87,7 @@ async function submit() {
     ...(sourceMode.value === 'bundle' ? { bundle: bundle.value, sourceBuildId: buildReceipt.value?.buildId } : { source: source.value }),
     compatibilityDate: compatibilityDate.value,
     compatibilityFlags: flags.value.split(',').map(value => value.trim()).filter(Boolean),
-    bindings: [...bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })), ...resources.value.map(row=>({name:row.name.trim(),type:row.type,resource:row.resource,jurisdiction:row.jurisdiction})), ...workerServiceChanges(services.value).map(({ action, ...binding }) => ({ ...binding, type: 'service' })), ...workerDurableObjectChanges(durableObjects.value).map(({ action, ...binding }) => ({ ...binding, type: 'durable_object_namespace' }))],
+    bindings: [...bindings.value.map(binding => ({ ...binding, name: binding.name.trim() })), ...resources.value.map(row=>({name:row.name.trim(),type:row.type,resource:row.resource,jurisdiction:row.jurisdiction})), ...workerServiceChanges(services.value).map(({ action, ...binding }) => ({ ...binding, type: 'service' })), ...workerQueueChanges(queues.value).map(({ action, ...binding }) => ({ ...binding, type: 'queue' })), ...workerDurableObjectChanges(durableObjects.value).map(({ action, ...binding }) => ({ ...binding, type: 'durable_object_namespace' }))],
     ...(assets.value ? { assets: assets.value } : {}),
     ...(classes.value.length ? { durableObjectClasses: workerDurableObjectClasses(classes.value) } : {}),
   }
@@ -153,9 +158,10 @@ onUnmounted(() => { for (const binding of bindings.value) binding.value = ''; as
       <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
       <WorkerResourceBindings v-model="resources" :account-id="accountId" :tasks="tasks" :disabled="busy" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
       <WorkerServiceBindings v-model="services" :account-id="accountId" :disabled="busy" @valid="servicesValid = $event"/>
+      <WorkerQueueBindings v-model="queues" :account-id="accountId" :reserved="queueReserved" :disabled="busy" @valid="queuesValid = $event"/>
       <WorkerDurableObjectBindings v-model="durableObjects" :account-id="accountId" :worker-name="name.trim()" :reserved="durableObjectReserved" :disabled="busy" @valid="durableObjectsValid = $event"/>
       <WorkerDurableObjectClasses v-model="classes" :reserved="classReserved" :binding-count="bindingCount" :disabled="busy" @valid="classesValid = $event"/>
-      <div class="form-actions"><button class="primary" :disabled="busy || !resourcesValid || !servicesValid || !durableObjectsValid || !classesValid || !assetsValid || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
+      <div class="form-actions"><button class="primary" :disabled="busy || !resourcesValid || !servicesValid || !queuesValid || !durableObjectsValid || !classesValid || !assetsValid || !name.trim() || confirmName !== name.trim() || !sourceValid"><ShieldCheck :size="18"/>创建并部署</button></div>
     </fieldset></form>
   </EditorDialog>
 </template>

@@ -35,6 +35,7 @@ type WorkerUpdateState struct {
 	Resources          []cloudflareapi.WorkerResourceChange      `json:"resources,omitempty"`
 	Assets             *cloudflareapi.WorkerAssetsSummary        `json:"assets,omitempty"`
 	DurableObjects     []cloudflareapi.WorkerDurableObjectChange `json:"durableObjects,omitempty"`
+	Queues             []cloudflareapi.WorkerQueueChange         `json:"queues,omitempty"`
 	LiveExports        *WorkerLiveExportsState                   `json:"liveExports,omitempty"`
 }
 
@@ -43,6 +44,9 @@ func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
 }
 
 func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if len(update.Queues) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{Queues: update.Queues}) != nil {
+		return false
+	}
 	if !validWorkerLiveExportsState(update.LiveExports) || update.LiveExports != nil && (update.LiveExports.Reconciliation != nil) != update.UploadAccepted {
 		return false
 	}
@@ -199,6 +203,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := m.Client.VerifyWorkerServices(ctx, credential.Token, profile.AccountID, serviceUploads(request.Services)); err != nil {
 		return *record, err
 	}
+	if err := m.Client.VerifyWorkerQueues(ctx, credential.Token, profile.AccountID, queueUploads(request.Queues)); err != nil {
+		return *record, err
+	}
 	if err := m.Client.VerifyWorkerDurableObjects(ctx, credential.Token, profile.AccountID, name, durableObjectUploads(request.DurableObjects)); err != nil {
 		return *record, err
 	}
@@ -256,9 +263,15 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err := run.Phase("updating_worker", false); err != nil {
 		return *record, err
 	}
+	if err := m.Client.VerifyWorkerQueues(ctx, credential.Token, profile.AccountID, queueUploads(request.Queues)); err != nil {
+		return *record, err
+	}
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 4), "deploying", run.ID()
 	if len(request.Services) > 0 {
 		record.Schema = max(record.Schema, 13)
+	}
+	if len(request.Queues) > 0 {
+		record.Schema = max(record.Schema, 19)
 	}
 	if len(request.DurableObjects) > 0 {
 		record.Schema = max(record.Schema, 15)
@@ -285,6 +298,7 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		Resources:      request.Resources,
 		Assets:         plan.Assets,
 		DurableObjects: request.DurableObjects,
+		Queues:         request.Queues,
 		LiveExports:    liveExports,
 	}
 	if err := m.saveWorkerOutcome(record, credential); err != nil {
@@ -340,6 +354,9 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 		if err := m.verifyWorkerUpdateNamespaces(ctx, credential.Token, record.AccountID, state.Worker, update.LiveExports, false); err != nil {
 			return nil, err
 		}
+	}
+	if err := m.Client.VerifyWorkerQueues(ctx, credential.Token, record.AccountID, queueUploads(update.Queues)); err != nil {
+		return nil, err
 	}
 	next := *record
 	nextUpdate := *update

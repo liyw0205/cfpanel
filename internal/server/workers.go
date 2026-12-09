@@ -83,6 +83,9 @@ func (s *Server) createWorkerAPI(w http.ResponseWriter, r *http.Request, id stri
 			item["service"] = binding.Service
 			item["entrypoint"] = binding.Entrypoint
 		}
+		if binding.Type == "queue" {
+			item["queueName"], item["queueId"] = binding.QueueName, binding.QueueID
+		}
 		if binding.Type == "durable_object_namespace" {
 			item["namespaceId"] = binding.NamespaceID
 			item["className"] = binding.ClassName

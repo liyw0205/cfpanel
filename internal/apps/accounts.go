@@ -61,6 +61,7 @@ type Manager struct {
 	BeforeWorkerBundle      func() error
 	BeforeWorkerResources   func() error
 	BeforeWorkerServices    func() error
+	BeforeWorkerQueues      func() error
 	BeforeWorkerDO          func() error
 	BeforeWorkerClasses     func() error
 	BeforeWorkerLiveExports func() error
@@ -88,6 +89,7 @@ type Manager struct {
 	BeforeBuildSource       func() error
 	BeforeBuildAssets       func() error
 	BeforeBuildServices     func() error
+	BeforeBuildQueues       func() error
 	ResolveBuild            func(string) (sourcebuild.Result, error)
 	mu                      sync.Mutex
 	cache                   map[string]Snapshot
