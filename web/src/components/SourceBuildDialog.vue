@@ -200,10 +200,10 @@ onUnmounted(() => { disposed = true; controller.abort(); buildSecrets.value = []
         <p class="meta">{{ result.bundle ? `${result.bundle.modules.length} 个模块 · ${result.bundle.mainModule}` : `${result.artifact?.files.length} 个产物文件` }}</p>
         <p v-if="result.assets" class="meta">{{ result.assets.artifact.files.length }} 个静态资源文件 · {{ result.assets.binding || '无代码绑定' }}</p>
         <p class="meta mono">SHA256 {{ result.receipt.artifactSha256 }}</p>
-        <div v-if="target === 'workers' && result.receipt.params.services?.length" class="form-stack">
+        <div v-if="result.receipt.params.services?.length" class="form-stack">
           <h3 class="subsection-title">源码服务绑定</h3>
           <p v-for="item in result.receipt.params.services" :key="item.name" class="meta">{{ item.name }} → {{ item.service }}{{ item.entrypoint ? ` / ${item.entrypoint}` : '' }}</p>
-          <label class="check-label"><input v-model="includeServices" type="checkbox" :disabled="busy"/>同时载入服务绑定配置</label>
+          <label v-if="target === 'workers'" class="check-label"><input v-model="includeServices" type="checkbox" :disabled="busy"/>同时载入服务绑定配置</label>
         </div>
         <div v-if="target === 'workers' && result.receipt.params.queues?.length" class="form-stack">
           <h3 class="subsection-title">源码队列绑定</h3>

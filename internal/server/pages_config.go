@@ -70,7 +70,7 @@ func (s *Server) pagesConfigAPI(w http.ResponseWriter, r *http.Request, parts []
 	for _, item := range body.Variables {
 		variables = append(variables, map[string]string{"name": item.Name, "type": item.Type, "action": item.Action})
 	}
-	params := map[string]any{"name": name, "environment": body.Environment, "revision": body.Revision, "variables": variables, "resources": body.Resources}
+	params := map[string]any{"name": name, "environment": body.Environment, "revision": body.Revision, "variables": variables, "resources": body.Resources, "services": body.Services}
 	if body.Build != nil {
 		data, _ := json.Marshal(body.Build)
 		params["buildFingerprint"] = fmt.Sprintf("%x", sha256.Sum256(data))

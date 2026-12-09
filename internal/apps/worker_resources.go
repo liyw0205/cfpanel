@@ -95,8 +95,19 @@ func (m *Manager) ListWorkerDurableObjects(ctx context.Context, id string) ([]cl
 	return items, nil
 }
 
-func (m *Manager) ListWorkerServices(ctx context.Context, id string) ([]cloudflareapi.Application, error) {
-	profile, credential, err := m.workerCredential(id)
+func (m *Manager) ListWorkerServices(ctx context.Context, id string, provider ...string) ([]cloudflareapi.Application, error) {
+	service := "workers"
+	if len(provider) > 0 && provider[0] != "" {
+		service = provider[0]
+	}
+	if !cloudflareapi.ValidProvider(service) {
+		return nil, ErrInput
+	}
+	readCredential := m.workerCredential
+	if service == "pages" {
+		readCredential = m.pagesCredential
+	}
+	profile, credential, err := readCredential(id)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +117,7 @@ func (m *Manager) ListWorkerServices(ctx context.Context, id string) ([]cloudfla
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	currentProfile, current, _, _, err := m.resolve(id)
+	currentProfile, current, _, _, err := m.resolveFor(id, service)
 	if err != nil {
 		return nil, err
 	}

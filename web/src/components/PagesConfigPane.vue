@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Check, Plus, RefreshCw, Save, Trash2 } from '@lucide/vue'
+import { Check, FileInput, Plus, RefreshCw, Save, Trash2 } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
-import { createPagesConfigDraft, pagesConfigChange, validatePagesConfigDraft } from '../pagesConfig.mjs'
+import { createPagesConfigDraft, pagesConfigChange, pagesServiceSourceDraft, validatePagesConfigDraft } from '../pagesConfig.mjs'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
+import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import type { PagesConfigDraft, PagesSnapshot } from '../appTypes'
 import type { Task } from '../types'
 
@@ -15,18 +16,21 @@ const snapshot = ref<PagesSnapshot>(), environment = ref('preview'), drafts = re
 const reading = ref(false), submitting = ref(false), pending = ref(false), failed = ref(false), taskId = ref('')
 const confirmation = ref(''), accepting = ref(false), acknowledged = ref(false), saved = ref(false)
 const resourcesValid = ref(true)
+const servicesValid = ref(true), sourceLoaded = ref(false), sourceError = ref('')
 const resourcesBusy = ref(false)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/pages/${encodeURIComponent(props.projectName)}`
 const busy = computed(() => !!props.maintenance || reading.value || submitting.value || pending.value || resourcesBusy.value)
 const record = computed(() => snapshot.value?.record), unresolved = computed(() => record.value?.pagesConfigIntent)
 const env = computed(() => snapshot.value?.project?.environments[environment.value]), draft = computed(() => drafts.value[environment.value])
 const editable = computed(() => record.value && ['ready', 'failed'].includes(record.value.status || '') && !record.value.pagesDomainIntent && !record.value.pagesDeleteIntent && !unresolved.value)
-const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.value) || (!resourcesValid.value ? '请读取并选择当前账号的有效资源' : '') : '正在读取配置')
+const source = computed(() => record.value?.buildSource)
+const sourceServices = computed(() => source.value?.receipt.params.services || [])
+const validation = computed(() => draft.value ? validatePagesConfigDraft(draft.value) || (!resourcesValid.value ? '请读取并选择当前账号的有效资源' : '') || (!servicesValid.value ? '请读取并选择当前账号的目标 Worker' : '') : '正在读取配置')
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
 let disposed = false
 const finished = new Set<string>(), controller = new AbortController()
 watch(() => reading.value || submitting.value || pending.value || resourcesBusy.value, value => emit('busy', value), { immediate: true })
-watch(environment, () => { confirmation.value = ''; accepting.value = false; acknowledged.value = false })
+watch(environment, () => { confirmation.value = ''; accepting.value = false; acknowledged.value = false; sourceLoaded.value = false; sourceError.value = '' })
 
 async function load() {
   reading.value = true
@@ -35,6 +39,7 @@ async function load() {
     if (disposed) return
     snapshot.value = { ...result, project: result.project || snapshot.value?.project }
     if (result.project) {
+      sourceLoaded.value = false; sourceError.value = ''
       for (const [key, value] of Object.entries(result.project.environments)) drafts.value[key] = createPagesConfigDraft(value)
     }
   } catch (cause) { if (!disposed) { failed.value = true; reportError(cause) } }
@@ -68,6 +73,14 @@ async function start(action: 'save' | 'refresh' | 'acknowledge', automatic = fal
 function add() {
   draft.value.variables.push({ name: '', type: env.value?.wranglerManaged ? 'secret_text' : 'plain_text', value: '', action: 'set', existing: false, editable: true })
 }
+function loadSourceServices() {
+  if (busy.value || !editable.value || !source.value || !env.value || !draft.value) return
+  sourceError.value = ''
+  try {
+    drafts.value[environment.value] = pagesServiceSourceDraft(draft.value, env.value, source.value, environment.value)
+    sourceLoaded.value = true; confirmation.value = ''; saved.value = false
+  } catch (cause) { sourceError.value = cause instanceof Error ? cause.message : '源码服务配置未载入' }
+}
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) void finish(result) })
 onMounted(async () => { await load(); if (snapshot.value?.cacheMiss) void start('refresh', true) })
 onUnmounted(() => { disposed = true; controller.abort(); for (const value of Object.values(drafts.value)) for (const row of value.variables) row.value = ''; emit('busy', false) })
@@ -99,6 +112,14 @@ onUnmounted(() => { disposed = true; controller.abort(); for (const value of Obj
       </div>
       <p v-if="!draft.variables.length" class="meta">没有环境变量</p>
       <WorkerResourceBindings v-model="draft.resources" :account-id="accountId" :tasks="tasks" provider="pages" :disabled="busy || !editable || env.wranglerManaged" @valid="resourcesValid = $event" @busy="resourcesBusy = $event" @changed="(task, message) => emit('changed', task, message)"/>
+      <div v-if="sourceServices.length" class="form-stack">
+        <div class="section-title"><h3 class="subsection-title">源码服务配置</h3><button type="button" class="quiet" :disabled="busy || !editable || env.wranglerManaged || source?.environment !== environment" @click="loadSourceServices"><FileInput :size="17"/>载入源码服务草稿</button></div>
+        <p class="meta">{{ source?.environment === 'production' ? '生产' : '预览' }} · {{ source?.receipt.params.config || '默认配置' }} / {{ source?.receipt.params.environment || '默认' }}</p>
+        <p v-for="item in sourceServices" :key="item.name" class="meta mono">{{ item.name }} → {{ item.service }}{{ item.entrypoint ? ` / ${item.entrypoint}` : '' }}</p>
+        <p v-if="sourceError" class="notice" role="status">{{ sourceError }}</p>
+        <p v-else-if="sourceLoaded" class="meta" role="status">源码服务草稿已载入，尚未保存。</p>
+      </div>
+      <WorkerServiceBindings v-model="draft.services" :account-id="accountId" provider="pages" :disabled="busy || !editable || env.wranglerManaged" @valid="servicesValid = $event"/>
       <label>输入完整项目名称确认保存<input v-model="confirmation" :placeholder="projectName" autocomplete="off" spellcheck="false"/></label>
       <div class="form-actions"><button class="primary" :disabled="!!validation || confirmation !== projectName"><Save :size="18"/>保存{{ environment === 'production' ? '生产' : '预览' }}配置</button></div>
       <p v-if="validation && validation !== '未选择配置变更'" class="meta">{{ validation }}</p>

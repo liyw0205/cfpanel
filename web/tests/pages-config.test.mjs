@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createPagesConfigDraft, pagesConfigChange, validatePagesConfigDraft } from '../src/pagesConfig.mjs'
+import { createPagesConfigDraft, pagesConfigChange, pagesServiceSourceDraft, validatePagesConfigDraft } from '../src/pagesConfig.mjs'
 
 const env = { compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat'], variables: [
   { name: 'KEEP', type: 'plain_text', value: 'old', editable: true },
@@ -80,4 +80,51 @@ test('Pages resource names share the variable namespace and changes are bounded'
   assert.equal(validatePagesConfigDraft(draft), '')
   draft.resources = Array.from({ length: 101 }, (_, index) => ({ ...row, name: `KV_${index}` }))
   assert.match(validatePagesConfigDraft(draft), /100/)
+})
+
+test('Pages service drafts isolate environments, explicit clears and read-only extensions', () => {
+  const source = { ...env, services: [
+    { name: 'API', service: 'api', entrypoint: 'Api', environment: 'production', editable: true },
+    { name: 'OLD', service: 'legacy', environment: 'staging', editable: false },
+  ] }
+  const draft = createPagesConfigDraft(source), production = createPagesConfigDraft(source)
+  draft.services[0].action = 'set'
+  draft.services[0].service = 'api-next'
+  draft.services[0].entrypoint = ''
+  assert.deepEqual(pagesConfigChange(draft, 'preview').services, [{ name: 'API', action: 'set', service: 'api-next' }])
+  assert.equal(validatePagesConfigDraft(draft), '')
+  assert.equal(production.services[0].service, 'api')
+  assert.equal(source.services[0].entrypoint, 'Api')
+  draft.services[0].action = 'delete'
+  assert.deepEqual(pagesConfigChange(draft, 'production').services, [{ name: 'API', action: 'delete' }])
+  draft.services[1].action = 'delete'
+  assert.match(validatePagesConfigDraft(draft), /不可编辑/)
+  draft.services[1].action = 'keep'
+  draft.services.push({ name: 'KEEP', service: 'api', entrypoint: '', editable: true, action: 'set' })
+  assert.match(validatePagesConfigDraft(draft), /重复/)
+  draft.services.at(-1).name = 'NEW'
+  draft.services.at(-1).entrypoint = 'bad-entry'
+  assert.match(validatePagesConfigDraft(draft), /命名入口/)
+})
+
+test('Pages source services merge explicitly and atomically, never cross target environments', () => {
+  const environment = { ...env, resources: [{ name: 'KV', type: 'kv_namespace', resource: 'b'.repeat(32), resourceEditable: true }], services: [{ name: 'API', service: 'api', editable: true }, { name: 'EXT', service: 'old', editable: false }], bindingNames: ['KEEP', 'SECRET', 'UNKNOWN', 'KV', 'API', 'EXT', 'DO'] }
+  const draft = createPagesConfigDraft(environment)
+  const source = { environment: 'preview', receipt: { params: { target: 'pages', services: [{ name: 'API', service: 'api-next', entrypoint: 'Api' }, { name: 'NEW', service: 'api-new' }] } } }
+  const original = structuredClone(draft)
+  const result = pagesServiceSourceDraft(draft, environment, source, 'preview')
+  assert.deepEqual(draft, original)
+  assert.equal(result.services[0].action, 'set')
+  assert.equal(result.services[0].service, 'api-next')
+  assert.equal(result.services[1].action, 'keep')
+  assert.equal(result.services[2].name, 'NEW')
+  assert.equal(result.variables, draft.variables)
+  assert.throws(() => pagesServiceSourceDraft(draft, environment, source, 'production'), /环境不一致/)
+  assert.throws(() => pagesServiceSourceDraft(draft, { ...environment, wranglerManaged: true }, source, 'preview'), /Wrangler/)
+  for (const name of ['KEEP', 'KV', 'DO', 'EXT']) {
+    const conflicting = structuredClone(source)
+    conflicting.receipt.params.services[1].name = name
+    assert.throws(() => pagesServiceSourceDraft(draft, environment, conflicting, 'preview'), /冲突|只读/)
+    assert.deepEqual(draft, original)
+  }
 })

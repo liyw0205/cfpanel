@@ -6,7 +6,7 @@ import { reportError } from '../feedback'
 import { validWorkerService } from '../workerServices.mjs'
 import type { CloudApplication, WorkerServiceRow } from '../appTypes'
 
-const props = defineProps<{ modelValue: WorkerServiceRow[]; accountId: string; disabled?: boolean }>()
+const props = withDefaults(defineProps<{ modelValue: WorkerServiceRow[]; accountId: string; provider?: 'workers' | 'pages'; disabled?: boolean }>(), { provider: 'workers' })
 const emit = defineEmits<{ 'update:modelValue': [rows: WorkerServiceRow[]]; valid: [value: boolean] }>()
 const items = ref<CloudApplication[]>([]), loading = ref(false), failed = ref(false), loaded = ref(false)
 const active = computed(() => props.modelValue.some(row => row.action === 'set'))
@@ -17,16 +17,17 @@ function change(index: number, patch: Partial<WorkerServiceRow>) { emit('update:
 function add() { emit('update:modelValue', [...props.modelValue, { name: '', service: '', entrypoint: '', action: 'set', existing: false, editable: true }]) }
 async function load() {
   if (request) return
-  const controller = new AbortController(), account = props.accountId
+  const controller = new AbortController(), account = props.accountId, provider = props.provider
   request = controller; loading.value = true; failed.value = false
   try {
-    const result = await api<{ items: CloudApplication[] }>(`apps/accounts/${encodeURIComponent(account)}/worker-services`, 'GET', undefined, undefined, controller.signal)
-    if (!controller.signal.aborted && account === props.accountId) { items.value = result.items; loaded.value = true }
-  } catch (cause) { if (!controller.signal.aborted && account === props.accountId) { failed.value = true; reportError(cause) } }
+    const query = provider === 'pages' ? '?provider=pages' : ''
+    const result = await api<{ items: CloudApplication[] }>(`apps/accounts/${encodeURIComponent(account)}/worker-services${query}`, 'GET', undefined, undefined, controller.signal)
+    if (!controller.signal.aborted && account === props.accountId && provider === props.provider) { items.value = result.items; loaded.value = true }
+  } catch (cause) { if (!controller.signal.aborted && account === props.accountId && provider === props.provider) { failed.value = true; reportError(cause) } }
   finally { if (request === controller) { request = undefined; loading.value = false } }
 }
 watch(active, value => { if (value && !loaded.value && !failed.value) void load() }, { immediate: true })
-watch(() => props.accountId, () => { request?.abort(); request = undefined; items.value = []; loaded.value = false; failed.value = false; loading.value = false; if (active.value) void load() })
+watch(() => `${props.accountId}:${props.provider}`, () => { request?.abort(); request = undefined; items.value = []; loaded.value = false; failed.value = false; loading.value = false; if (active.value) void load() })
 onUnmounted(() => { request?.abort() })
 </script>
 
@@ -41,7 +42,7 @@ onUnmounted(() => { request?.abort() })
         <label class="service-target">目标 Worker<select :value="row.service" aria-label="目标 Worker" :disabled="disabled || loading || failed" required @change="change(index, { service: ($event.target as HTMLSelectElement).value })"><option value="">{{ loading ? '正在读取目标' : '选择目标 Worker' }}</option><option v-if="row.service && !items.some(item => item.name === row.service)" :value="row.service" disabled>{{ row.service }}（未在列表中）</option><option v-for="item in items" :key="item.name" :value="item.name">{{ item.name }}</option></select></label>
         <label class="service-entrypoint">命名入口<input :value="row.entrypoint" :disabled="disabled" maxlength="64" pattern="[A-Za-z_][A-Za-z0-9_]{0,63}" placeholder="默认入口" autocomplete="off" spellcheck="false" @input="change(index, { entrypoint: ($event.target as HTMLInputElement).value })"/></label>
       </template>
-      <p v-else class="service-summary meta mono">{{ row.service || '未知目标' }}{{ row.entrypoint ? ` · ${row.entrypoint}` : '' }}{{ row.editable ? '' : ' · 扩展配置保持原样' }}</p>
+      <p v-else class="service-summary meta mono">{{ row.service || '未知目标' }}{{ row.entrypoint ? ` · ${row.entrypoint}` : '' }}{{ row.environment ? ` · ${row.environment}` : '' }}{{ row.editable ? '' : ' · 扩展配置保持原样' }}</p>
     </div>
     <p v-if="!modelValue.length" class="meta">没有服务绑定</p>
     <p v-if="failed" class="meta" role="status">目标列表尚未更新</p>

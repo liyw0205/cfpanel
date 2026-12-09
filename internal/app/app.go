@@ -149,6 +149,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforePagesDomainWrite = func() error { return a.upgradeSchema(13) }
 	a.Apps.BeforePagesConfigWrite = func() error { return a.upgradeSchema(14) }
 	a.Apps.BeforePagesResources = func() error { return a.upgradeSchema(15) }
+	a.Apps.BeforePagesServices = func() error { return a.upgradeSchema(42) }
 	a.Apps.BeforePagesFunctions = func() error { return a.upgradeSchema(16) }
 	a.Apps.BeforePagesDelete = func() error { return a.upgradeSchema(17) }
 	a.Apps.BeforePagesBuild = func() error { return a.upgradeSchema(18) }

@@ -219,10 +219,10 @@ func inspect(files []File, params Params) (Inspection, error) {
 	result.Params.Services = nil
 	result.Params.Queues = nil
 	result.Params.QueueConsumers = nil
+	if value, exists := selected["services"]; exists {
+		result.Params.Services, result.Blocked = inspectServices(value)
+	}
 	if params.Target == "workers" {
-		if value, exists := selected["services"]; exists {
-			result.Params.Services, result.Blocked = inspectServices(value)
-		}
 		if value, exists := selected["queues"]; exists {
 			queues, review, blocked := inspectQueues(value)
 			result.Params.Queues = queues
@@ -273,7 +273,7 @@ func inspect(files []File, params Params) (Inspection, error) {
 		result.Review = append(result.Review, "build.cwd：请在项目根目录和构建命令中明确配置")
 	}
 	known := map[string]bool{"$schema": true, "name": true, "main": true, "compatibility_date": true, "compatibility_flags": true, "build": true, "pages_build_output_dir": true, "env": true, "tsconfig": true, "rules": true, "minify": true, "define": true, "alias": true, "no_bundle": true, "find_additional_modules": true, "base_dir": true, "upload_source_maps": true, "keep_names": true, "assets": params.Target == "workers"}
-	known["services"] = params.Target == "workers"
+	known["services"] = true
 	known["queues"] = params.Target == "workers"
 	for key := range selected {
 		if !known[key] {
@@ -316,7 +316,7 @@ func validateParams(params Params) error {
 	if len(params.Queues) > 0 && params.Target != "workers" || !validQueues(params.Queues, params.Services, params.Assets) {
 		return ErrInput
 	}
-	if len(params.Services) > 0 && params.Target != "workers" || !validServices(params.Services, params.Assets) {
+	if !validServices(params.Services, params.Assets) {
 		return ErrInput
 	}
 	if params.Assets != nil && (params.Target != "workers" || !validAssetsParams(params.Assets)) {

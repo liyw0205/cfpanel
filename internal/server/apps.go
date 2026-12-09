@@ -31,7 +31,7 @@ func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "worker-services" && r.Method == http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		items, err := manager.ListWorkerServices(ctx, parts[1])
+		items, err := manager.ListWorkerServices(ctx, parts[1], r.URL.Query().Get("provider"))
 		if err != nil {
 			errorResponse(w, err)
 			return

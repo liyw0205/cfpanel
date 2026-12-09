@@ -204,6 +204,9 @@ func (m *Manager) Build(ctx context.Context, run *tasks.Run, params Params, secr
 		return nil, err
 	}
 	params.QueueConsumers = inspection.Params.QueueConsumers
+	if params.Target == "pages" {
+		params.Services = inspection.Params.Services
+	}
 	if err := validateParams(params); err != nil {
 		return nil, err
 	}

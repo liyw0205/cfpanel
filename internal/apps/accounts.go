@@ -85,6 +85,7 @@ type Manager struct {
 	BeforePagesDomainWrite    func() error
 	BeforePagesConfigWrite    func() error
 	BeforePagesResources      func() error
+	BeforePagesServices       func() error
 	BeforePagesFunctions      func() error
 	BeforePagesDelete         func() error
 	BeforePagesBuild          func() error

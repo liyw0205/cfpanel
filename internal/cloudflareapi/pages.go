@@ -60,7 +60,9 @@ type PagesEnvironment struct {
 	CompatibilityFlags []string        `json:"compatibilityFlags"`
 	Variables          []PagesVariable `json:"variables"`
 	BindingCounts      map[string]int  `json:"bindingCounts"`
+	BindingNames       []string        `json:"bindingNames"`
 	Resources          []WorkerBinding `json:"resources"`
+	Services           []PagesService  `json:"services"`
 	AlwaysUseLatest    bool            `json:"alwaysUseLatest"`
 	WranglerManaged    bool            `json:"wranglerManaged"`
 }
@@ -228,6 +230,17 @@ func (c *Client) ReadPagesProject(ctx context.Context, token, accountID, name st
 			}
 		}
 		env.Resources = pagesResourceView(configs[key], env.WranglerManaged)
+		env.Services = pagesServiceView(configs[key], env.WranglerManaged)
+		env.BindingNames = []string{}
+		for _, raw := range configs[key] {
+			var bindings map[string]json.RawMessage
+			if json.Unmarshal(raw, &bindings) == nil {
+				for name := range bindings {
+					env.BindingNames = append(env.BindingNames, name)
+				}
+			}
+		}
+		sort.Strings(env.BindingNames)
 		project.Environments[key] = env
 	}
 	return project, nil

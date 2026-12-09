@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.63.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.64.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -198,7 +198,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/verify` | revision、confirmName，可选 acceptPresent: true；只读核验未决删除，明确接受仍存在后才解除意图，后续删除必须重新预览，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/resources/managed/{entryId}/forget` | revision、confirmName；仅解除本机记录，未决删除拒绝解除，不发送云请求，返回 `202 Task` |
 | `GET /api/apps/accounts/{id}/workers/{name}` | 返回 Worker 的缓存详情、绑定摘要、配置指纹和可选本地接管记录；不含 Secret 原值或 JSON 绑定内容 |
-| `GET /api/apps/accounts/{id}/worker-services` | 使用当前账号 Workers 有效 Token 完整读取目标 Worker 列表，返回 `{ "items": [...] }`，需登录且禁止缓存；不调用目标业务接口 |
+| `GET /api/apps/accounts/{id}/worker-services?provider=workers或pages` | 使用当前账号对应服务的有效 Token 完整读取目标 Worker 列表；省略 provider 默认 workers，返回 `{ "items": [...] }`，需登录且禁止缓存；Pages 不借用 Workers 独立 Token，不调用目标业务接口 |
 | `GET /api/apps/accounts/{id}/worker-durable-objects` | 使用当前账号 Workers 有效 Token 完整读取已有 DO 命名空间，返回 `{ "items": [{ "id": "32位ID", "name": "命名空间名称", "class": "ChatRoom", "script": "rooms" }] }`；需登录且禁止缓存，不读写 DO 数据 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
 | `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
@@ -272,7 +272,7 @@ Workers Token 保存、账号绑定与应用刷新采用同一发现策略。当
 
 新建 `bindings` 可传 `{ "name": "API", "type": "service", "service": "internal-api", "entrypoint": "Api" }`，不得携带 value/resource/jurisdiction。`entrypoint` 可省略或为空，使用默认入口。更新通过 `services` 传 `{ "name": "API", "action": "set", "service": "internal-api", "entrypoint": "Api" }`，解除为 `{ "name": "API", "action": "delete" }`，解除项不得携带目标或入口。名称须为1至64位字母、数字或下划线，不能以数字开头；入口使用相同规则。变量、资源、服务及 Assets 名称不可重复，更新变更合计最多100项。
 
-服务目标在当前账号的完整 Workers 列表中验证，仅读取元数据；解除不删除目标。旧式非空 environment、未知扩展或其他类型拒绝改写，未提交时按 strict inherit 原样保留。`worker.bindings` 返回 service、可选 entrypoint 和 serviceEditable，不返回扩展字段。服务变化纳入创建幂等身份、写前意图和设置摘要；首次写入至少 config32 / Worker13，旧格式备份携带新记录拒绝，未知结果只读核验不重放。目标无效或无法安全编辑为 `422 worker_service_invalid`（任务内失败归应用日志）。不包含 Pages 服务绑定；Wrangler 服务默认值通过源码构建接口识别，由前端明确选择后转换为原部署参数。
+服务目标在当前账号的完整 Workers 列表中验证，仅读取元数据；解除不删除目标。旧式非空 environment、未知扩展或其他类型拒绝改写，未提交时按 strict inherit 原样保留。`worker.bindings` 返回 service、可选 entrypoint 和 serviceEditable，不返回扩展字段。服务变化纳入创建幂等身份、写前意图和设置摘要；首次写入至少 config32 / Worker13，旧格式备份携带新记录拒绝，未知结果只读核验不重放。目标无效或无法安全编辑为 `422 worker_service_invalid`（任务内失败归应用日志）。Pages 使用下文的独立环境配置接口；Wrangler 服务默认值通过源码构建接口识别，由前端明确选择后转换为原部署参数。
 
 Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_namespace", "namespaceId": "32位ID", "className": "ChatRoom", "scriptName": "rooms" }`；更新使用 `durableObjects` 数组，设置项为上述字段去掉 type 并增加 `action: "set"`，解除仅 `{ "name": "ROOM", "action": "delete" }`。scriptName 省略表示当前 Worker。后端完整核对账号命名空间的 ID、class 和 script，不根据类名创建或猜测新命名空间。云端上传仅 class_name/script_name，namespace_id 为回读核验字段。详情绑定返回 namespaceId、className、scriptName 和 durableObjectEditable；未知字段或非空旧环境只读继承。首次保存使用 config34 / Worker15，update.durableObjects 保存非敏感引用，旧格式备份携带新记录拒绝。无效引用为 `422 worker_durable_object_invalid`，任务失败归应用日志。历史载入只生成引用草稿，不迁移或恢复 DO 数据；未修改的 Secret 与扩展继续 strict inherit，active/latest 守卫不变。
 
@@ -391,7 +391,7 @@ GraphQL 数据或权限错误及上游 HTTP 403 返回 `worker_analytics_unavail
 
 完整参数包括 `sourceId`、`target`、`root`、`config`、`environment`、显式 `command`、`install`、Worker `entry` 或 Pages `output`、`compatibilityDate`、`compatibilityFlags`。路径相对源码目录，Worker 入口相对配置文件所在目录；构建命令最多 2048 字符，常见凭据明文赋值会被拒绝，应使用独立 `secrets`。Wrangler 配置支持 TOML/JSON/JSONC。
 
-Worker 参数可增加 `services: [{ name, service, entrypoint? }]`，最多100项；名称、目标及入口规则与服务部署接口相同，名称不能重复或与 Assets 绑定冲突。识别器将 Wrangler `services` 的 `binding` 转为 `name`；命名环境不继承顶层服务，目标环境必须填写完整 Worker 名称。非数组、非法值、旧式 `environment` 或未知字段列入 `blocked`，不丢弃字段后继续构建。Pages不接受非空服务参数。构建回执保留修正后的服务默认值，服务不是代码/Assets产物摘要的一部分，不要求最终部署绑定与默认值相等，也不表示已部署。前端明确勾选后合并为原新建 `bindings` 或更新 `services`，保留未列出的绑定；冲突时整套草稿不变。
+Worker 和 Pages 参数可增加 `services: [{ name, service, entrypoint? }]`，最多100项；名称、目标及入口规则与服务部署接口相同，名称不能重复或与 Worker Assets 绑定冲突。识别器将 Wrangler `services` 的 `binding` 转为 `name`；命名环境不继承顶层服务，目标环境必须填写完整 Worker 名称。非数组、非法值、旧式 `environment` 或未知字段列入 `blocked`，不丢弃字段后继续构建。Pages 构建重读可信源码中的服务，覆盖客户端服务参数。构建回执保留服务默认值，服务不参与代码/Assets/Pages 产物摘要，也不表示已部署。Worker 前端明确勾选后合并为原新建 `bindings` 或更新 `services`；Pages 部署只保存来源，随后在匹配部署环境的配置页明确载入服务草稿，另行确认保存，不随构建、上传、刷新或备份恢复写云端服务。两者均保留未列出的绑定，冲突时整套草稿不变。
 
 `updates` 返回原 `origin`、`attemptedAt`、成功结果时间 `checkedAt`、`nextCheckAt`、手动最早重试 `retryAfter`、`candidates` 和 `noRelease`。候选为原 ref（原 ref 是完整 SHA 时改查默认分支）及最新正式 Release，各含 `kind/ref/commit/comparison/aheadBy/behindBy`，发布候选另含 `name/body/bodyTruncated/publishedAt`。`comparison` 是 GitHub commit 比较的 `ahead/behind/identical/diverged`，不按版本字符串判断新旧；无法比较的候选含 `error`，不能当作已最新。全局请求失败返回 `error` 并保留上次成功结果及其 `checkedAt`；没有历史结果时省略 `checkedAt`。
 
@@ -409,7 +409,7 @@ Worker 新建/更新及 Pages `/deploy` 请求可附带 `sourceBuildId`。后端
 
 普通来源首次保存升级 config schema 26 / Worker record 11 / Pages record 17，完整 Worker + Assets 来源使用 config schema 27 / Worker record 12，纳入配置 ZIP 和更新关键文件保护。ZIP 只保存元数据，不含源码、静态资源或构建产物缓存，不自动重建或部署；旧 schema 备份携带新来源时拒绝。非法或陈旧关联为 `409 build_source_changed`；GitHub 上游错误为 `github_source_unavailable`（异步任务错误保留在日志）。
 
-带非空服务默认值的 Worker 构建来源首次保存使用 config schema 33 / Worker record 14；与 Assets 或服务部署变更组合时取较新格式，不降级。空/省略服务继续兼容旧来源记录，Pages record17不变；旧 config32 携带 Worker14 备份拒绝。
+带非空服务默认值的 Worker 构建来源首次保存使用 config schema 33 / Worker record 14，Pages 使用 config schema 42 / Pages record 18；与其他变更组合时取较新格式，不降级。空/省略服务继续兼容旧来源记录及 Pages record17；旧 config32 携带 Worker14、旧 config41 携带 Pages18 备份拒绝。
 
 `apps.source.build` 任务归应用日志。阶段为 `checking_source_build`、`building_source_container`、`validating_build_artifact`；使用 `POST /api/tasks/{taskId}/cancel` 取消。结果含 `deployed: false`、`sourceBuild` 回执、最多 64 KiB 的 `buildLog`（超限附截断标记），成功增加 `artifactReady: true`。回执记录源码摘要/参数、实际镜像 ID、Wrangler 版本、产物摘要和待核对清单，不在任务 JSON 中保存完整产物。成功/失败/取消日志先遮罩已知 Secret 及 JSON/URL/Base64/hex 常见编码，再裁剪；产物文件名或内容检测到这些值时构建失败，不缓存或部署。任意源码自行变换/外传密钥不能靠遮罩彻底阻止，仍须信任构建代码，不要在源码或命令中填写凭据。
 
@@ -555,18 +555,22 @@ Pages 身份与 DNS 分别使用相应服务的有效 Token，遵循全局范围
 | 接口 | 请求与结果 |
 | --- | --- |
 | `GET .../config` | 返回缓存 `PagesSnapshot`；仅此编辑接口返回普通变量的 value，不返回 Secret 值；cacheMiss 时先提交 refresh |
-| `POST .../config` | `confirmName`、`revision`、当前项目 `fingerprint`、`environment`（production/preview）、`variables`/`resources` 差量及可选兼容设置，返回 `202 Task` |
+| `POST .../config` | `confirmName`、`revision`、当前项目 `fingerprint`、`environment`（production/preview）、`variables`/`resources`/`services` 差量及可选兼容设置，返回 `202 Task` |
 | `POST .../config/acknowledge` | `confirmName`、`revision`、当前项目 `fingerprint`；只读检查相同 Project ID，接受当前配置并解除保护，不重发 PATCH |
 
-变量差量为 `{name, action: "set", type: "plain_text"或"secret_text", value: "..."}` 或 `{name, action: "delete"}`。保留变量不提交；删除不可携带 type/value，set 必须包含 value，允许空字符串。单次最多修改 100 个变量及资源绑定、每值 16 KiB UTF-8、总值 128 KiB，请求上限 256 KiB；名称需有效且无重复/绑定冲突，未知类型或扩展字段禁止覆盖。
+变量差量为 `{name, action: "set", type: "plain_text"或"secret_text", value: "..."}` 或 `{name, action: "delete"}`。保留变量不提交；删除不可携带 type/value，set 必须包含 value，允许空字符串。单次最多修改 100 个变量、资源及服务绑定、每值 16 KiB UTF-8、总值 128 KiB，请求上限 256 KiB；名称需有效且无重复/绑定冲突，未知类型或扩展字段禁止覆盖。
 
 可选资源差量 `resources` 为 `{name, action: "set", type: "kv_namespace"或"d1"或"r2_bucket", resource, jurisdiction?}` 或 `{name, action: "delete", type}`。删除不携带 resource/jurisdiction；不改变已有绑定类型，不覆盖额外字段。环境包含 `resources` 元数据（name、type、resource、jurisdiction、resourceEditable），不含资源内容。选择器复用 `GET /api/apps/accounts/{id}/resources?type=...&jurisdiction=...`；保存前按账号验证显式选择的资源，再检查项目指纹。KV 使用 namespace_id，D1 使用 id，R2 使用 name/jurisdiction；解绑对应键为 null，默认 R2 区域显式写 jurisdiction null。未提交绑定不重写。
+
+可选服务差量 `services` 为 `{name, action: "set", service, entrypoint?}` 或 `{name, action: "delete"}`，解除不携带目标或入口。环境返回 `services: [{name, service, entrypoint?, environment?, editable}]` 和所有已知绑定名称 `bindingNames`，不返回扩展值。目标列表使用 `worker-services?provider=pages`，新增/更换用 Pages 有效 Token 验证当前账号 Worker 名称；解除不要求额外 Workers 读取权限。省略、null、空或 production 的目标环境可编辑，非默认旧环境、未知扩展及 Wrangler-managed 服务只读。云端 PATCH 使用按名称映射的 `services` 对象，不是 Worker 绑定数组；set 明确写 production，清空入口写 null，解除对应名称写 null。变量/资源/服务共享名称空间，核验目标后再次检查项目指纹，未变字段和另一环境不重发。
 
 可选 `compatibilityDate` 是合法日期，`compatibilityFlags` 为最多 32 个不同标记，空数组明确清空，`alwaysUseLatest` 为布尔值；未提交的字段保持原样。环境摘要包含 `alwaysUseLatest`、`wranglerManaged` 和变量 `editable`。Wrangler 管理环境仅允许 Secret 编辑，PATCH 保留当前环境 wrangler_config_hash。自动最新日期下回读日期自然推进不视为配置漂移。
 
 写入前保存 config schema 14 / Pages record 10，独立 `pagesConfigIntent` 包含 projectId、environment、配置 fingerprint、secretWrite、accepted、taskId、startedAt，不含变量值或 Secret 摘要。PATCH 仅提交一个环境的差量，删除变量使用对应键 null；完整回读证明其他环境/资源/未知配置保留。Secret 值和掩码不参与核验摘要，Secret 写入需已接受的提交响应才能自动结束保护，否则必须明确接受。普通文本可通过完整回读只读恢复。
 
 首次资源变更保存 config schema 15 / Pages record 11，意图新增 `resourceWrite: true`。资源核验摘要兼容空集合省略和默认 R2 区域 null/空/省略；旧 record 10 摘要维持原算法。资源未知结果通过完整回读恢复，不重发 PATCH；若同时提交 Secret，仍要求明确接受响应。升级后的记录受备份格式检查及跨功能门禁保护。
+
+首次服务变更保存 config schema 42 / Pages record 18，意图增加 `serviceWrite: true`；只有新服务意图归一化默认目标环境、空入口及空服务集合，旧变量/资源/构建意图摘要保持原算法。未知结果只读恢复，不重复 PATCH；服务来源默认值和未决意图纳入备份，旧配置携带 Pages18 拒绝。构建设置变更不可与服务、变量、资源或兼容变更混合。
 
 成功结果含 `configSaved: true`、`requiresDeployment: true`、`deploymentCreated: false`；不发起新部署。不确定为 partial + verifyRequired，阻止部署、域名变更、重新接管及解除本机管理。任务 kind 为 `apps.pages.config.save/acknowledge`，输入值不进入任务参数/结果；配置记录纳入备份，恢复不重放远端写入。
 

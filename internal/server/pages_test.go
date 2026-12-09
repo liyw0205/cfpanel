@@ -21,12 +21,16 @@ import (
 )
 
 func TestPagesCreationDeploymentRecoveryAndBackup(t *testing.T) {
-	for _, linked := range []bool{false, true} {
-		t.Run(fmt.Sprint("source-linked=", linked), func(t *testing.T) { pagesLifecycle(t, linked) })
+	for _, scenario := range []struct {
+		linked, services bool
+	}{{false, false}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("source-linked=%t/services=%t", scenario.linked, scenario.services), func(t *testing.T) {
+			pagesLifecycle(t, scenario.linked, scenario.services)
+		})
 	}
 }
 
-func pagesLifecycle(t *testing.T, linked bool) {
+func pagesLifecycle(t *testing.T, linked, services bool) {
 	a, s, cookie, csrf := testServer(t)
 	accountID, name := strings.Repeat("a", 32), "fixture"
 	base := "/api/apps/accounts/legacy/pages/" + name
@@ -42,7 +46,11 @@ func pagesLifecycle(t *testing.T, linked bool) {
 	var currentDeployment *cloudflareapi.PagesDeployment
 	artifact := cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("private-static-code")}}}
 	a.Apps.ResolveBuild = func(id string) (sourcebuild.Result, error) {
-		return sourcebuild.Result{Receipt: buildReceiptFixture("pages", cloudflareapi.PagesArtifactHash(artifact)), Artifact: &artifact}, nil
+		receipt := buildReceiptFixture("pages", cloudflareapi.PagesArtifactHash(artifact))
+		if services {
+			receipt.Params.Services = []sourcebuild.ServiceParams{{Name: "API", Service: "api", Entrypoint: "Api"}}
+		}
+		return sourcebuild.Result{Receipt: receipt, Artifact: &artifact}, nil
 	}
 	project := func() map[string]any {
 		result := map[string]any{"id": projectID, "name": name, "created_on": "2026-01-01T00:00:00Z", "production_branch": "main", "domains": []string{"fixture.pages.dev"}, "source": nil, "uses_functions": usesFunctions, "deployment_configs": map[string]any{
@@ -125,8 +133,15 @@ func pagesLifecycle(t *testing.T, linked bool) {
 			if err != nil || parseErr != nil || record.Status != "deploying" || !record.Pages.Submitted {
 				t.Error("deployment preceded persisted intent")
 			}
-			if linked && (record.BuildSource == nil || record.BuildSource.TaskID != record.TaskID || record.BuildSource.Environment != record.Pages.Environment || record.Schema != 17 || a.Config().SchemaVersion != 26) {
+			schema, configSchema := 17, 26
+			if services {
+				schema, configSchema = 18, 42
+			}
+			if linked && (record.BuildSource == nil || record.BuildSource.TaskID != record.TaskID || record.BuildSource.Environment != record.Pages.Environment || record.Schema != schema || a.Config().SchemaVersion != configSchema) {
 				t.Error("Pages source not recorded before cloud write")
+			}
+			if services && (record.BuildSource == nil || len(record.BuildSource.Receipt.Params.Services) != 1 || record.BuildSource.Receipt.Params.Services[0].Entrypoint != "Api") {
+				t.Error("Pages source service defaults missing before deployment")
 			}
 			if err := r.ParseMultipartForm(1 << 20); err != nil {
 				t.Error(err)
@@ -335,6 +350,22 @@ func pagesLifecycle(t *testing.T, linked bool) {
 			t.Fatal("source backup accepted before schema 26")
 		}
 	}
+	if services {
+		cfg := a.Config()
+		cfg.SchemaVersion = 41
+		files["config.json"], _ = json.Marshal(cfg)
+		old, _ := backup.Pack(files, "v0.63.0")
+		if _, err := a.ValidateBackup(old); err == nil {
+			t.Fatal("Pages source services accepted before schema 42")
+		}
+		snapshot, _ = a.Apps.CachedPages("legacy", name)
+		oldRecord := *snapshot.Record
+		oldRecord.Schema = 17
+		encoded, _ := json.Marshal(oldRecord)
+		if _, err := apps.ParseRecord(recordPath, encoded); err == nil {
+			t.Fatal("old Pages record accepted service source")
+		}
+	}
 	cfg := a.Config()
 	cfg.SchemaVersion = 11
 	old, _ := json.Marshal(cfg)
@@ -361,6 +392,12 @@ func pagesLifecycle(t *testing.T, linked bool) {
 	}
 	if linked && (snapshot.Record.BuildSource == nil || snapshot.Record.BuildSource.Receipt.Origin.Commit != strings.Repeat("c", 40)) {
 		t.Fatal("source not restored with backup")
+	}
+	if services {
+		defaults := snapshot.Record.BuildSource.Receipt.Params.Services
+		if snapshot.Record.Schema != 18 || a.Config().SchemaVersion != 42 || len(defaults) != 1 || defaults[0].Name != "API" || defaults[0].Service != "api" || defaults[0].Entrypoint != "Api" {
+			t.Fatal("Pages service source defaults not restored")
+		}
 	}
 	for _, route := range []string{"/api/apps/accounts", "/api/cloudflare/accounts", "/api/tasks", base} {
 		response := call(s, "GET", route, "", cookie, "", "")

@@ -55,8 +55,8 @@ func TestInspectServicesRejectsLossyOrAmbiguousMappings(t *testing.T) {
 	}
 	p.Target = "pages"
 	p.Output = "dist"
-	if !errors.Is(validateParams(p), ErrInput) {
-		t.Fatal("Pages service accepted")
+	if validateParams(p) != nil {
+		t.Fatal("Pages service defaults rejected")
 	}
 	p.Target = "workers"
 	p.Services = append(p.Services, p.Services[0])

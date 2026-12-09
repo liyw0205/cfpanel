@@ -22,6 +22,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [Pages 部署](usage.md#pages-静态部署)：Direct Upload 新建与接管、目录/ZIP 静态产物、生产与预览、状态核验。
 - [Pages Functions](usage.md#pages-functions)：已编译单文件/模块目录、函数路由、静态覆盖保护与状态核验。
 - [Pages 环境配置](usage.md#pages-环境配置)：生产/预览变量、Secret、兼容设置、KV/D1/R2 绑定及待核验恢复。
+- [Pages 服务绑定](usage.md#pages-服务绑定)：预览/生产独立配置、当前账号目标、命名入口和 Wrangler 服务草稿。
 - [Pages 远端删除](usage.md#pages-远端删除)：项目和部署删除、域名关联预览、外部数据保留及只读核验。
 - [Pages Git 构建与部署记录](usage.md#pages-git-构建与部署记录)：已有 Git 集成构建设置、生产/预览分页记录和构建日志浮窗。
 - [Pages 部署操作](usage.md#pages-部署操作)：Git 分支部署、重试与生产回滚，提交状态和只读核验。
@@ -32,6 +33,7 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板，默认监听 `0.0.0
 - [运行与数据](usage.md#运行与数据)：后台服务、数据目录与自动启动。
 - [API 文档](api.md)：认证、配置、多账号授权、DNS 管理、隧道、备份、任务/SSE、日志与两套更新接口。
 - [Cloudflare Queues](usage.md#cloudflare-queues)：队列生命周期、Worker/HTTP 消费者配置与解除、只读恢复、生产者绑定及源码草稿。
+- [v0.64.0 更新日志](releases/v0.64.0.md)：Pages 服务绑定、源码配置明确载入及备份格式保护。
 - [v0.63.0 更新日志](releases/v0.63.0.md)：Wrangler 消费者识别、Worker 消费队列入口及明确载入草稿。
 - [v0.62.0 更新日志](releases/v0.62.0.md)：DNS 缓存与限流冷却、静默刷新，以及 Queues 消费者管理。
 - [v0.61.2 更新日志](releases/v0.61.2.md)：统一 Workers Token 验证与刷新，兼容权限错误及有限列表提示。

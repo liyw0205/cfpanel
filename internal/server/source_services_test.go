@@ -53,14 +53,20 @@ func TestSourceServicesInspectBuildAndRecentResult(t *testing.T) {
 	p = inspected.Params
 	p.Target = "pages"
 	p.Output = "dist"
+	p.Services = []sourcebuild.ServiceParams{{Name: "FORGED", Service: "forged-worker"}}
+	fixture.target = "pages"
 	body, _ = json.Marshal(p)
 	response = call(s, "POST", "/api/apps/source-build/build", string(body), cookie, csrf, "http://panel.test")
 	if response.Code != 202 || json.Unmarshal(response.Body.Bytes(), &task) != nil {
 		t.Fatal(response.Code)
 	}
 	task = waitForTask(t, a.Tasks, task.ID)
-	if task.State != "failed" || fixture.calls != 1 {
-		t.Fatal("Pages service reached executor", task)
+	if task.State != "succeeded" || fixture.calls != 2 {
+		t.Fatal("Pages service build failed", task)
+	}
+	response = call(s, "GET", "/api/apps/source-build/results/"+task.ID, "", cookie, csrf, "")
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &result) != nil || len(result.Receipt.Params.Services) != 1 || result.Receipt.Params.Services[0].Service != "api-staging" || result.Artifact == nil || result.Receipt.ArtifactSHA256 != cloudflareapi.PagesArtifactHash(*result.Artifact) {
+		t.Fatal("Pages services not derived from trusted source", response.Body)
 	}
 	if a.Config().SchemaVersion >= 33 {
 		t.Fatal("source build mutated deployment configuration")
