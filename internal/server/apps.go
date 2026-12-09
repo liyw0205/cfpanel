@@ -13,6 +13,10 @@ import (
 func (s *Server) appsAPI(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/apps/"), "/"), "/")
 	manager := s.App.Apps
+	if len(parts) >= 3 && parts[0] == "accounts" && parts[2] == "queues" {
+		s.queuesAPI(w, r, parts)
+		return
+	}
 	if len(parts) == 3 && parts[0] == "accounts" && parts[2] == "worker-durable-objects" && r.Method == http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()

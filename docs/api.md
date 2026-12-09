@@ -1,6 +1,6 @@
 # CFPanel API
 
-本文对应 `v0.52.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
+本文对应 `v0.59.0` 的公开 HTTP 接口。默认监听 `0.0.0.0:19119`，请求地址为 `http://<server-ip>:19119`，其中 `<server-ip>` 为运行机器的地址；所有 `/api/` 响应禁止缓存。管理 Token 不是 Cloudflare API Token，也不是 Bearer Token。接口可能涉及真实资源操作；`202` 只表示请求已接受，不表示任务成功。
 
 ## 认证与请求约定
 
@@ -315,6 +315,17 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 `record.deleteIntent.plan` 保存 detach、snapshotId、Worker/凭据摘要、stage（ready/submitted）与最多 100 个具体步骤，每步为 ready/submitted/verified；写前核对并持久化状态，域名→路由→Worker，明确拒绝可确认继续，未知结果不重放。部分完成返回 `partial`、`verifyRequired: true`、snapshotId、关联进度；其他修改和解除本机管理被锁定。只读核验不会按名称删除新建的同名 Worker。成功删除并完整列表核验返回 `deleted: true`、`verified: true`、snapshotId；刷新/接受返回 `remoteChanged: false`，其中 `deleted: true` 仅表示远端不存在且本机记录已清理。接受未确认关联返回 `associationsUnverified: true`，不声称关联清理成功。
 
 全局配置任务为 `cloudflare.api-token.*`，归授权日志；应用配置、绑定和刷新为 `apps.*`，归应用日志。路由任务为 `apps.worker.routes.*`，访问开关为 `apps.worker.dev.*`，删除为 `apps.worker.delete`，预览/继续/接受为 `apps.worker.deletion.*`。任务结果不含 Token、源码、完整产物或 Secret 原值。清除操作不撤销 Cloudflare Token。新凭据纳入 ZIP 配置备份；单文件创建或接管 Worker 记录时本地配置至少为 schema 4，域名变更至少为 schema 5，多模块创建或 Worker 更新至少为 schema 7 / record 4。资源绑定至少为 schema 8 / record 5，路由/访问开关至少为 schema 9 / record 6，旧远端删除至少为 schema 10 / record 7；删除快照及分步计划至少为 config schema 23 / Worker record 9，兼容读取旧记录。配置 ZIP 保存计划而不包含完整快照文件，恢复只改变本地状态，不重放写云端。资源新建、独立删除及 KV/D1/R2 内容管理见对应章节，配置备份不包含资源数据。
+
+### Cloudflare Queues
+
+| 方法与路径 | 请求与响应 |
+| --- | --- |
+| `GET /api/apps/accounts/{id}/queues` | `provider=workers`（默认）或 `pages`；返回 `{ items, checkedAt }`，完整读取账号队列，最多 100 页/10,000 项 |
+| `GET /api/apps/accounts/{id}/queues/{queueId}` | 同上 provider；返回单队列 `{ items: [queue], checkedAt }`，Queue ID 为官方32位标识符 |
+
+`queue` 保留 `queue_id`、`queue_name`、区域、创建/修改时间、已知投递 `settings`、`producers`/`consumers` 及可选总数。消费者仅返回已知的身份、类型、目标、死信队列和设置，不转发未知扩展字段。缺失总数不是零，详情关联可能部分返回；列表中缺失/重复身份、错误分页或未读完整均失败。
+
+需要登录；复用所选平台的有效 Token 并核实响应时账号/凭据身份未变，需要 Queues 读取权限。不支持 POST/PUT/DELETE，不创建任务、不读取或消费消息、不改变 Token。
 
 ### Worker 监控
 
