@@ -162,7 +162,7 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 422, "worker_history", err.Error()
 	case errors.Is(err, apps.ErrAccountInUse):
 		status, code, message = 409, "account_in_use", err.Error()
-	case errors.Is(err, apps.ErrWorkerDrift):
+	case errors.Is(err, apps.ErrWorkerDrift), errors.Is(err, apps.ErrWorkerConfigurationChanged):
 		status, code, message = 409, "revision_conflict", err.Error()
 	case errors.Is(err, cloudflareapi.ErrWorkerUpdateChanged), errors.Is(err, cloudflareapi.ErrWorkerVersionConflict):
 		status, code, message = 409, "worker_update_conflict", err.Error()

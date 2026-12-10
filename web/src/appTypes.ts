@@ -69,18 +69,25 @@ export type WorkerDeletionPlan = { detach: boolean; snapshotId: string; identity
 export type WorkerDeletePreview = { name: string; tag: string; etag: string; modifiedAt: string; hasAssets: boolean; fingerprint: string; domains: WorkerDomain[]; routes: WorkerRoute[]; namespaces: { id: string; name: string; class: string; script: string }[]; preserved: WorkerResource[]; dev?: WorkerDev; blockers: string[]; cleanup: boolean; detachRoutes: (WorkerRoute & { zoneId: string })[]; identityFingerprint: string }
 export type WorkerDeleteSnapshot = { preview?: WorkerDeletePreview; record?: WorkerRecord; outcome?: 'absent' | 'present' | 'replaced'; checkedAt: string; cacheMiss: boolean; stale: boolean }
 export type WorkerHistoryEntry = {
-  purpose?: 'delete' | 'cron' | 'version'
+  purpose?: 'delete' | 'cron' | 'version' | 'configuration'
   id: string; accountId: string; name: string; createdAt: string
   versionId: string; deploymentId: string; fingerprint: string
   bundleSha256: string; settingsSha256: string; moduleCount: number
   hasAssets: boolean; hasCronSnapshot?: boolean; size: number; sha256: string
   versionNumber?: number; sourceMapCount?: number; artifactSha256?: string; combinedSettingsSha256?: string
+  domainCount?: number; routeCount?: number; cronCount?: number
+}
+export type WorkerHistoryConfiguration = {
+  workerFingerprint: string; contentFingerprint: string
+  routing: { accountId: string; name: string; tag: string; domains: (WorkerDomain & { editable: boolean })[]; routes: (WorkerRoute & { zoneId: string; zoneName: string })[]; dev: WorkerDev; sourceFingerprint: string; digest: string }
+  crons: { items: WorkerCron[]; sourceFingerprint: string; editable: boolean; digest: string }
 }
 export type WorkerHistoryDetail = {
   schema: number; id: string; accountId: string; name: string
   entry: WorkerHistoryEntry; bundle: WorkerBundle; settings: Record<string, unknown>
   scriptType?: 'modules' | 'service_worker'; deletion?: WorkerDeletePreview; crons?: string[]
   version?: { number: number; createdAt: string; sourceMaps: WorkerModule[] }
+  configuration?: WorkerHistoryConfiguration
 }
 
 export type PagesArtifact = { files: { name: string; content: string }[] }

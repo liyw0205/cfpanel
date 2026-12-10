@@ -204,6 +204,7 @@ URI 请求示例：
 | `GET /api/apps/accounts/{id}/workers/{name}/edit?mode=version` | 明确读取当前单版本100%部署的固定 ES Module 版本，额外返回 `versioned: true`、`versionNumber` 与 `sourceMaps`；默认接口不自动切换，其他 mode 为 `400 invalid_input` |
 | `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改/删除前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含用途、身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
+| `POST /api/apps/accounts/{id}/workers/{name}/history` | `confirmName`、当前管理记录 `revision`；读取代码/配置、Cron、域名/路由与 workers.dev 后保存本机组合快照，返回 `202 Task`，kind 为 `apps.worker.history.save`；需要登录、CSRF，建议 Idempotency-Key，不修改 Cloudflare |
 | `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}` | 返回 `entry`、`schema`、`id`、`accountId`、`name`、完整 `bundle` 和可回读 `settings`；删除快照还含 `scriptType`、`deletion`，Cron 快照含真实 `scriptType` 和 `crons` 数组。Secret 绑定仅保留名称和类型，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}/download` | 下载私有 ZIP，包含 `manifest.json`、`settings.json`、`modules/` 原始模块文件，Cron 快照另含 `crons.json`，禁止缓存 |
 | `GET /api/apps/accounts/{id}/workers/{name}/deployments` | 实时读取云端近期部署，返回 `items`、当前 `workerTag`、部署 `fingerprint`、`latestVersionId`、本机 `record` 和 `checkedAt`；首项为当前部署，版本流量使用 `version_id`、`percentage`。不返回版本资源或 Secret |
@@ -322,6 +323,10 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 固定更新使用指定版本继承的JSON上传与分阶段独立 `script-settings` 写入。持久意图使用Config49 / Worker26，在 `record.update.version` 保存指定基线、明确上传ID/版本号/时间、产物/运行设置/独立设置摘要及设置提交阶段，不保存源码、Secret或设置patch原值。必须精确回读指定上传版本及单版本100%部署，必要设置核验通过才ready；未知上传或设置结果只读恢复，刷新不重放任何云写入。Assets配置回读接受默认根路径 `/`；非根 `base_path`、未知配置字段或支持字段漂移保留为待核验，不继续独立设置写入或误报成功。已有Assets而未提供完整替换产物时写前拒绝，尚不承诺旧Assets无损保留、完整非版本化设置或域名路由组合恢复。
 
 固定版本更新前保存 `schema: 4` / `purpose: version` 本地快照；明确下载的ZIP包含 `sourcemaps/`、`version-metadata.json`、`script-settings.json` 和相应manifest字段，普通历史JSON不返回完整私有基线。旧schema1-3仍可读取。前端载入schema4历史草稿时，在主动固定模式下同时载入其映射；不会自动部署或恢复未知Secret、资产文件和域名路由。
+
+手动组合快照使用 `schema: 5` / `purpose: configuration`，首次保存前升级 Config52。仅允许已接管、ready 且无待核验操作的 Worker；两次完整读取必须一致，保存前再次核对账号、有效 Token 和管理记录 revision，不使用旧缓存作为保存基线。ES Module 保存单版本100%部署的固定内容、源码映射及独立脚本设置，较新的未部署版本不代替线上版本；经典 Service Worker 保留其真实脚本格式。两次核对不构成云端原子锁，读取失败、漂移、格式保护或存储失败不产生有效历史条目，不写云端。
+
+条目额外包含 `domainCount`、`routeCount`、`cronCount`（零值可省略），普通详情的 `configuration` 包含 `workerFingerprint`、`contentFingerprint`、`routing` 和 `crons`。routing 绑定固定账号/Worker，包含域名、带区域身份的路由、workers.dev、opaque `sourceFingerprint` 及本地可重算 `digest`；Cron 包含安全 `items`、`editable`、opaque `sourceFingerprint` 和本地 `digest`。未知字段参与源摘要但不返回、不重放，未知Cron或旧路由保持只读；这些摘要不能互相替代。ZIP另含 `routing.json`、`cron-state.json`，固定Module仍含源码映射和私有基线。组合快照复用原历史目录及合计最近10份保留，与配置ZIP备份独立；更新备份只保护小索引，不复制大payload。当前可保存、查看、下载及使用既有代码草稿入口，不自动恢复Cron或域名路由，完整组合恢复尚未开放。
 
 代码/变量/资源绑定更新还会先独立保存完整模块和可回读配置快照，保存失败不写远端。`history` 列表按新到旧返回，`id` 等于关联更新任务 ID；条目包含 `accountId`、`name`、`createdAt`、`versionId`、`deploymentId`、`fingerprint`、`bundleSha256`、`settingsSha256`、`moduleCount`、`hasAssets`、存储 JSON 的 `size` 和 `sha256`。该 SHA256 校验本机原始快照 JSON，不是导出 ZIP 的摘要。历史记录表示修改前状态，不等同任务成功。更新成功结果新增 `snapshotId`。
 

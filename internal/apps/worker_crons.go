@@ -67,12 +67,11 @@ func (m *Manager) CachedWorkerCrons(id, name string) (WorkerCronsSnapshot, error
 }
 
 func (m *Manager) readWorkerCrons(ctx context.Context, credential Credential, accountID, name string) (WorkerCronsSnapshot, error) {
-	items, err := m.Client.ReadWorkerCrons(ctx, credential.Token, accountID, name)
+	state, err := m.Client.ReadWorkerCronState(ctx, credential.Token, accountID, name)
 	if err != nil {
 		return WorkerCronsSnapshot{}, err
 	}
-	editable := !slices.ContainsFunc(items, func(item cloudflareapi.WorkerCron) bool { return !item.Editable })
-	return WorkerCronsSnapshot{Items: items, Fingerprint: cloudflareapi.WorkerCronsFingerprint(accountID, name, cronValues(items)), CheckedAt: time.Now().UTC(), Editable: editable, credential: accountID + ":" + tokenFingerprint(credential)}, nil
+	return WorkerCronsSnapshot{Items: state.Items, Fingerprint: cloudflareapi.WorkerCronsFingerprint(accountID, name, cronValues(state.Items)), CheckedAt: time.Now().UTC(), Editable: state.Editable, credential: accountID + ":" + tokenFingerprint(credential)}, nil
 }
 
 // Recovery never resubmits the original PUT. Failed reads leave the cache intact.

@@ -1,6 +1,7 @@
 package cloudflareapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -21,6 +22,12 @@ type WorkerCron struct {
 	CreatedOn  string `json:"created_on,omitempty"`
 	ModifiedOn string `json:"modified_on,omitempty"`
 	Editable   bool   `json:"editable"`
+}
+
+type WorkerCronState struct {
+	Items       []WorkerCron `json:"items"`
+	Fingerprint string       `json:"fingerprint"`
+	Editable    bool         `json:"editable"`
 }
 
 // Cloudflare, not a local cron engine, validates schedule semantics (including L/W/#).
@@ -56,27 +63,38 @@ func WorkerCronsFingerprint(accountID, name string, crons []string) string {
 }
 
 func (c *Client) ReadWorkerCrons(ctx context.Context, token, accountID, name string) ([]WorkerCron, error) {
+	state, err := c.ReadWorkerCronState(ctx, token, accountID, name)
+	return state.Items, err
+}
+
+// The opaque fingerprint also covers unknown fields. They are never replayed.
+func (c *Client) ReadWorkerCronState(ctx context.Context, token, accountID, name string) (WorkerCronState, error) {
 	endpoint, err := workerEndpoint(accountID, name)
 	if err != nil {
-		return nil, err
+		return WorkerCronState{}, err
+	}
+	var raw json.RawMessage
+	info, err := c.JSON(ctx, token, http.MethodGet, endpoint+"/schedules", nil, &raw)
+	if err != nil {
+		return WorkerCronState{}, err
 	}
 	var result struct {
 		Schedules []json.RawMessage `json:"schedules"`
 	}
-	info, err := c.JSON(ctx, token, http.MethodGet, endpoint+"/schedules", nil, &result)
-	if err != nil {
-		return nil, err
+	var full map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if json.Unmarshal(raw, &result) != nil || decoder.Decode(&full) != nil || full == nil || result.Schedules == nil || len(result.Schedules) > MaxWorkerCrons || info.Page < 0 || info.Page > 1 || info.TotalPages < 0 || info.TotalPages > 1 || info.TotalCount < 0 || info.TotalCount > len(result.Schedules) || info.Cursor != "" {
+		return WorkerCronState{}, &Error{Status: 200, InvalidResponse: true}
 	}
-	if result.Schedules == nil || len(result.Schedules) > MaxWorkerCrons || info.Page < 0 || info.Page > 1 || info.TotalPages < 0 || info.TotalPages > 1 || info.TotalCount < 0 || info.TotalCount > len(result.Schedules) || info.Cursor != "" {
-		return nil, &Error{Status: 200, InvalidResponse: true}
-	}
+	state := WorkerCronState{Editable: len(full) == 1}
 	values := make([]string, 0, len(result.Schedules))
 	items := make([]WorkerCron, 0, len(result.Schedules))
 	for _, data := range result.Schedules {
 		var item WorkerCron
 		var fields map[string]json.RawMessage
 		if json.Unmarshal(data, &item) != nil || json.Unmarshal(data, &fields) != nil {
-			return nil, &Error{Status: 200, InvalidResponse: true}
+			return WorkerCronState{}, &Error{Status: 200, InvalidResponse: true}
 		}
 		item.Editable = true
 		for key := range fields {
@@ -87,12 +105,20 @@ func (c *Client) ReadWorkerCrons(ctx context.Context, token, accountID, name str
 		values = append(values, item.Cron)
 		item.Cron = strings.ToUpper(strings.Join(strings.Fields(item.Cron), " "))
 		items = append(items, item)
+		state.Editable = state.Editable && item.Editable
 	}
 	if _, err := NormalizeWorkerCrons(values); err != nil {
-		return nil, &Error{Status: 200, InvalidResponse: true}
+		return WorkerCronState{}, &Error{Status: 200, InvalidResponse: true}
 	}
 	slices.SortFunc(items, func(a, b WorkerCron) int { return strings.Compare(a.Cron, b.Cron) })
-	return items, nil
+	schedules := full["schedules"].([]any)
+	slices.SortFunc(schedules, func(a, b any) int {
+		left := strings.ToUpper(strings.Join(strings.Fields(a.(map[string]any)["cron"].(string)), " "))
+		right := strings.ToUpper(strings.Join(strings.Fields(b.(map[string]any)["cron"].(string)), " "))
+		return strings.Compare(left, right)
+	})
+	state.Items, state.Fingerprint = items, workerDigest([]any{accountID, name, full})
+	return state, nil
 }
 
 func (c *Client) WriteWorkerCrons(ctx context.Context, token, accountID, name string, crons []string) error {

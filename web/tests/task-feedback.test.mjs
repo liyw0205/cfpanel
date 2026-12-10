@@ -4,6 +4,18 @@ import { createTaskFeedbackTracker, isQuietTask, taskCategory, taskNames } from 
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('configuration snapshots report once in application logs without implying deployment', () => {
+  const kind = 'apps.worker.history.save', tracker = createTaskFeedbackTracker();
+  assert.equal(taskCategory(kind), 'applications');
+  assert.equal(taskNames[kind], '保存 Worker 组合快照');
+  const saved = task('succeeded', kind, 'snapshot', { result: { snapshotId: 'snapshot', remoteChanged: false } });
+  assert.deepEqual(tracker.accept(saved), { kind: 'status', message: '组合快照保存成功' });
+  assert.equal(tracker.accept(saved), undefined);
+  for (const state of ['failed', 'cancelled', 'interrupted']) {
+    assert.doesNotMatch(createTaskFeedbackTracker().accept({ ...saved, state })?.message || '', /保存成功|部署成功/);
+  }
+});
+
 test('compatible application discovery reports scope without claiming a complete modern index', () => {
   const result = { discoverySource: 'scripts', discoveryLimited: true, count: 1 };
   assert.equal(taskCategory('apps.refresh'), 'applications');
