@@ -128,14 +128,21 @@ func (c *Client) request(ctx context.Context, token, method, endpoint, contentTy
 }
 
 func (c *Client) do(ctx context.Context, token, method, endpoint, contentType string, body io.Reader, headers http.Header, dst any) (PageInfo, error) {
+	return c.doWithResponseLimit(ctx, token, method, endpoint, contentType, body, headers, dst, responseLimit)
+}
+
+func (c *Client) doWithResponseLimit(ctx context.Context, token, method, endpoint, contentType string, body io.Reader, headers http.Header, dst any, limit int64) (PageInfo, error) {
 	var page PageInfo
+	if limit < 1 {
+		return page, &Error{InvalidResponse: true}
+	}
 	res, err := c.request(ctx, token, method, endpoint, contentType, body, headers)
 	if err != nil {
 		return page, err
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, responseLimit+1))
-	if err != nil || len(data) > responseLimit {
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || int64(len(data)) > limit {
 		return page, &Error{Status: res.StatusCode, InvalidResponse: true}
 	}
 	var envelope struct {
