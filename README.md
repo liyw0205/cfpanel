@@ -1,10 +1,10 @@
 # CFPanel
 
-CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板。通过 Cloudflare 浏览器授权或导入 `cert.pem` 管理隧道，可创建、配置、启动、停止和删除隧道，并使用 `cloudflared` 为指定隧道设置域名路由。
+CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板。可通过 Cloudflare 浏览器授权、导入 `cert.pem` 或使用 Cloudflare API Token 管理隧道，可创建、配置、启动、停止和删除隧道，并使用 `cloudflared` 为指定隧道设置域名路由。
 
 面板提供 `cloudflared` 安装与更新、CFPanel 在线更新、配置备份恢复和操作日志。默认监听 `0.0.0.0:19119`。首次打开时设置面板管理 Token；它只用于登录面板，与 Cloudflare 证书授权分开。
 
-项目不提供 Cloudflare API Token 配置、DNS 区域/记录管理或 Workers/Pages 管理。
+API Token 仅作为 Cloudflare Tunnel 授权凭据使用；面板不提供全局 API Token 配置、通用 DNS 区域/记录管理或 Workers/Pages 管理。
 
 ## 安装
 

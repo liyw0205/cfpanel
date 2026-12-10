@@ -111,6 +111,69 @@ func TestLoginRequiresExplicitReauthorizationWithExistingCertificate(t *testing.
 	}
 }
 
+func TestTokenAuthorizationCreatesLocalCloudflaredCredentialWithoutLoggingToken(t *testing.T) {
+	a, s, cookie, csrf := testServer(t)
+	if err := a.Store.Write("bin/cloudflared", []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	a.Cloudflared.Inspect = func(context.Context, string) (string, cloudflared.Capabilities, error) {
+		return "2026.11.2", cloudflared.Capabilities{JSON: true, NoAutoUpdate: true}, nil
+	}
+	a.Cloudflared.Invalidate()
+	accountID, zoneID, token := strings.Repeat("a", 32), strings.Repeat("b", 32), "cfut-secret-fixture-not-for-logs"
+	a.Cloudflare.Execute = func(_ context.Context, _, _ string, args []string, _ func(string)) ([]byte, error) {
+		if slices.Contains(args, token) {
+			t.Errorf("API Token was passed directly as a cloudflared argument")
+		}
+		return []byte("[]"), nil
+	}
+	body, err := json.Marshal(map[string]string{"accountId": accountID, "zoneId": zoneID, "token": token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := call(s, "POST", "/api/cloudflare/accounts/legacy/token", string(body), cookie, csrf, "http://panel.test")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("token authorization was not accepted: %d %s", w.Code, w.Body)
+	}
+	var created tasks.Task
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		created, err = a.Tasks.Get(created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created.State == "succeeded" || created.State == "failed" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if created.State != "succeeded" {
+		t.Fatalf("token authorization failed: %+v", created)
+	}
+	data, err := a.Store.Read("cloudflare/cert.pem", cloudflared.CredentialLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := cloudflared.ParseOriginCert(data)
+	if err != nil || cert.APIToken != token || cert.AuthMethod != "api_token" {
+		t.Fatalf("token credential was not saved: %+v, %v", cert, err)
+	}
+	status := a.Accounts.Status(cloudflared.LegacyAccountID)
+	if status.State != "authorized" || status.AuthMethod != "api_token" || status.AccountID != accountID || status.ZoneID != zoneID {
+		t.Fatalf("token authorization status not reflected: %+v", status)
+	}
+	taskData, err := a.Store.Read("tasks/"+created.ID+".json", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(taskData), token) {
+		t.Fatal("API Token was persisted in task logs")
+	}
+}
+
 func TestCredentialUploadLimits(t *testing.T) {
 	a, s, cookie, csrf := testServer(t)
 	for _, mode := range []string{"invalid", "large", "multiple"} {

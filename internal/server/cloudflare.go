@@ -482,6 +482,35 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if len(parts) == 2 && parts[1] == "token" && r.Method == http.MethodPost {
+		var body struct {
+			AccountID string `json:"accountId"`
+			ZoneID    string `json:"zoneId"`
+			Token     string `json:"token"`
+			Force     bool   `json:"force"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if _, err := cloudflared.NewTokenOriginCert(body.AccountID, body.ZoneID, body.Token); err != nil {
+			errorResponse(w, err)
+			return
+		}
+		if registry.Status(id).CertificatePresent && !body.Force {
+			errorResponse(w, cloudflared.ErrAuthorizationExists)
+			return
+		}
+		if !s.App.Cloudflared.Status(r.Context()).Usable {
+			errorResponse(w, cloudflared.ErrUnavailable)
+			return
+		}
+		hash := sha256.Sum256([]byte(body.Token))
+		params := map[string]any{"accountId": strings.ToLower(body.AccountID), "zoneId": strings.ToLower(body.ZoneID), "tokenHash": hex.EncodeToString(hash[:]), "force": body.Force}
+		s.startTask(w, r, "cloudflare.token.authorize", "account:"+id, params, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return registry.AuthorizeWithToken(ctx, run, id, body.AccountID, body.ZoneID, body.Token, body.Force)
+		})
+		return
+	}
 	if len(parts) == 2 && parts[1] == "login" && r.Method == http.MethodPost {
 		force, ok := decodeLoginRequest(w, r)
 		if !ok {

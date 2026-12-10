@@ -21,7 +21,7 @@ CFPanel API 面向面板自身的 Web 前端，不是 Cloudflare 通用 API 代�
 | --- | --- |
 | `/api/overview`、`/api/config` | 概览和面板设置 |
 | `/api/cloudflare/status`、`/api/cloudflare/accounts` | Cloudflare 证书授权状态和本地账号资料 |
-| `/api/cloudflare/accounts/{id}/login`、`cert/import`、`refresh`、`logout` | 账号授权、证书导入、只读刷新和清理本机授权 |
+| `/api/cloudflare/accounts/{id}/login`、`token`、`cert/import`、`refresh`、`logout` | 浏览器/Token 授权、证书导入、只读刷新和清理本机授权 |
 | `/api/tunnels`、`/api/tunnels/{id}` | 隧道列表、创建、配置和删除 |
 | `/api/tunnels/{id}/start`、`stop`、`restart`、`autostart` | 本机隧道生命周期与自启策略 |
 | `/api/tunnels/{id}/dns` | 当前隧道的 cloudflared 域名路由命令；不提供通用 DNS 记录管理 |
@@ -35,6 +35,8 @@ CFPanel API 面向面板自身的 Web 前端，不是 Cloudflare 通用 API 代�
 路由配置中的 ingress 校验/预览、证书及凭据 multipart 导入、备份 ZIP 与更新日志接口由当前前端按需调用。请求字段以对应页面提交的 JSON 为准；错误响应统一包含 `{ "error": { "code", "message" } }`。
 
 授权登录可提交 `{ "force": true }` 表示用户已明确确认重新授权。已有本机证书时，未显式确认的登录请求返回 `409 authorization_exists`；应优先调用 `refresh` 验证现有证书。重新授权不会撤销旧的云端授权凭据。
+
+Token 授权请求提交 `{ "accountId": "...", "zoneId": "...", "token": "...", "force": false }`。Token 不会进入任务参数或日志；任务仅记录 Token 的 SHA-256 摘要。账户和区域 ID 必须是 32 位十六进制值，凭据通过 `cloudflared tunnel list` 核验。
 
 ## 已移除接口
 

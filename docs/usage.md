@@ -18,7 +18,9 @@ cfpanel auth reset
 2. 打开“Cloudflare 授权”，没有证书时选择“开始授权”。已有证书时先选择“验证当前授权”；只有证书无效或需要更换账号授权时，才确认“重新授权”。
 3. 打开 Cloudflare 官方授权链接并完成确认，等待任务结束。
 
-已有 `cert.pem` 时，可在授权页选择文件并导入。面板登录认证与 Cloudflare 证书授权相互独立。面板使用 cloudflared 的证书授权管理隧道，不提供 Cloudflare API Token 设置。
+已有 `cert.pem` 时，可在授权页选择文件并导入。也可选择“使用 API Token 授权”，填写账户 ID、区域 ID 和 Cloudflare API Token。面板会将 Token 写入 cloudflared 兼容的本机 `cert.pem` 凭据，并通过读取隧道列表验证；Token 保存在本机数据目录中，不会生成、撤销或列出 Token 秘钥。授权窗口中的按钮会打开 Cloudflare 官方 Token 列表页。配置备份会包含该授权文件，备份也应按敏感凭据保管。
+
+Token 至少需要账户级 Cloudflare Tunnel Read 权限；创建和删除隧道需要 Tunnel Edit，设置隧道域名路由还需要对应区域的 DNS Edit。账户 ID 和区域 ID 均为 32 位十六进制 ID。面板登录认证与 Cloudflare 授权相互独立。Token 授权会替换本机授权文件，但不会撤销 Cloudflare 上原有的 Token 或授权。
 
 可添加多个本地 Cloudflare 账号资料，并分别授权。每条隧道固定绑定到其创建或接管时核验的账号。移除账号只删除本机资料；该账号仍有关联隧道或任务时不会移除。清除本机授权不会撤销 Cloudflare 云端授权，也不会删除现有隧道凭据或远端隧道。
 

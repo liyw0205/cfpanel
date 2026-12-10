@@ -131,6 +131,13 @@ test('refresh and DNS discovery are tunnel logs, not authorization logs', () => 
   assert.equal(taskCategory('unknown.operation'), 'other');
 });
 
+test('Cloudflare API Token authorization is reported as an authorization task', () => {
+  const kind = 'cloudflare.token.authorize';
+  assert.equal(taskCategory(kind), 'authorization');
+  assert.equal(taskNames[kind], 'Cloudflare API Token 授权');
+  assert.match(createTaskFeedbackTracker().accept(task('succeeded', kind)).message, /API Token 验证并授权成功/);
+});
+
 test('DNS token and zone tasks have their own log category', () => {
   for (const kind of ['cloudflare.dns-token.set', 'cloudflare.dns-token.clear', 'cloudflare.zones.refresh', 'cloudflare.records.refresh', 'tunnel.dns.discover', 'tunnel.dns.bind', 'tunnel.dns.create']) assert.equal(taskCategory(kind), 'dns');
 });

@@ -29,10 +29,23 @@ var errLocalState = errors.New("Cloudflare local state is unavailable; check the
 func ValidUUID(id string) bool { return uuidPattern.MatchString(id) }
 
 type OriginCert struct {
-	ZoneID    string `json:"zoneID"`
-	AccountID string `json:"accountID"`
-	APIToken  string `json:"apiToken"`
-	Endpoint  string `json:"endpoint,omitempty"`
+	ZoneID     string `json:"zoneID"`
+	AccountID  string `json:"accountID"`
+	APIToken   string `json:"apiToken"`
+	Endpoint   string `json:"endpoint,omitempty"`
+	AuthMethod string `json:"authMethod,omitempty"`
+}
+
+func NewTokenOriginCert(accountID, zoneID, token string) ([]byte, error) {
+	accountID, zoneID = strings.ToLower(strings.TrimSpace(accountID)), strings.ToLower(strings.TrimSpace(zoneID))
+	if !validAccountIdentity(accountID) || !validAccountIdentity(zoneID) || len(token) < 8 || len(token) > 8192 || strings.TrimSpace(token) != token || strings.ContainsAny(token, "\r\n\t \x00") {
+		return nil, ErrInvalidCredentials
+	}
+	data, err := json.Marshal(OriginCert{ZoneID: zoneID, AccountID: accountID, APIToken: token, AuthMethod: "api_token"})
+	if err != nil {
+		return nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "ARGO TUNNEL TOKEN", Bytes: data}), nil
 }
 
 func ParseOriginCert(data []byte) (OriginCert, error) {
@@ -101,6 +114,8 @@ type RemoteSnapshot struct {
 type AuthorizationStatus struct {
 	State              string    `json:"state"`
 	AccountID          string    `json:"accountId,omitempty"`
+	ZoneID             string    `json:"zoneId,omitempty"`
+	AuthMethod         string    `json:"authMethod,omitempty"`
 	CertificatePresent bool      `json:"certificatePresent"`
 	CheckedAt          time.Time `json:"checkedAt"`
 	Stale              bool      `json:"stale"`
@@ -200,6 +215,11 @@ func (a *Account) Status() AuthorizationStatus {
 		return result
 	}
 	result.AccountID = cert.AccountID
+	result.ZoneID = cert.ZoneID
+	result.AuthMethod = cert.AuthMethod
+	if result.AuthMethod == "" {
+		result.AuthMethod = "browser"
+	}
 	result.State = "unverified"
 	if !s.CheckedAt.IsZero() {
 		result.State = "authorized"

@@ -284,7 +284,7 @@ func (r *AccountRegistry) Profiles() []map[string]any {
 		if profile.AccountID != "" && status.CertificatePresent && !strings.EqualFold(profile.AccountID, status.AccountID) {
 			state, message = "invalid", "Cloudflare certificate identity does not match this account profile"
 		}
-		result = append(result, map[string]any{"id": profile.ID, "name": profile.Name, "accountId": profile.AccountID, "state": state, "certificatePresent": status.CertificatePresent, "checkedAt": status.CheckedAt, "stale": status.Stale, "error": message, "revision": profile.Revision})
+		result = append(result, map[string]any{"id": profile.ID, "name": profile.Name, "accountId": profile.AccountID, "zoneId": status.ZoneID, "state": state, "authMethod": status.AuthMethod, "certificatePresent": status.CertificatePresent, "checkedAt": status.CheckedAt, "stale": status.Stale, "error": message, "revision": profile.Revision})
 	}
 	return result
 }
@@ -811,6 +811,34 @@ func (r *AccountRegistry) Import(ctx context.Context, run *tasks.Run, id string,
 		return nil, err
 	}
 	return map[string]any{"authorized": true}, nil
+}
+
+func (r *AccountRegistry) AuthorizeWithToken(ctx context.Context, run *tasks.Run, id, accountID, zoneID, token string, force bool) (map[string]any, error) {
+	r.authMu.Lock()
+	defer r.authMu.Unlock()
+	account := r.Account(id)
+	if account == nil {
+		return nil, os.ErrNotExist
+	}
+	if r.Status(id).CertificatePresent && !force {
+		return nil, ErrAuthorizationExists
+	}
+	data, err := NewTokenOriginCert(accountID, zoneID, token)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := ParseOriginCert(data)
+	if err != nil {
+		return nil, err
+	}
+	items, err := account.importCandidate(ctx, run, data)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.commitAuthorization(id, account, cert.AccountID, data, items, run); err != nil {
+		return nil, err
+	}
+	return map[string]any{"authorized": true, "authMethod": "api_token", "tunnels": len(items)}, nil
 }
 
 func (r *AccountRegistry) Login(ctx context.Context, run *tasks.Run, id string, force bool) (map[string]any, error) {

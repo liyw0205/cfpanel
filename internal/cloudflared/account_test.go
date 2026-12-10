@@ -117,6 +117,25 @@ func TestOriginCertAndAuthorizationURL(t *testing.T) {
 	}
 }
 
+func TestNewTokenOriginCertUsesCloudflaredOriginCertFormat(t *testing.T) {
+	accountID, zoneID, token := strings.Repeat("a", 32), strings.Repeat("b", 32), "cfut-fixture-token-value"
+	data, err := NewTokenOriginCert(accountID, zoneID, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := ParseOriginCert(data)
+	if err != nil || cert.AccountID != accountID || cert.ZoneID != zoneID || cert.APIToken != token || cert.AuthMethod != "api_token" {
+		t.Fatalf("token origin cert was not preserved: %+v, %v", cert, err)
+	}
+	for _, input := range [][3]string{
+		{"bad", zoneID, token}, {accountID, "bad", token}, {accountID, zoneID, " short "}, {accountID, zoneID, "token\nvalue"},
+	} {
+		if _, err := NewTokenOriginCert(input[0], input[1], input[2]); err == nil {
+			t.Fatalf("invalid token authorization input accepted: %#v", input)
+		}
+	}
+}
+
 func TestLoginIsolatedAndPreservesOldCert(t *testing.T) {
 	for _, mode := range []string{"success", "no-cert", "bad-cert", "probe-failed", "save-failed"} {
 		t.Run(mode, func(t *testing.T) {
