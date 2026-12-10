@@ -304,6 +304,10 @@ func (c *Client) ReadWorker(ctx context.Context, token, accountID, name string) 
 	if _, err := c.JSON(ctx, token, http.MethodGet, endpoint+"/settings", nil, &worker.Settings); err != nil {
 		return Worker{}, err
 	}
+	return readWorkerSettings(worker)
+}
+
+func readWorkerSettings(worker Worker) (Worker, error) {
 	if len(worker.Settings) == 0 || len(worker.Settings) > 1<<20 {
 		return Worker{}, &Error{Status: http.StatusOK}
 	}

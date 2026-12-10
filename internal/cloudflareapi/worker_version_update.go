@@ -153,18 +153,8 @@ func PrepareWorkerVersionUpdate(name string, content WorkerVersionContent, scrip
 	if content.HasAssets && input.Assets == nil {
 		return WorkerVersionUpdatePlan{}, ErrWorkerVersionAssetsPreserve
 	}
-	var script map[string]json.RawMessage
-	var view WorkerScriptSettings
-	if len(scriptSettings) > 1<<20 || json.Unmarshal(scriptSettings, &script) != nil || script == nil || json.Unmarshal(scriptSettings, &view) != nil {
-		return WorkerVersionUpdatePlan{}, ErrWorkerUpdateUnsupported
-	}
-	for key, raw := range script {
-		switch key {
-		case "logpush", "tags", "tail_consumers", "observability":
-			settings[key] = raw
-		default:
-			return WorkerVersionUpdatePlan{}, ErrWorkerUpdateUnsupported
-		}
+	if err := mergeWorkerVersionScriptSettings(settings, scriptSettings); err != nil {
+		return WorkerVersionUpdatePlan{}, err
 	}
 	var date string
 	var flags []string
