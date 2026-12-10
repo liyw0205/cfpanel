@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 )
 
@@ -27,8 +26,8 @@ type Application struct {
 
 func ValidProvider(provider string) bool { return provider == "workers" || provider == "pages" }
 
-// The current Worker index lists account applications by name. Keep the legacy
-// script index separate: its tag/etag are required by deployment safety checks.
+// Account applications and deployed scripts can differ; discovery includes both.
+// ListApplications still exposes the script-only index for deployment checks.
 func (c *Client) DiscoverApplications(ctx context.Context, token, accountID, provider string) ([]Application, error) {
 	result, err := c.DiscoverApplicationList(ctx, token, accountID, provider)
 	return result.Items, err
@@ -60,10 +59,14 @@ func (c *Client) DiscoverApplicationList(ctx context.Context, token, accountID, 
 		info, err := c.JSON(ctx, token, http.MethodGet, endpoint, nil, &batch)
 		if err != nil {
 			var apiErr *Error
-			if page == 1 && errors.As(err, &apiErr) && !apiErr.InvalidResponse && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusForbidden && slices.Contains(apiErr.Codes, 10000)) {
+			if page == 1 && errors.As(err, &apiErr) && !apiErr.InvalidResponse && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusForbidden && containsCode(apiErr.Codes, 10000)) {
 				// The legacy endpoint must independently authorize the same token/account.
 				legacy, legacyErr := c.ListApplications(ctx, token, accountID, provider)
 				if legacyErr == nil {
+					if apiErr.Status == http.StatusForbidden && len(legacy) == 0 {
+						// An empty legacy index cannot prove access to current account Workers.
+						return ApplicationDiscovery{}, err
+					}
 					return ApplicationDiscovery{Items: legacy, Source: "scripts", Limited: true}, nil
 				}
 				// Preserve temporary/invalid-token failures instead of misclassifying them as a scope denial.
@@ -84,13 +87,50 @@ func (c *Client) DiscoverApplicationList(ctx context.Context, token, accountID, 
 		}
 		more := info.TotalPages > page || info.TotalCount > len(items) || info.TotalPages == 0 && info.TotalCount == 0 && len(batch) == 100
 		if !more {
-			return ApplicationDiscovery{Items: items, Source: "workers"}, nil
+			// The same script API is needed by create/detail preflights. A successful
+			// metadata index alone must not verify an unusable management credential.
+			legacy, err := c.ListApplications(ctx, token, accountID, provider)
+			if err != nil {
+				return ApplicationDiscovery{}, err
+			}
+			positions := make(map[string]int, len(items))
+			for index, item := range items {
+				positions[item.Name] = index
+			}
+			for _, script := range legacy {
+				if index, ok := positions[script.Name]; ok {
+					item := &items[index]
+					item.ETag, item.Tag = script.ETag, script.Tag
+					item.HasModules, item.HasAssets = script.HasModules, script.HasAssets
+					if item.ModifiedAt == "" {
+						item.ModifiedAt = script.ModifiedAt
+					}
+					if item.CreatedAt == "" {
+						item.CreatedAt = script.CreatedAt
+					}
+				} else {
+					if !ValidWorkerName(script.Name) || len(items) >= 10000 {
+						return ApplicationDiscovery{}, ErrResourceListIncomplete
+					}
+					items = append(items, script)
+				}
+			}
+			return ApplicationDiscovery{Items: items, Source: "workers+scripts"}, nil
 		}
 		if len(batch) == 0 {
 			return ApplicationDiscovery{}, ErrResourceListIncomplete
 		}
 	}
 	return ApplicationDiscovery{}, ErrResourceListIncomplete
+}
+
+func containsCode(codes []int, want int) bool {
+	for _, code := range codes {
+		if code == want {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) ListApplications(ctx context.Context, token, accountID, provider string) ([]Application, error) {

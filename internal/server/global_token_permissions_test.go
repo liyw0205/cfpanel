@@ -101,8 +101,8 @@ func TestGlobalTokenPermissionsCollectAllScopesAndPreservePreviousOnFailure(t *t
 			}
 			for _, service := range []string{"dns", "pages", "workers"} {
 				expected := 1
-				if service == "workers" && tc.statuses[2] == http.StatusForbidden && !tc.malformed {
-					expected = 2 // Both current and legacy indexes must independently reject access.
+				if service == "workers" && (tc.statuses[2] == http.StatusOK || tc.statuses[2] == http.StatusForbidden && !tc.malformed) {
+					expected = 2 // Current metadata and legacy script indexes are both checked.
 				}
 				if seen[service] != expected {
 					t.Fatalf("scope %s discovery requests: want %d, got %v", service, expected, seen)

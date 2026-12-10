@@ -379,23 +379,40 @@ func (a *Account) dnsAPIURL(path string, query url.Values) string {
 func (a *Account) verifyDNSToken(ctx context.Context, token, accountID string) (DNSZonePage, error) {
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.dnsAPIURL("/user/tokens/verify", nil), nil)
+	verify := func(endpoint string) error {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, a.dnsAPIURL(endpoint, nil), nil)
+		if err != nil {
+			return errors.New("cannot prepare DNS token verification")
+		}
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Accept", "application/json")
+		var verified struct {
+			Success bool `json:"success"`
+			Result  struct {
+				Status string `json:"status"`
+			} `json:"result"`
+		}
+		if err := a.doDNSJSON(request, &verified); err != nil {
+			return err
+		}
+		if !verified.Success || verified.Result.Status != "active" {
+			return ErrDNSUnauthorized
+		}
+		return nil
+	}
+	accountEndpoint := "/accounts/" + strings.ToLower(accountID) + "/tokens/verify"
+	var err error
+	if strings.HasPrefix(token, "cfat_") {
+		err = verify(accountEndpoint)
+	} else {
+		err = verify("/user/tokens/verify")
+		// Older account tokens have no prefix. Never fall back on network/rate errors.
+		if errors.Is(err, ErrDNSUnauthorized) || errors.Is(err, ErrDNSForbidden) {
+			err = verify(accountEndpoint)
+		}
+	}
 	if err != nil {
-		return DNSZonePage{}, errors.New("cannot prepare DNS token verification")
-	}
-	request.Header.Set("Authorization", "Bearer "+token)
-	request.Header.Set("Accept", "application/json")
-	var verified struct {
-		Success bool `json:"success"`
-		Result  struct {
-			Status string `json:"status"`
-		} `json:"result"`
-	}
-	if err := a.doDNSJSON(request, &verified); err != nil {
 		return DNSZonePage{}, err
-	}
-	if !verified.Success || verified.Result.Status != "active" {
-		return DNSZonePage{}, ErrDNSUnauthorized
 	}
 	return a.fetchZones(ctx, token, accountID, 1, "")
 }

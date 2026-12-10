@@ -38,6 +38,12 @@ func (e *Error) Error() string {
 		message = "Cloudflare API Token 无效或已失效"
 	case 403:
 		message = "Cloudflare API Token 缺少所选账号或操作的权限"
+		for _, code := range e.Codes {
+			if code == 10000 {
+				message = "Cloudflare 拒绝了所选账号或操作的 API 访问，请检查 Token 的账号资源范围及对应服务权限"
+				break
+			}
+		}
 	case 404:
 		message = "Cloudflare 资源不存在或当前 Token 无权访问"
 	case 429:

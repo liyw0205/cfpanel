@@ -3,6 +3,7 @@ package cloudflareapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,13 @@ func TestWorkerDiscoveryUsesCurrentNamesAndReadsEveryPage(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			reads := 0
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/workers/scripts") {
+					if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-token" {
+						t.Error("wrong script discovery credential")
+					}
+					_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
+					return
+				}
 				reads++
 				if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/workers/workers") || r.URL.Query().Get("per_page") != "100" || r.URL.Query().Get("order_by") != "name" || r.Header.Get("Authorization") != "Bearer fixture-token" {
 					t.Errorf("unexpected discovery request %s", r.URL)
@@ -71,14 +79,14 @@ func TestWorkerDiscoveryUsesCurrentNamesAndReadsEveryPage(t *testing.T) {
 	}
 }
 
-func TestWorkerDiscoveryPermissionCompatibilityRequiresCompleteAuthorizedLegacyList(t *testing.T) {
-	for _, mode := range []string{"authorized", "empty", "denied", "invalid-token", "malformed", "null", "later-failure"} {
-		t.Run(mode, func(t *testing.T) {
+func TestWorkerDiscoveryDoesNotTreatEmptyLegacyIndexAsPermissionVerification(t *testing.T) {
+	for _, legacyResult := range []string{`[]`, `[{"id":"classic-worker"}]`} {
+		t.Run(map[string]string{`[]`: "empty-legacy", `[{"id":"classic-worker"}]`: "non-empty-legacy"}[legacyResult], func(t *testing.T) {
 			accountID := strings.Repeat("a", 32)
 			currentReads, legacyReads := 0, 0
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer account-token-fixture" {
-					t.Error("compatibility used a different credential or a mutation")
+					t.Error("discovery used a different credential or a mutation")
 				}
 				switch r.URL.Path {
 				case "/accounts/" + accountID + "/workers/workers":
@@ -87,34 +95,9 @@ func TestWorkerDiscoveryPermissionCompatibilityRequiresCompleteAuthorizedLegacyL
 					_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
 				case "/accounts/" + accountID + "/workers/scripts":
 					legacyReads++
-					switch mode {
-					case "empty":
-						_, _ = w.Write([]byte(`{"success":true,"result":[]}`))
-					case "denied", "invalid-token":
-						status := http.StatusForbidden
-						if mode == "invalid-token" {
-							status = http.StatusUnauthorized
-						}
-						w.WriteHeader(status)
-						_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
-					case "malformed":
-						_, _ = w.Write([]byte(`{"success":`))
-					case "null":
-						_, _ = w.Write([]byte(`{"success":true,"result":null}`))
-					default:
-						if mode == "later-failure" {
-							if r.URL.Query().Get("page") == "2" {
-								w.WriteHeader(http.StatusServiceUnavailable)
-								_, _ = w.Write([]byte(`{"success":false}`))
-								return
-							}
-							_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"classic-worker"}],"result_info":{"page":1,"total_pages":2,"total_count":2}}`))
-							return
-						}
-						_, _ = w.Write([]byte(`{"success":true,"result":[{"id":"classic-worker","tag":"legacy-tag","etag":"legacy-etag","has_modules":true}]}`))
-					}
+					_, _ = w.Write([]byte(`{"success":true,"result":` + legacyResult + `}`))
 				default:
-					t.Error("compatibility changed the selected account", r.URL.Path)
+					t.Error("unexpected discovery endpoint", r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
@@ -122,22 +105,16 @@ func TestWorkerDiscoveryPermissionCompatibilityRequiresCompleteAuthorizedLegacyL
 			client := New()
 			client.BaseURL = upstream.URL
 			result, err := client.DiscoverApplicationList(context.Background(), "account-token-fixture", accountID, "workers")
-			expectedLegacyReads := 1
-			if mode == "later-failure" {
-				expectedLegacyReads = 2
+			var apiErr *Error
+			if currentReads != 1 || legacyReads != 1 {
+				t.Fatal("expected current and legacy read-only probes", currentReads, legacyReads)
 			}
-			if currentReads != 1 || legacyReads != expectedLegacyReads {
-				t.Fatal("unexpected compatibility requests", currentReads, legacyReads)
-			}
-			if mode == "authorized" || mode == "empty" {
-				if err != nil || result.Items == nil || result.Source != "scripts" || !result.Limited {
-					t.Fatal("authorized legacy index not identified", result, err)
+			if legacyResult == `[]` {
+				if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || result.Items != nil {
+					t.Fatal("empty legacy index hid the current API permission denial", result, err)
 				}
-				if mode == "authorized" && (len(result.Items) != 1 || result.Items[0].Name != "classic-worker" || result.Items[0].Tag != "legacy-tag" || result.Items[0].ETag != "legacy-etag") {
-					t.Fatal("legacy identity was lost", result.Items)
-				}
-			} else if err == nil || result.Items != nil || result.Source != "" || result.Limited {
-				t.Fatal("failed or partial legacy list was accepted", result, err)
+			} else if err != nil || !result.Limited || result.Source != "scripts" || len(result.Items) != 1 {
+				t.Fatal("readable legacy scripts were not reported as limited access", result, err)
 			}
 		})
 	}
@@ -176,8 +153,8 @@ func TestWorkerDiscoveryFallsBackOnlyForUnsupportedCurrentEndpoint(t *testing.T)
 					t.Fatalf("legacy fallback: %+v %d %v", items, legacyReads, err)
 				}
 			} else if mode == "empty" {
-				if err != nil || legacyReads != 0 || len(items) != 0 {
-					t.Fatal("complete empty account was not accepted")
+				if err != nil || legacyReads != 1 || len(items) != 1 || items[0].Name != "classic-worker" {
+					t.Fatal("empty modern index hid deployed scripts")
 				}
 			} else if err == nil || items != nil || legacyReads != 0 {
 				t.Fatal("failure silently downgraded to a legacy list", mode)

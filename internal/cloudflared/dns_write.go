@@ -100,6 +100,8 @@ type dnsWriteIntentFile struct {
 
 type dnsAPIRecord struct {
 	ID                string                     `json:"id"`
+	ZoneID            string                     `json:"zone_id,omitempty"`
+	ZoneName          string                     `json:"zone_name,omitempty"`
 	Type              string                     `json:"type"`
 	Name              string                     `json:"name"`
 	Content           string                     `json:"content"`
@@ -132,7 +134,7 @@ func (record *dnsAPIRecord) UnmarshalJSON(data []byte) error {
 	}
 	for _, key := range []string{
 		"id", "type", "name", "content", "data", "ttl", "proxied", "priority", "modified_on",
-		"comment", "comment_modified_on", "created_on", "tags", "tags_modified_on", "settings", "meta", "proxiable",
+		"comment", "comment_modified_on", "created_on", "tags", "tags_modified_on", "settings", "meta", "proxiable", "zone_id", "zone_name",
 	} {
 		delete(fields, key)
 	}
@@ -863,6 +865,9 @@ func (a *Account) fetchRecord(ctx context.Context, token string, zone DNSZone, r
 }
 
 func normalizeDNSAPIRecord(item dnsAPIRecord, zone DNSZone) (DNSRecord, error) {
+	if item.ZoneID != "" && !strings.EqualFold(item.ZoneID, zone.ID) || item.ZoneName != "" && !strings.EqualFold(strings.TrimSuffix(item.ZoneName, "."), zone.Name) {
+		return DNSRecord{}, ErrDNSInvalidResponse
+	}
 	name, err := normalizeDNSRecordName(item.Name, zone.Name)
 	if err != nil || item.ID == "" || !dnsZoneIDPattern.MatchString(item.ID) || !dnsRecordTypePattern.MatchString(item.Type) || item.Type != strings.ToUpper(item.Type) || item.Name == "" || name != strings.ToLower(item.Name) || len(item.Content) > dnsContentLimit(item.Type) || strings.ContainsRune(item.Content, '\x00') || item.TTL < 1 || item.TTL > 86400 || item.Priority != nil && (*item.Priority < 0 || *item.Priority > 65535) {
 		return DNSRecord{}, ErrDNSInvalidResponse

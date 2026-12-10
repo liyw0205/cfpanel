@@ -32,6 +32,9 @@ func TestAPINeverFollowsCredentialRedirectOrEchoesErrors(t *testing.T) {
 		if !errors.As(err, &apiErr) || strings.Contains(err.Error(), "fixture-secret") {
 			t.Fatalf("unsafe error: %v", err)
 		}
+		if endpoint == "/forbidden" && !strings.Contains(err.Error(), "账号资源范围") {
+			t.Fatalf("permission denial lacks actionable scope guidance: %v", err)
+		}
 	}
 	if redirected.Load() != 0 {
 		t.Fatal("bearer request followed redirect")

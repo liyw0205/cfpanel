@@ -44,6 +44,14 @@ func tokenScopeCheck(service string, err error) TokenScopeCheck {
 	var apiErr *cloudflareapi.Error
 	if errors.Is(err, cloudflared.ErrDNSForbidden) || errors.As(err, &apiErr) && apiErr.Status == 403 && !apiErr.InvalidResponse {
 		check.State, check.Message = "denied", "缺少此服务或所选账号的读取权限"
+		if service == "workers" && apiErr != nil {
+			for _, code := range apiErr.Codes {
+				if code == 10000 {
+					check.Message = "Cloudflare 拒绝了所选账号的 Workers API 访问，请检查 Token 的账号资源范围及 Workers 权限"
+					break
+				}
+			}
+		}
 	} else if errors.Is(err, cloudflared.ErrDNSUnauthorized) || apiErr != nil && apiErr.Status == 401 && !apiErr.InvalidResponse {
 		check.State, check.Message = "invalid", "Token 无效或已失效，请检查后重试"
 	}

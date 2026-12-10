@@ -138,7 +138,7 @@ func (c *Client) ReadPagesProject(ctx context.Context, token, accountID, name st
 		} `json:"deployment_configs"`
 	}
 	data, _ := json.Marshal(raw)
-	if json.Unmarshal(data, &wire) != nil || wire.Name != name || !ValidPagesID(wire.ID) || !ValidPagesBranch(wire.ProductionBranch) || len(raw["uses_functions"]) == 0 || wire.Source != nil && wire.Source.Type == "" {
+	if json.Unmarshal(data, &wire) != nil || wire.Name != name || !ValidPagesID(wire.ID) || !ValidPagesBranch(wire.ProductionBranch) || wire.Source != nil && wire.Source.Type == "" {
 		return PagesProject{}, &Error{Status: 200}
 	}
 	var configs map[string]map[string]json.RawMessage

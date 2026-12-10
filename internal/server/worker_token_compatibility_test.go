@@ -41,8 +41,8 @@ func TestAccountTokenWorkerDiscoveryUsesCompatibleAccess(t *testing.T) {
 		}
 		if strings.HasSuffix(r.URL.Path, "/workers/workers") {
 			currentReads++
-			w.WriteHeader(403)
-			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":7003}]}`))
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/workers/scripts") {
@@ -134,8 +134,8 @@ func TestWorkerCompatibilityFailureDoesNotShrinkGlobalScopes(t *testing.T) {
 					t.Error("invalid compatibility request")
 				}
 				if strings.HasSuffix(r.URL.Path, "/workers/workers") {
-					w.WriteHeader(http.StatusForbidden)
-					_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":10000}]}`))
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"success":false,"errors":[{"code":7003}]}`))
 					return
 				}
 				if strings.HasSuffix(r.URL.Path, "/workers/scripts") && legacyStatus != http.StatusOK {
