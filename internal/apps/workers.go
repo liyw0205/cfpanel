@@ -1078,7 +1078,7 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 				return err
 			}
 		}
-		if latest.ConfigurationRestore != nil && (record.ConfigurationRestore == nil || !reflect.DeepEqual(latest.ConfigurationRestore, record.ConfigurationRestore)) {
+		if !reflect.DeepEqual(latest.ConfigurationRestore, record.ConfigurationRestore) {
 			return ErrWorkerConfigurationRestorePending
 		}
 		next := *record

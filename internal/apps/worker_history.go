@@ -329,7 +329,10 @@ func (m *Manager) saveWorkerSnapshotData(record *Record, credential Credential, 
 	return m.saveWorkerHistoryData(record, credential, taskID, entry, data)
 }
 
-func (m *Manager) saveWorkerHistoryData(record *Record, credential Credential, taskID string, entry WorkerHistoryEntry, data []byte) error {
+func (m *Manager) saveWorkerHistoryData(record *Record, credential Credential, taskID string, entry WorkerHistoryEntry, data []byte, preserveSnapshot ...string) error {
+	if len(preserveSnapshot) > 1 || len(preserveSnapshot) == 1 && (entry.Purpose != "configuration" || !taskIDPattern.MatchString(preserveSnapshot[0]) || preserveSnapshot[0] == taskID) {
+		return ErrWorkerHistory
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.Accounts.WithProfile(record.ProfileID, func() error {
@@ -351,6 +354,14 @@ func (m *Manager) saveWorkerHistoryData(record *Record, credential Credential, t
 		}
 		for _, existing := range index.Items {
 			if existing.ID == taskID {
+				return ErrWorkerHistory
+			}
+		}
+		// The recovery target must survive the baseline save, before the Record
+		// references either snapshot. Validate it before writing any new payload.
+		for _, id := range preserveSnapshot {
+			target, err := readWorkerHistory(m.Store, record.AccountID, record.Name, id)
+			if err != nil || target.Configuration == nil {
 				return ErrWorkerHistory
 			}
 		}
@@ -396,7 +407,10 @@ func (m *Manager) saveWorkerHistoryData(record *Record, credential Credential, t
 		}
 		index.Items = append([]WorkerHistoryEntry{entry}, index.Items...)
 		if len(index.Items) > WorkerHistoryLimit {
-			pinned := map[string]bool{}
+			pinned := map[string]bool{taskID: true}
+			for _, id := range preserveSnapshot {
+				pinned[id] = true
+			}
 			if latest.ConfigurationRestore != nil {
 				pinned[latest.ConfigurationRestore.SnapshotID] = true
 				pinned[latest.ConfigurationRestore.BaselineSnapshotID] = true

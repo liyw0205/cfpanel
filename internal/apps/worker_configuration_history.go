@@ -71,7 +71,7 @@ func normalizeWorkerConfigurationHistory(document *WorkerHistoryDocument, entry 
 }
 
 // Uses the same immutable payloads, retention and account/revision write guards.
-func (m *Manager) saveWorkerConfigurationSnapshot(record *Record, credential Credential, snapshot workerConfigurationState, taskID string) (WorkerHistoryEntry, error) {
+func (m *Manager) saveWorkerConfigurationSnapshot(record *Record, credential Credential, snapshot workerConfigurationState, taskID string, preserveSnapshot ...string) (WorkerHistoryEntry, error) {
 	if record == nil || !taskIDPattern.MatchString(taskID) || snapshot.Worker.Name != record.Name || snapshot.Worker.Fingerprint != record.Fingerprint || snapshot.Routing.Name != record.Name || snapshot.Routing.Tag != snapshot.Worker.Tag {
 		return WorkerHistoryEntry{}, ErrWorkerHistory
 	}
@@ -115,7 +115,7 @@ func (m *Manager) saveWorkerConfigurationSnapshot(record *Record, credential Cre
 	if normalizeWorkerConfigurationHistory(&document, entry) != nil {
 		return WorkerHistoryEntry{}, ErrWorkerHistory
 	}
-	if err := m.saveWorkerHistoryData(record, credential, taskID, entry, data); err != nil {
+	if err := m.saveWorkerHistoryData(record, credential, taskID, entry, data, preserveSnapshot...); err != nil {
 		return WorkerHistoryEntry{}, err
 	}
 	return entry, nil
