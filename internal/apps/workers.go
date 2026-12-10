@@ -426,6 +426,7 @@ func (m *Manager) ForgetWorker(ctx context.Context, id, name string, revision in
 		}
 		_ = m.Store.Remove(path.Dir(RecordPath(id, "workers", name)))
 		delete(m.workers, id+":"+name)
+		delete(m.routing, id+":"+name)
 		return nil
 	})
 }
@@ -490,6 +491,7 @@ func (m *Manager) RefreshWorker(ctx context.Context, id, name string) (WorkerSna
 		if errors.Is(err, cloudflareapi.ErrWorkerMissing) {
 			m.mu.Lock()
 			delete(m.workers, id+":"+name)
+			delete(m.routing, id+":"+name)
 			m.mu.Unlock()
 		}
 		return WorkerSnapshot{}, err
@@ -1265,6 +1267,11 @@ func workerMatchesIntent(worker cloudflareapi.Worker, intent *WorkerIntent) bool
 
 func (m *Manager) clearWorkersLocked(id string) {
 	delete(m.zones, id)
+	for key := range m.routing {
+		if strings.HasPrefix(key, id+":") {
+			delete(m.routing, key)
+		}
+	}
 	for key := range m.crons {
 		if strings.HasPrefix(key, id+":") {
 			delete(m.crons, key)

@@ -160,6 +160,10 @@ func (s *Server) workerAPI(w http.ResponseWriter, r *http.Request, parts []strin
 		s.workerAccessAPI(w, r, parts)
 		return
 	}
+	if len(parts) >= 5 && parts[4] == "routing" {
+		s.workerRoutingAPI(w, r, parts)
+		return
+	}
 	if len(parts) >= 5 && parts[4] == "crons" {
 		s.workerCronsAPI(w, r, parts)
 		return

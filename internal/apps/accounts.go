@@ -112,6 +112,7 @@ type Manager struct {
 	domains                   map[string]WorkerDomainsSnapshot
 	zones                     map[string]WorkerZonesSnapshot
 	access                    map[string]WorkerAccessSnapshot
+	routing                   map[string]WorkerRoutingSnapshot
 	crons                     map[string]WorkerCronsSnapshot
 	deletions                 map[string]WorkerDeleteSnapshot
 	pages                     map[string]PagesSnapshot
@@ -284,6 +285,7 @@ func (m *Manager) Configure(ctx context.Context, id, accountID, token, provider 
 		if global {
 			m.cache = map[string]Snapshot{}
 			m.workers = map[string]WorkerSnapshot{}
+			m.routing = nil
 			m.pages = nil
 			m.pagesDomains = nil
 			m.pagesDeletions = nil
@@ -330,6 +332,7 @@ func (m *Manager) ClearGlobal(revision int64) error {
 	}
 	m.cache = map[string]Snapshot{}
 	m.workers = map[string]WorkerSnapshot{}
+	m.routing = nil
 	m.pages = nil
 	m.pagesDomains = nil
 	m.pagesDeletions = nil
@@ -450,6 +453,7 @@ func (m *Manager) Invalidate() {
 	m.domains = nil
 	m.zones = nil
 	m.access = nil
+	m.routing = nil
 	m.crons = nil
 	m.pages = nil
 	m.pagesDomains = nil

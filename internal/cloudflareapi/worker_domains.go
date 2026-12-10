@@ -34,16 +34,18 @@ func NormalizeWorkerHostname(value string) (string, error) {
 }
 
 type WorkerDomain struct {
-	ID              string `json:"id"`
-	Hostname        string `json:"hostname"`
-	Service         string `json:"service"`
-	Environment     string `json:"environment"`
-	ZoneID          string `json:"zone_id"`
-	ZoneName        string `json:"zone_name"`
-	CertificateID   string `json:"cert_id,omitempty"`
-	Enabled         *bool  `json:"enabled,omitempty"`
-	PreviewsEnabled *bool  `json:"previews_enabled,omitempty"`
-	Fingerprint     string `json:"fingerprint"`
+	ID                 string `json:"id"`
+	Hostname           string `json:"hostname"`
+	Service            string `json:"service"`
+	Environment        string `json:"environment"`
+	ZoneID             string `json:"zone_id"`
+	ZoneName           string `json:"zone_name"`
+	CertificateID      string `json:"cert_id,omitempty"`
+	Enabled            *bool  `json:"enabled,omitempty"`
+	PreviewsEnabled    *bool  `json:"previews_enabled,omitempty"`
+	Fingerprint        string `json:"fingerprint"`
+	routingFingerprint string
+	routingEditable    bool
 }
 
 func WorkerDomainFingerprint(domain WorkerDomain) string {
@@ -59,7 +61,7 @@ func (c *Client) WorkerDomains(ctx context.Context, token, accountID string) ([]
 	items := []WorkerDomain{}
 	seen := map[string]bool{}
 	for page := 1; page <= 100; page++ {
-		var batch []WorkerDomain
+		var batch []json.RawMessage
 		info, err := c.JSON(ctx, token, http.MethodGet, fmt.Sprintf("/accounts/%s/workers/domains?page=%d&per_page=100", accountID, page), nil, &batch)
 		if err != nil {
 			return nil, err
@@ -67,12 +69,26 @@ func (c *Client) WorkerDomains(ctx context.Context, token, accountID string) ([]
 		if batch == nil || info.Page != 0 && info.Page != page || info.TotalPages < 0 || info.TotalCount < 0 || info.Cursor != "" {
 			return nil, &Error{Status: 200}
 		}
-		for _, item := range batch {
+		for _, raw := range batch {
+			var item WorkerDomain
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(raw, &item) != nil || json.Unmarshal(raw, &fields) != nil || fields == nil {
+				return nil, &Error{Status: 200}
+			}
 			hostname, err := NormalizeWorkerHostname(item.Hostname)
 			if err != nil || hostname != item.Hostname || !ValidWorkerDomainID(item.ID) || !ValidAccountID(item.ZoneID) || !ValidWorkerName(item.Service) || seen[item.ID] || len(items) >= 10000 {
 				return nil, &Error{Status: 200}
 			}
 			seen[item.ID] = true
+			item.routingFingerprint = workerDigest(fields)
+			item.routingEditable = item.Environment == "" || item.Environment == "production"
+			for key := range fields {
+				switch key {
+				case "id", "hostname", "service", "environment", "zone_id", "zone_name", "cert_id", "enabled", "previews_enabled":
+				default:
+					item.routingEditable = false
+				}
+			}
 			item.Fingerprint = WorkerDomainFingerprint(item)
 			items = append(items, item)
 		}

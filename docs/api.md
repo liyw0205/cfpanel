@@ -228,6 +228,12 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/access/{zoneId}/delete` | `confirmName`、`revision`、`routeId`、此条路由的 `fingerprint`；删除路由，保留 Worker、DNS 和资源，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/access/workers-dev/configure` | `confirmName`、`revision`、当前设置的 `fingerprint`、必填布尔值 `enabled` 与 `previews`；分别设置 workers.dev 与版本预览访问，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/access/{scope}/acknowledge` | `confirmName`、`revision`；重新读取并接受对应 scope 的当前状态，不重新写入远端，返回 `202 Task` |
+| `GET /api/apps/accounts/{id}/workers/{name}/routing` | 仅读本机完整域名/路由缓存，返回可选 `state`、本机 `record`、`checkedAt`、`cacheMiss`、`stale`；不调用 Cloudflare，不返回 Token |
+| `POST /api/apps/accounts/{id}/workers/{name}/routing/refresh` | `{ "automatic": false }`；读取单 production 服务的完整域名、全部服务路由及 workers.dev 设置，返回 `202 Task`，kind 为 `apps.worker.routing.refresh`；可取消，最长90秒，无云端写入 |
+
+完整路由缓存的 `state` 含 `name`、Worker `tag`、`domains`、`routes`、`dev` 和整体 `fingerprint`。域名保持独立域名接口的字段，增加 `editable`；路由保持独立区域接口的字段，增加 `zoneId`、`zoneName`。未知字段原值不返回，但参与一致性摘要并使关联只读；当前编辑器不支持的旧路由规则也只读。
+
+刷新先读取服务完整路由索引，再逐区域核对账号与同ID关联，两次完整读取摘要一致才保存；区域发现列表不是完整路由范围的证明。缺权限、未完整读取、多个服务环境或读取中身份变化均不能形成成功基线。workers.dev 账号地址不可读时，仍返回已核实的开关与 `addressError`，不推定地址不存在。自动刷新一分钟内命中缓存，手动刷新重新读取；失败保留旧结果与原验证时间，账号或有效 Token 变化使缓存失效。任务结果仅含数量、摘要及 `remoteChanged: false`，详情通过缓存接口读取。所有接口需要面板登录，POST需同源及CSRF；此接口只提供完整只读基线，不执行快照恢复或代替独立域名/路由管理。
 
 账号项的 `revision` 对应应用单独配置，未配置为 0；`global.revision` 独立用于全局配置。DNS Token 接口中的 revision 对应当前有效凭据。配置失败不替换原 Token，revision 冲突需重读后再提交。全局 Token 的 `accountId` 表示最近验证账号，不限制其他已绑定账号使用；各账号是否可访问仍由 Cloudflare 权限决定。
 

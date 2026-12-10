@@ -229,6 +229,7 @@ func (m *Manager) configureToken(ctx context.Context, id, accountID, token, serv
 		}
 		m.cache = map[string]Snapshot{}
 		m.workers = map[string]WorkerSnapshot{}
+		m.routing = nil
 		m.pages = nil
 		m.pagesDomains = nil
 		m.pagesDeletions = nil

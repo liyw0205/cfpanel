@@ -167,6 +167,7 @@ func (m *Manager) removeDeletedWorkerLocked(id, name string) error {
 	delete(m.cache, id+":workers")
 	delete(m.workers, id+":"+name)
 	delete(m.domains, id+":"+name)
+	delete(m.routing, id+":"+name)
 	delete(m.deletions, id+":"+name)
 	for key := range m.access {
 		if strings.HasPrefix(key, id+":"+name+":") {
@@ -319,6 +320,7 @@ func (m *Manager) AcknowledgeWorkerDelete(ctx context.Context, id, name string, 
 	m.mu.Lock()
 	delete(m.workers, id+":"+name)
 	delete(m.deletions, id+":"+name)
+	delete(m.routing, id+":"+name)
 	m.mu.Unlock()
 	result["accepted"] = true
 	return result, nil
