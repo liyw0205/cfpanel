@@ -89,6 +89,11 @@ export type WorkerHistoryDetail = {
   version?: { number: number; createdAt: string; sourceMaps: WorkerModule[] }
   configuration?: WorkerHistoryConfiguration
 }
+export type WorkerConfigurationChange = { section: string; key: string; action: 'same' | 'change' | 'add' | 'remove'; current: string; snapshot: string; readOnly: boolean }
+export type WorkerConfigurationPreview = {
+  accountId: string; name: string; snapshotId: string; revision: number; fingerprint: string; checkedAt: string
+  changes: WorkerConfigurationChange[]; issues: { code: string; key?: string; message: string }[]
+}
 
 export type PagesArtifact = { files: { name: string; content: string }[] }
 export type WorkerAssets = { artifact: PagesArtifact; binding: string; config: { html_handling: string; not_found_handling: string; run_worker_first: boolean } }

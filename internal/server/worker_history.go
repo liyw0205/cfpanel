@@ -31,11 +31,22 @@ func (s *Server) workerHistoryAPI(w http.ResponseWriter, r *http.Request, parts 
 		})
 		return
 	}
-	if r.Method != http.MethodGet || len(parts) < 5 || len(parts) > 7 || len(parts) == 7 && parts[6] != "download" {
+	if r.Method != http.MethodGet || len(parts) < 5 || len(parts) > 7 || len(parts) == 7 && parts[6] != "download" && parts[6] != "preview" {
 		fail(w, 404, "not_found", "Worker 历史接口不存在")
 		return
 	}
 	id, name := parts[1], parts[3]
+	if len(parts) == 7 && parts[6] == "preview" {
+		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+		defer cancel()
+		preview, err := s.App.Apps.PreviewWorkerConfiguration(ctx, id, name, parts[5])
+		if err != nil {
+			errorResponse(w, err)
+			return
+		}
+		respond(w, http.StatusOK, preview)
+		return
+	}
 	if len(parts) == 5 {
 		items, err := s.App.Apps.WorkerHistory(id, name)
 		if err != nil {

@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Download, Eye, FileClock, FileCode, RefreshCw, Save } from '@lucide/vue'
+import { Download, Eye, FileClock, FileCode, GitCompareArrows, RefreshCw, Save } from '@lucide/vue'
 import { api } from '../api'
 import { reportError } from '../feedback'
 import { downloadWorkerHistory } from '../workerHistoryDownload'
 import { activeTaskStates } from '../taskFeedback'
 import type { WorkerHistoryDetail, WorkerHistoryEntry } from '../appTypes'
 import type { Task } from '../types'
+import WorkerConfigurationPreviewPane from './WorkerConfigurationPreviewPane.vue'
 
 const props = defineProps<{ accountId: string; workerName: string; canEdit: boolean; canLoadCrons?: boolean; maintenance?: boolean; revision?: number; tasks?: Task[] }>()
 const emit = defineEmits<{ busy: [value: boolean]; changed: [task: Task]; loadCode: [snapshotId: string, restoreConfig: boolean]; loadCrons: [snapshotId: string] }>()
@@ -14,9 +15,10 @@ const items = ref<WorkerHistoryEntry[]>([]), detail = ref<WorkerHistoryDetail>()
 const restoreConfig = ref(false)
 const loading = ref(false), failed = ref(false), limit = ref(10)
 const pending = ref(false), taskId = ref('')
+const previewId = ref(''), previewBusy = ref(false)
 const task = computed(() => props.tasks?.find(item => item.taskId === taskId.value))
 const canSave = computed(() => props.canEdit && Number.isInteger(props.revision) && (props.revision || 0) > 0)
-const busy = computed(() => loading.value || pending.value || !!props.maintenance)
+const busy = computed(() => loading.value || pending.value || previewBusy.value || !!props.maintenance)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}/history`
 const controller = new AbortController()
 let disposed = false, handled = ''
@@ -52,7 +54,7 @@ async function load(id?: string) {
       if (!disposed) { detail.value = result; restoreConfig.value = false }
     } else {
       const result = await api<{items: WorkerHistoryEntry[]; limit: number}>(base, 'GET', undefined, undefined, controller.signal)
-      if (!disposed) { items.value = result.items; limit.value = result.limit; detail.value = undefined }
+      if (!disposed) { items.value = result.items; limit.value = result.limit; detail.value = undefined; previewId.value = '' }
     }
   } catch (cause) { if (!disposed) { failed.value = true; reportError(cause) } }
   finally { loading.value = false }
@@ -85,8 +87,10 @@ onUnmounted(() => { disposed = true; controller.abort(); detail.value = undefine
       <tr v-for="item in items" :key="item.id"><td><time class="meta">{{ new Date(item.createdAt).toLocaleString() }}</time><span class="mono">{{ label(item) }}</span></td><td>{{ item.moduleCount }}</td><td><div class="row history-actions">
         <button type="button" class="icon-button quiet" :title="`查看 ${label(item)}${item.purpose ? '' : ' 快照'}`" :aria-label="`查看 ${label(item)}${item.purpose ? '' : ' 快照'}`" :disabled="busy" @click="load(item.id)"><Eye :size="18"/></button>
         <button type="button" class="icon-button quiet" :title="`下载 ${label(item)}${item.purpose ? '' : ' 快照'}`" :aria-label="`下载 ${label(item)}${item.purpose ? '' : ' 快照'}`" :disabled="busy" @click="download(item.id)"><Download :size="18"/></button>
+        <button v-if="item.purpose === 'configuration' && revision" type="button" class="icon-button quiet" title="对比当前配置" aria-label="对比当前配置" :disabled="busy || !canSave" @click="previewId = item.id"><GitCompareArrows :size="18"/></button>
       </div></td></tr>
     </tbody></table></div>
+    <WorkerConfigurationPreviewPane v-if="previewId" :key="previewId" :account-id="accountId" :worker-name="workerName" :snapshot-id="previewId" :revision="revision" :maintenance="maintenance || loading || pending" @busy="previewBusy = $event" @close="previewId = ''"/>
     <section v-if="detail" class="form-stack">
       <h3 class="subsection-title">{{ label(detail.entry) }}</h3>
       <dl class="worker-detail-grid"><div><dt>入口</dt><dd class="mono">{{ detail.bundle.mainModule }}</dd></div><div v-if="detail.entry.deploymentId"><dt>部署 ID</dt><dd class="mono">{{ detail.entry.deploymentId }}</dd></div><div><dt>关联任务</dt><dd class="mono">{{ detail.id }}</dd></div><div><dt>产物 SHA256</dt><dd class="mono">{{ detail.entry.bundleSha256 }}</dd></div><div v-if="detail.scriptType"><dt>脚本格式</dt><dd>{{ detail.scriptType === 'service_worker' ? 'Service Worker' : 'ES Module' }}</dd></div></dl>

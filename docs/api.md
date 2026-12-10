@@ -207,6 +207,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/history` | `confirmName`、当前管理记录 `revision`；读取代码/配置、Cron、域名/路由与 workers.dev 后保存本机组合快照，返回 `202 Task`，kind 为 `apps.worker.history.save`；需要登录、CSRF，建议 Idempotency-Key，不修改 Cloudflare |
 | `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}` | 返回 `entry`、`schema`、`id`、`accountId`、`name`、完整 `bundle` 和可回读 `settings`；删除快照还含 `scriptType`、`deletion`，Cron 快照含真实 `scriptType` 和 `crons` 数组。Secret 绑定仅保留名称和类型，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}/download` | 下载私有 ZIP，包含 `manifest.json`、`settings.json`、`modules/` 原始模块文件，Cron 快照另含 `crons.json`，禁止缓存 |
+| `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}/preview` | 按需读取组合快照与当前远端状态的安全差异，90秒超时；需登录、已接管且无待核验操作，不写云端、历史、管理记录或刷新缓存 |
 | `GET /api/apps/accounts/{id}/workers/{name}/deployments` | 实时读取云端近期部署，返回 `items`、当前 `workerTag`、部署 `fingerprint`、`latestVersionId`、本机 `record` 和 `checkedAt`；首项为当前部署，版本流量使用 `version_id`、`percentage`。不返回版本资源或 Secret |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/refresh` | `{ "automatic": false }`；只读核验近期部署及未决回滚，返回 `202 Task`，不重发回滚 |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/rollback` | `confirmName`、本机 `revision`、最新部署 `fingerprint`、`targetVersionId`、可选 `confirmSecrets`。目标须来自近期部署且不是当前单版本 100% 部署；返回 `202 Task`。首次不得强制，只有此前收到同目标 Secret 不兼容拒绝后才接受 `confirmSecrets: true` |
@@ -326,7 +327,11 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 
 手动组合快照使用 `schema: 5` / `purpose: configuration`，首次保存前升级 Config52。仅允许已接管、ready 且无待核验操作的 Worker；两次完整读取必须一致，保存前再次核对账号、有效 Token 和管理记录 revision，不使用旧缓存作为保存基线。ES Module 保存单版本100%部署的固定内容、源码映射及独立脚本设置，较新的未部署版本不代替线上版本；经典 Service Worker 保留其真实脚本格式。两次核对不构成云端原子锁，读取失败、漂移、格式保护或存储失败不产生有效历史条目，不写云端。
 
-条目额外包含 `domainCount`、`routeCount`、`cronCount`（零值可省略），普通详情的 `configuration` 包含 `workerFingerprint`、`contentFingerprint`、`routing` 和 `crons`。routing 绑定固定账号/Worker，包含域名、带区域身份的路由、workers.dev、opaque `sourceFingerprint` 及本地可重算 `digest`；Cron 包含安全 `items`、`editable`、opaque `sourceFingerprint` 和本地 `digest`。未知字段参与源摘要但不返回、不重放，未知Cron或旧路由保持只读；这些摘要不能互相替代。ZIP另含 `routing.json`、`cron-state.json`，固定Module仍含源码映射和私有基线。组合快照复用原历史目录及合计最近10份保留，与配置ZIP备份独立；更新备份只保护小索引，不复制大payload。当前可保存、查看、下载及使用既有代码草稿入口，不自动恢复Cron或域名路由，完整组合恢复尚未开放。
+条目额外包含 `domainCount`、`routeCount`、`cronCount`（零值可省略），普通详情的 `configuration` 包含 `workerFingerprint`、`contentFingerprint`、`routing` 和 `crons`。routing 绑定固定账号/Worker，包含域名、带区域身份的路由、workers.dev、opaque `sourceFingerprint` 及本地可重算 `digest`；Cron 包含安全 `items`、`editable`、opaque `sourceFingerprint` 和本地 `digest`。未知字段参与源摘要但不返回、不重放，未知Cron或旧路由保持只读；这些摘要不能互相替代。ZIP另含 `routing.json`、`cron-state.json`，固定Module仍含源码映射和私有基线。组合快照复用原历史目录及合计最近10份保留，与配置ZIP备份独立；更新备份只保护小索引，不复制大payload。当前可保存、查看、下载、对比及使用既有代码草稿入口，不自动恢复Cron或域名路由，完整组合恢复尚未开放。
+
+`preview` 仅接受 schema5 组合快照，返回 `accountId`、`name`、`snapshotId`、管理记录 `revision`、当前组合 `fingerprint`、`checkedAt`、`changes` 和 `issues`。changes 包含 `section`、`key`、`action`（same/change/add/remove）、安全 `current` / `snapshot` 摘要及 `readOnly`，不会返回源码、普通变量值、Secret 或未知配置原值。代码与源码映射使用独立摘要；Secret 类型相同不代表值相同，未知绑定、嵌套脚本配置、Cron 与旧规则保持只读。
+
+预览独立读取两次当前组合状态并核对账号、有效 Token 和管理记录；读取中漂移、身份或凭据变化不返回有效预览。历史区域、路由占用及缺失域名的账号绑定和 DNS 冲突额外只读核对，失败在安全 issues 中标明；同名 Worker 重建、管理记录漂移、静态资产文件缺失也会提示。预览不包含 `canRestore`，不是写入授权，不承诺所有资源权限已核验；返回禁止浏览器缓存，不保存完整结果到日志。后续实际恢复仍需新的读写核验与确认流程。
 
 代码/变量/资源绑定更新还会先独立保存完整模块和可回读配置快照，保存失败不写远端。`history` 列表按新到旧返回，`id` 等于关联更新任务 ID；条目包含 `accountId`、`name`、`createdAt`、`versionId`、`deploymentId`、`fingerprint`、`bundleSha256`、`settingsSha256`、`moduleCount`、`hasAssets`、存储 JSON 的 `size` 和 `sha256`。该 SHA256 校验本机原始快照 JSON，不是导出 ZIP 的摘要。历史记录表示修改前状态，不等同任务成功。更新成功结果新增 `snapshotId`。
 
