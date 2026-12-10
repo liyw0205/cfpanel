@@ -26,6 +26,13 @@ export type WorkerServiceRow = { name: string; service: string; entrypoint: stri
 export type WorkerQueueRow = { name: string; queueName: string; queueId: string; deliveryDelay?: number; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }
 export type WorkerTailConsumer = { service: string; environment?: string; namespace?: string }
 export type WorkerStreamingTailConsumer = { service: string }
+export type WorkerObservability = {
+  enabled?: boolean; head_sampling_rate?: number | null; redact_query_string?: boolean
+  agents?: { enabled?: boolean; head_sampling_rate?: number | null; persist?: boolean } | null
+  issues?: { enabled?: boolean } | null
+  logs?: { enabled?: boolean; invocation_logs?: boolean; head_sampling_rate?: number | null; persist?: boolean; destinations?: string[] } | null
+  traces?: { enabled?: boolean; head_sampling_rate?: number | null; persist?: boolean; destinations?: string[]; propagation_policy?: 'authenticated' | 'accept' | null } | null
+}
 export type WorkerScriptSettings = {
   logpush?: boolean
   tags?: string[]
@@ -33,7 +40,8 @@ export type WorkerScriptSettings = {
   tailConsumersEditable?: boolean
   streaming_tail_consumers?: WorkerStreamingTailConsumer[]
   streamingTailConsumersEditable?: boolean
-  observability?: { enabled?: boolean; head_sampling_rate?: number; logs?: { enabled?: boolean; invocation_logs?: boolean } }
+  observability?: WorkerObservability | null
+  observabilityEditable?: boolean
 }
 export type WorkerResource = { id: string; name: string; type: string; jurisdiction?: string; createdAt?: string }
 export type ManagedResource = { id: string; provider: 'workers' | 'pages'; ownership: 'created' | 'referenced'; resource: WorkerResource; revision: number; createdAt: string; deleteIntent?: { taskId: string; fingerprint: string; createdAt: string }; kvIntent?: { taskId: string; mode: 'write' | 'delete' | 'import'; requestSha256: string; targets: import('./kvContent').KVKeyState[]; createdAt: string }; d1Intent?: import('./d1Mutation').D1MutationIntent; d1History?: import('./d1Mutation').D1Execution[]; r2Intent?: import('./r2Content').R2MutationIntent }

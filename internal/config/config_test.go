@@ -128,7 +128,7 @@ func TestWorkerVersionSnapshotConfigurationSchema48(t *testing.T) {
 			t.Fatal("supported configuration schema rejected", schema, err)
 		}
 	}
-	c.SchemaVersion = 51
+	c.SchemaVersion = 52
 	if c.Validate() == nil {
 		t.Fatal("unknown future schema accepted")
 	}
@@ -140,7 +140,7 @@ func TestWorkerVersionUpdateConfigurationSchema49(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal("fixed-version update protection schema rejected", err)
 	}
-	c.SchemaVersion = 51
+	c.SchemaVersion = 52
 	if c.Validate() == nil {
 		t.Fatal("unknown future schema accepted")
 	}
@@ -152,8 +152,22 @@ func TestWorkerStreamingTailConfigurationSchema50(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal("streaming tail protection schema rejected", err)
 	}
-	c.SchemaVersion = 51
+	c.SchemaVersion = 52
 	if c.Validate() == nil {
 		t.Fatal("unknown future schema accepted")
+	}
+}
+
+func TestWorkerObservabilityConfigurationSchema51(t *testing.T) {
+	c := Default()
+	for _, schema := range []int{50, 51} {
+		c.SchemaVersion = schema
+		if err := c.Validate(); err != nil {
+			t.Fatal("supported observability configuration rejected", schema, err)
+		}
+	}
+	c.SchemaVersion = 52
+	if c.Validate() == nil {
+		t.Fatal("future configuration schema accepted")
 	}
 }

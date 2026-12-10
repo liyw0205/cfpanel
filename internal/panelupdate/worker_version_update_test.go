@@ -12,7 +12,7 @@ import (
 )
 
 func TestPanelUpdatePreservesFixedVersionIntentAndSettingsPhase(t *testing.T) {
-	for _, schema := range []int{26, 27} {
+	for _, schema := range []int{26, 27, 28} {
 		t.Run(fmt.Sprint(schema), func(t *testing.T) {
 			s, plan, _ := dataPlanFixture(t)
 			plan.ID = strings.Repeat("e", 24)
@@ -38,6 +38,9 @@ func TestPanelUpdatePreservesFixedVersionIntentAndSettingsPhase(t *testing.T) {
 			cfg := []byte(`{"schemaVersion":49}`)
 			if schema == 27 {
 				cfg = []byte(`{"schemaVersion":50}`)
+			}
+			if schema == 28 {
+				cfg = []byte(`{"schemaVersion":51}`)
 			}
 			if err := s.Write(path, data); err != nil {
 				t.Fatal(err)

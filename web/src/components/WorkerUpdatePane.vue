@@ -25,6 +25,8 @@ import { workerVersionDraft, type WorkerSourceMapMode } from '../workerVersionDr
 import { createWorkerHistoryDraft, workerCompatibilityError, workerScriptSettingsError, type WorkerBindingRow, type WorkerScriptSettingsChange } from '../workerHistoryDraft.mjs'
 import type { GitHubSelection, SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
 import SourceBuildAssociation from './SourceBuildAssociation.vue'
+import WorkerObservabilitySettings from './WorkerObservabilitySettings.vue'
+import { workerObservabilityDraft, workerObservabilityPatch, workerObservabilityDraftError } from '../workerObservability.mjs'
 
 const props = defineProps<{ accountId: string; workerName: string; tasks: Task[]; maintenance?: boolean; snapshotId?: string; restoreConfig?: boolean; initialGitHub?: GitHubSelection }>()
 const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; busy: [value: boolean]; finished: [] }>()
@@ -34,10 +36,10 @@ const skipped = ref<string[]>([]), editCompatibility = ref(false), compatibility
 const compatibility = computed(() => ({ date: compatibilityDate.value, flags: compatibilityFlags.value.split(',').map(value => value.trim()).filter(Boolean) }))
 const compatibilityError = computed(() => editCompatibility.value ? workerCompatibilityError(compatibility.value) : '')
 const compatibilityChanged = computed(() => editCompatibility.value && !!state.value && (compatibility.value.date !== state.value.worker.compatibilityDate || JSON.stringify([...compatibility.value.flags].sort()) !== JSON.stringify([...(state.value.worker.compatibilityFlags || [])].sort())))
-const editLogpush = ref(false), editTags = ref(false), editTailConsumers = ref(false), editObservability = ref(false)
+const editLogpush = ref(false), editTags = ref(false), editTailConsumers = ref(false)
 const logpush = ref(false), tagsText = ref(''), tailConsumers = ref<WorkerTailConsumer[]>([])
 const editStreamingTailConsumers = ref(false), streamingTailConsumers = ref<WorkerStreamingTailConsumer[]>([])
-const observabilityEnabled = ref(false), headSamplingRate = ref(1), logsEnabled = ref(false), invocationLogs = ref(false)
+const observability = ref(workerObservabilityDraft())
 const scriptSettingsPatch = computed(() => {
   const current: WorkerScriptSettings = state.value?.worker.scriptSettings || {}
   const patch: WorkerScriptSettingsChange = {}
@@ -48,21 +50,11 @@ const scriptSettingsPatch = computed(() => {
   if (editTailConsumers.value && JSON.stringify(consumers) !== JSON.stringify(current.tail_consumers || [])) patch.tailConsumers = consumers
   const streaming = streamingTailConsumers.value.map(item => ({ service: item.service.trim() }))
   if (editStreamingTailConsumers.value && JSON.stringify(streaming) !== JSON.stringify(current.streaming_tail_consumers || [])) patch.streamingTailConsumers = streaming
-  if (editObservability.value) {
-    const currentObservability = current.observability || {}
-    const currentLogs = currentObservability.logs || {}
-    const change: NonNullable<typeof patch.observability> = {}
-    if (observabilityEnabled.value !== (currentObservability.enabled ?? false)) change.enabled = observabilityEnabled.value
-    if (headSamplingRate.value !== (currentObservability.head_sampling_rate ?? 1)) change.headSamplingRate = headSamplingRate.value
-    const logs: NonNullable<typeof change.logs> = {}
-    if (logsEnabled.value !== (currentLogs.enabled ?? false)) logs.enabled = logsEnabled.value
-    if (invocationLogs.value !== (currentLogs.invocation_logs ?? false)) logs.invocationLogs = invocationLogs.value
-    if (Object.keys(logs).length) change.logs = { enabled: logsEnabled.value, invocationLogs: invocationLogs.value }
-    if (Object.keys(change).length) patch.observability = { ...change, enabled: observabilityEnabled.value }
-  }
+  const observation = current.observabilityEditable === false ? undefined : workerObservabilityPatch(current.observability, observability.value)
+  if (observation !== undefined) patch.observability = observation
   return Object.keys(patch).length ? patch : undefined
 })
-const scriptSettingsError = computed(() => workerScriptSettingsError(scriptSettingsPatch.value || {}))
+const scriptSettingsError = computed(() => workerObservabilityDraftError(state.value?.worker.scriptSettings?.observability, observability.value) || workerScriptSettingsError(scriptSettingsPatch.value || {}))
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
 const fixedVersion = ref(false), versionReadAvailable = ref(false), sourceMapsBusy = ref(false)
@@ -168,16 +160,13 @@ async function load(versioned = fixedVersion.value) {
     compatibilityFlags.value = (result.worker.compatibilityFlags || []).join(', ')
     editCompatibility.value = false; historyVersion.value = ''; skipped.value = []
     const currentSettings = result.worker.scriptSettings || {}
-    editLogpush.value = editTags.value = editTailConsumers.value = editObservability.value = false
+    editLogpush.value = editTags.value = editTailConsumers.value = false
     editStreamingTailConsumers.value = false
     logpush.value = currentSettings.logpush ?? false
     tagsText.value = (currentSettings.tags || []).join('\n')
     tailConsumers.value = (currentSettings.tail_consumers || []).map(item => ({ ...item }))
     streamingTailConsumers.value = (currentSettings.streaming_tail_consumers || []).map(item => ({ service: item.service }))
-    observabilityEnabled.value = currentSettings.observability?.enabled ?? false
-    headSamplingRate.value = currentSettings.observability?.head_sampling_rate ?? 1
-    logsEnabled.value = currentSettings.observability?.logs?.enabled ?? false
-    invocationLogs.value = currentSettings.observability?.logs?.invocation_logs ?? false
+    observability.value = workerObservabilityDraft(currentSettings.observability)
     if (props.snapshotId) {
       const historical = await api<WorkerHistoryDetail>(`${base}/history/${encodeURIComponent(props.snapshotId)}`)
       if (props.restoreConfig) {
@@ -200,14 +189,9 @@ async function load(versioned = fixedVersion.value) {
           if (currentSettings.streamingTailConsumersEditable === false) draft.skipped.push('Streaming Tail Consumer')
           else { streamingTailConsumers.value = oldSettings.streamingTailConsumers!.map(item => ({ ...item })); editStreamingTailConsumers.value = true }
         }
-        if (oldSettings.observability) {
-          if (Object.hasOwn(oldSettings.observability, 'enabled')) observabilityEnabled.value = oldSettings.observability.enabled!
-          if (Object.hasOwn(oldSettings.observability, 'headSamplingRate')) headSamplingRate.value = oldSettings.observability.headSamplingRate!
-          if (oldSettings.observability.logs) {
-            if (Object.hasOwn(oldSettings.observability.logs, 'enabled')) logsEnabled.value = oldSettings.observability.logs.enabled!
-            if (Object.hasOwn(oldSettings.observability.logs, 'invocationLogs')) invocationLogs.value = oldSettings.observability.logs.invocationLogs!
-          }
-          editObservability.value = true
+        if (Object.hasOwn(oldSettings, 'observability')) {
+          if (currentSettings.observabilityEditable === false) draft.skipped.push('Observability')
+          else observability.value = workerObservabilityDraft(currentSettings.observability, oldSettings.observability)
         }
         skipped.value = draft.skipped
       }
@@ -432,11 +416,7 @@ onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value 
         <p v-if="!streamingTailConsumers.length" class="meta">没有配置 Streaming Tail Consumer</p>
       </section>
       <section class="worker-runtime-group">
-        <label class="check-label"><input v-model="editObservability" type="checkbox"/>修改 Observability</label>
-        <label class="check-label"><input v-model="observabilityEnabled" type="checkbox" :disabled="!editObservability"/>启用 Observability</label>
-        <label>请求采样比例<input v-model.number="headSamplingRate" type="number" min="0" max="1" step="0.01" :disabled="!editObservability"/></label>
-        <label class="check-label"><input v-model="logsEnabled" type="checkbox" :disabled="!editObservability"/>启用 Worker 日志</label>
-        <label class="check-label"><input v-model="invocationLogs" type="checkbox" :disabled="!editObservability"/>启用调用日志</label>
+        <WorkerObservabilitySettings v-model="observability" :editable="state.worker.scriptSettings?.observabilityEditable !== false"/>
       </section>
       <p class="meta">脚本设置随本次更新立即部署；域名、路由、资源数据和 Secret 不会从历史恢复。</p>
       <p v-if="scriptSettingsError" class="notice error-notice" role="alert">{{ scriptSettingsError }}</p>

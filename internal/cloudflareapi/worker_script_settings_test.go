@@ -20,10 +20,10 @@ func TestWorkerScriptSettingsAreAppliedAndVerified(t *testing.T) {
 	observabilityEnabled, logsEnabled, invocationLogs, sampling := true, true, true, 0.25
 	input := WorkerUpdateInput{ScriptSettings: &WorkerScriptSettingsChange{
 		Logpush: &logpush, Tags: &tags, TailConsumers: &consumers,
-		Observability: &WorkerObservabilityChange{
-			Enabled: &observabilityEnabled, HeadSamplingRate: &sampling,
-			Logs: &WorkerObservabilityLogsChange{Enabled: &logsEnabled, InvocationLogs: &invocationLogs},
-		},
+		Observability: WorkerSettingValue(WorkerObservabilityChange{
+			Enabled: WorkerSettingValue(observabilityEnabled), HeadSamplingRate: WorkerSettingValue(sampling),
+			Logs: WorkerSettingValue(WorkerObservabilityLogsChange{Enabled: WorkerSettingValue(logsEnabled), InvocationLogs: WorkerSettingValue(invocationLogs)}),
+		}),
 	}}
 	plan, err := PrepareWorkerUpdate(state, input)
 	if err != nil {
@@ -69,14 +69,14 @@ func TestWorkerScriptSettingsValidation(t *testing.T) {
 		{ScriptSettings: &WorkerScriptSettingsChange{Tags: &[]string{"same", "same"}}},
 		{ScriptSettings: &WorkerScriptSettingsChange{Tags: &tooManyTags}},
 		{ScriptSettings: &WorkerScriptSettingsChange{TailConsumers: &[]WorkerTailConsumer{{Service: "bad name"}}}},
-		{ScriptSettings: &WorkerScriptSettingsChange{Observability: &WorkerObservabilityChange{HeadSamplingRate: &badRate}}},
+		{ScriptSettings: &WorkerScriptSettingsChange{Observability: WorkerSettingValue(WorkerObservabilityChange{HeadSamplingRate: WorkerSettingValue(badRate)})}},
 	} {
 		if err := ValidateWorkerUpdate(input); err == nil {
 			t.Fatalf("invalid script setting accepted: %+v", input)
 		}
 	}
 	zero := 0.0
-	if err := ValidateWorkerUpdate(WorkerUpdateInput{ScriptSettings: &WorkerScriptSettingsChange{Observability: &WorkerObservabilityChange{HeadSamplingRate: &zero}}}); err != nil {
+	if err := ValidateWorkerUpdate(WorkerUpdateInput{ScriptSettings: &WorkerScriptSettingsChange{Observability: WorkerSettingValue(WorkerObservabilityChange{HeadSamplingRate: WorkerSettingValue(zero)})}}); err != nil {
 		t.Fatalf("zero sampling rate should be valid: %v", err)
 	}
 }

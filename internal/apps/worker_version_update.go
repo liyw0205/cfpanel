@@ -64,6 +64,11 @@ func (m *Manager) updateWorkerVersion(ctx context.Context, record *Record, crede
 			return *record, err
 		}
 	}
+	if plan.HasExtendedObservability && m.BeforeWorkerObservability != nil {
+		if err := m.BeforeWorkerObservability(); err != nil {
+			return *record, err
+		}
+	}
 	_, beforeScript, err := cloudflareapi.WorkerVersionStateDigests(state, nil)
 	if err != nil {
 		return *record, err
@@ -117,6 +122,9 @@ func (m *Manager) updateWorkerVersion(ctx context.Context, record *Record, crede
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 26), "deploying", run.ID()
 	if plan.HasStreamingTail {
 		record.Schema = max(record.Schema, 27)
+	}
+	if plan.HasExtendedObservability {
+		record.Schema = max(record.Schema, 28)
 	}
 	if built != nil {
 		record.BuildSource = built

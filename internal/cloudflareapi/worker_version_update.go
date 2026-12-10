@@ -199,7 +199,7 @@ func PrepareWorkerVersionUpdate(name string, content WorkerVersionContent, scrip
 		if change.StreamingTailConsumers != nil {
 			patch["streaming_tail_consumers"] = update.metadata["streaming_tail_consumers"]
 		}
-		if change.Observability != nil {
+		if change.Observability.Present {
 			patch["observability"] = update.metadata["observability"]
 		}
 	}

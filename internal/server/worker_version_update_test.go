@@ -20,7 +20,7 @@ import (
 )
 
 func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
-	for _, mode := range []string{"success", "no-settings", "assets", "asset-root-path", "asset-base-path-drift", "asset-config-drift", "lost-upload", "rejected-upload", "lost-settings", "rejected-settings", "ignored-settings", "different-version", "split-deployment", "settings-drift", "mapping-drift", "streaming-settings", "streaming-drift", "streaming-lost"} {
+	for _, mode := range []string{"success", "no-settings", "assets", "asset-root-path", "asset-base-path-drift", "asset-config-drift", "lost-upload", "rejected-upload", "lost-settings", "rejected-settings", "ignored-settings", "different-version", "split-deployment", "settings-drift", "mapping-drift", "streaming-settings", "streaming-drift", "streaming-lost", "observability-settings", "observability-null", "observability-lost", "observability-drift", "observability-ignored"} {
 		t.Run(mode, func(t *testing.T) {
 			a, s, cookie, csrf := testServer(t)
 			account, name := strings.Repeat("a", 32), "fixture"
@@ -50,6 +50,10 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 				module("src/worker.mjs.map", "application/source-map", []byte(`{"version":3,"sources":["worker.ts"],"mappings":""}`)),
 			}
 			script := map[string]json.RawMessage{"logpush": json.RawMessage(`false`), "tags": json.RawMessage(`["keep"]`), "tail_consumers": json.RawMessage(`[]`), "observability": json.RawMessage(`{"enabled":true,"logs":{"persist":true}}`)}
+			observation := strings.HasPrefix(mode, "observability-")
+			if observation {
+				script["observability"] = json.RawMessage(`{"enabled":true,"head_sampling_rate":0.5,"redact_query_string":true,"agents":{"enabled":true,"persist":true},"logs":{"enabled":true,"invocation_logs":false,"persist":true},"traces":{"enabled":true,"destinations":["keep-traces"],"propagation_policy":"authenticated"}}`)
+			}
 			streaming := strings.HasPrefix(mode, "streaming-")
 			if streaming {
 				script["streaming_tail_consumers"] = json.RawMessage(`[{"service":"original-stream"}]`)
@@ -101,10 +105,8 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 					uploads++
 					record := readRecord()
 					cfg, err := config.Load(a.Store)
-					wantConfig, wantSchema := 49, 26
-					if streaming {
-						wantConfig, wantSchema = 50, 27
-					}
+					// The existing fixture includes logs.persist, now protected as an extension.
+					wantConfig, wantSchema := 51, 28
 					if err != nil || cfg.SchemaVersion != wantConfig || record.Schema != wantSchema || record.Status != "deploying" || record.Update == nil || record.Update.Version == nil || record.Update.UploadAccepted || record.Update.Version.UploadedVersionID != "" {
 						t.Error("upload preceded protected durable intent", err)
 					}
@@ -185,6 +187,9 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 					if mode == "streaming-drift" {
 						script["streaming_tail_consumers"] = json.RawMessage(`[{"service":"external-stream"}]`)
 					}
+					if mode == "observability-drift" {
+						script["observability"] = json.RawMessage(`{"enabled":false}`)
+					}
 					if mode == "mapping-drift" {
 						modules[2] = module("src/worker.mjs.map", "application/source-map", []byte(`{"version":3,"sources":["different.ts"],"mappings":""}`))
 					}
@@ -205,20 +210,36 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 					if streaming {
 						wantFields = 2
 					}
+					if observation {
+						wantFields = 2
+					}
 					if json.NewDecoder(r.Body).Decode(&patch) != nil || len(patch) != wantFields || string(patch["tags"]) != `["updated"]` || streaming && string(patch["streaming_tail_consumers"]) != `[{"service":"updated-stream"}]` {
 						t.Error("unexpected settings patch")
+					}
+					if observation {
+						if mode == "observability-null" {
+							if string(patch["observability"]) != "null" {
+								t.Error("explicit observability null lost")
+							}
+						} else {
+							for _, value := range []string{`"head_sampling_rate":null`, `"persist":true`, `"invocation_logs":false`, `"destinations":["keep-traces"]`, `"propagation_policy":null`, `"issues":null`} {
+								if !bytes.Contains(patch["observability"], []byte(value)) {
+									t.Error("extended settings lost null or unedited fields", value)
+								}
+							}
+						}
 					}
 					if mode == "rejected-settings" {
 						w.WriteHeader(403)
 						_, _ = w.Write([]byte(`{"success":false}`))
 						return
 					}
-					if mode != "ignored-settings" {
+					if mode != "ignored-settings" && mode != "observability-ignored" {
 						for k, v := range patch {
 							script[k] = v
 						}
 					}
-					if mode == "lost-settings" || mode == "streaming-lost" {
+					if mode == "lost-settings" || mode == "streaming-lost" || mode == "observability-lost" {
 						w.WriteHeader(503)
 						_, _ = w.Write([]byte(`{"success":false}`))
 						return
@@ -276,6 +297,15 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 				consumers := []cloudflareapi.WorkerStreamingTailConsumer{{Service: "updated-stream"}}
 				request.ScriptSettings.StreamingTailConsumers = &consumers
 			}
+			if observation {
+				change := `{"headSamplingRate":null,"agents":{"enabled":false},"issues":null,"logs":{"headSamplingRate":0,"destinations":[]},"traces":{"enabled":false,"propagationPolicy":null}}`
+				if mode == "observability-null" {
+					change = "null"
+				}
+				if err := json.Unmarshal([]byte(change), &request.ScriptSettings.Observability); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if mode == "no-settings" {
 				request.ScriptSettings = nil
 			}
@@ -306,13 +336,13 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 				t.Fatal("version upload was retried", uploads)
 			}
 			wantPatches := 0
-			if mode == "success" || mode == "assets" || mode == "asset-root-path" || mode == "lost-settings" || mode == "rejected-settings" || mode == "ignored-settings" || mode == "streaming-settings" || mode == "streaming-lost" {
+			if mode == "success" || mode == "assets" || mode == "asset-root-path" || mode == "lost-settings" || mode == "rejected-settings" || mode == "ignored-settings" || mode == "streaming-settings" || mode == "streaming-lost" || observation && mode != "observability-drift" {
 				wantPatches = 1
 			}
 			if patches != wantPatches {
 				t.Fatal("settings phase violated", patches, wantPatches, task.Error)
 			}
-			if mode == "success" || mode == "no-settings" || mode == "assets" || mode == "asset-root-path" || mode == "streaming-settings" {
+			if mode == "success" || mode == "no-settings" || mode == "assets" || mode == "asset-root-path" || mode == "streaming-settings" || mode == "observability-settings" || mode == "observability-null" {
 				if task.State != "succeeded" || record.Status != "ready" || record.Update.ResolvedBy != "verified" || record.Update.ResultVersionID != newID {
 					t.Fatal("verified update not completed", task.Error, record.Status)
 				}
@@ -344,7 +374,19 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 			if _, err := a.ValidateBackup(packed); err != nil {
 				t.Fatal("Config49/Worker26 backup rejected", err)
 			}
-			if mode == "lost-settings" || mode == "streaming-lost" {
+			if mode == "observability-settings" {
+				cfg := a.Config()
+				cfg.SchemaVersion = 50
+				collected["config.json"], _ = json.Marshal(cfg)
+				older, err := backup.Pack(collected, "test-config50")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := a.ValidateBackup(older); err == nil {
+					t.Fatal("Config50 accepted protected Worker28 observability state")
+				}
+			}
+			if mode == "lost-settings" || mode == "streaming-lost" || mode == "observability-lost" {
 				if err := a.RestoreBackup(context.Background(), packed); err != nil {
 					t.Fatal(err)
 				}
@@ -361,11 +403,11 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 				t.Fatal("refresh replayed an uncertain mutation")
 			}
 			record = readRecord()
-			if mode == "lost-settings" || mode == "streaming-lost" {
+			if mode == "lost-settings" || mode == "streaming-lost" || mode == "observability-lost" {
 				if record.Status != "ready" || record.Update.ResolvedBy != "verified" || record.Update.Version.ScriptSettingsAccepted {
 					t.Fatal("lost settings receipt did not recover through exact readback")
 				}
-			} else if mode != "success" && mode != "no-settings" && mode != "assets" && mode != "asset-root-path" && mode != "rejected-upload" && mode != "streaming-settings" && record.Status != "unknown" {
+			} else if mode != "success" && mode != "no-settings" && mode != "assets" && mode != "asset-root-path" && mode != "rejected-upload" && mode != "streaming-settings" && mode != "observability-settings" && mode != "observability-null" && record.Status != "unknown" {
 				t.Fatal("mismatched or unsubmitted update recovered as ready", record.Status)
 			}
 		})

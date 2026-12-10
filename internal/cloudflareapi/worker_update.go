@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"path"
 	"regexp"
@@ -46,22 +45,11 @@ type WorkerUpdateInput struct {
 }
 
 type WorkerScriptSettingsChange struct {
-	Logpush                *bool                          `json:"logpush,omitempty"`
-	Tags                   *[]string                      `json:"tags,omitempty"`
-	TailConsumers          *[]WorkerTailConsumer          `json:"tailConsumers,omitempty"`
-	StreamingTailConsumers *[]WorkerStreamingTailConsumer `json:"streamingTailConsumers,omitempty"`
-	Observability          *WorkerObservabilityChange     `json:"observability,omitempty"`
-}
-
-type WorkerObservabilityChange struct {
-	Enabled          *bool                          `json:"enabled,omitempty"`
-	HeadSamplingRate *float64                       `json:"headSamplingRate,omitempty"`
-	Logs             *WorkerObservabilityLogsChange `json:"logs,omitempty"`
-}
-
-type WorkerObservabilityLogsChange struct {
-	Enabled        *bool `json:"enabled,omitempty"`
-	InvocationLogs *bool `json:"invocationLogs,omitempty"`
+	Logpush                *bool                                         `json:"logpush,omitempty"`
+	Tags                   *[]string                                     `json:"tags,omitempty"`
+	TailConsumers          *[]WorkerTailConsumer                         `json:"tailConsumers,omitempty"`
+	StreamingTailConsumers *[]WorkerStreamingTailConsumer                `json:"streamingTailConsumers,omitempty"`
+	Observability          WorkerSettingField[WorkerObservabilityChange] `json:"observability,omitzero"`
 }
 
 type WorkerCompatibility struct {
@@ -84,18 +72,19 @@ type WorkerEditState struct {
 
 // This contains plaintext inputs and must never be serialized to tasks or state files.
 type WorkerUpdatePlan struct {
-	SourceSHA256         string
-	SettingsSHA256       string
-	NeedsAcceptance      bool
-	BundleSHA256         string
-	MainModule           string
-	HasStreamingTail     bool
-	Assets               *WorkerAssetsSummary
-	LiveExports          map[string]WorkerLiveExport
-	DurableObjectClasses []WorkerDurableObjectClass
-	bundle               WorkerBundle
-	metadata             map[string]json.RawMessage
-	expectedSettings     json.RawMessage
+	SourceSHA256             string
+	SettingsSHA256           string
+	NeedsAcceptance          bool
+	BundleSHA256             string
+	MainModule               string
+	HasStreamingTail         bool
+	HasExtendedObservability bool
+	Assets                   *WorkerAssetsSummary
+	LiveExports              map[string]WorkerLiveExport
+	DurableObjectClasses     []WorkerDurableObjectClass
+	bundle                   WorkerBundle
+	metadata                 map[string]json.RawMessage
+	expectedSettings         json.RawMessage
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
@@ -112,7 +101,7 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 		return errors.New("JavaScript 必须是非空 UTF-8 文本，且不超过 16 MiB")
 	}
 	if input.ScriptSettings != nil {
-		if input.ScriptSettings.Logpush == nil && input.ScriptSettings.Tags == nil && input.ScriptSettings.TailConsumers == nil && input.ScriptSettings.StreamingTailConsumers == nil && input.ScriptSettings.Observability == nil {
+		if input.ScriptSettings.Logpush == nil && input.ScriptSettings.Tags == nil && input.ScriptSettings.TailConsumers == nil && input.ScriptSettings.StreamingTailConsumers == nil && !input.ScriptSettings.Observability.Present {
 			return errors.New("Worker 脚本设置没有可保存的字段")
 		}
 		if tags := input.ScriptSettings.Tags; tags != nil {
@@ -143,15 +132,9 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 		if consumers := input.ScriptSettings.StreamingTailConsumers; consumers != nil && !validWorkerStreamingTailConsumers(*consumers) {
 			return errors.New("Streaming Tail Consumer 名称无效或重复，最多 100 项")
 		}
-		if observation := input.ScriptSettings.Observability; observation != nil {
-			if observation.HeadSamplingRate != nil && (math.IsNaN(*observation.HeadSamplingRate) || math.IsInf(*observation.HeadSamplingRate, 0) || *observation.HeadSamplingRate < 0 || *observation.HeadSamplingRate > 1) {
-				return errors.New("采样比例必须在 0 到 1 之间")
-			}
-			if observation.Enabled == nil && observation.HeadSamplingRate == nil && observation.Logs == nil {
-				return errors.New("Observability 设置没有可保存的字段")
-			}
-			if observation.Logs != nil && observation.Logs.Enabled == nil && observation.Logs.InvocationLogs == nil {
-				return errors.New("Worker 日志设置没有可保存的字段")
+		if observation := input.ScriptSettings.Observability; observation.Present {
+			if _, err := workerObservabilityChangeJSON(observation); err != nil {
+				return errors.New("Observability 字段无效；采样比例必须在 0 到 1 之间，不能提交未知字段或不支持的 null")
 			}
 		}
 	}
@@ -479,65 +462,12 @@ func applyWorkerScriptSettings(settings, metadata map[string]json.RawMessage, ch
 			return err
 		}
 	}
-	if change.Observability == nil {
+	if !change.Observability.Present {
 		return nil
 	}
-	observability := map[string]json.RawMessage{}
-	if current := settings["observability"]; len(current) > 0 && string(current) != "null" {
-		if json.Unmarshal(current, &observability) != nil || observability == nil {
-			return ErrWorkerUpdateUnsupported
-		}
-	}
-	put := func(target map[string]json.RawMessage, key string, value any) error {
-		raw, err := json.Marshal(value)
-		if err != nil {
-			return ErrWorkerUpdateUnsupported
-		}
-		target[key] = raw
-		return nil
-	}
-	if value := change.Observability.Enabled; value != nil {
-		if err := put(observability, "enabled", *value); err != nil {
-			return err
-		}
-	}
-	if value := change.Observability.HeadSamplingRate; value != nil {
-		if err := put(observability, "head_sampling_rate", *value); err != nil {
-			return err
-		}
-	}
-	if change.Observability.Logs != nil {
-		logs := map[string]json.RawMessage{}
-		if current := observability["logs"]; len(current) > 0 && string(current) != "null" {
-			if json.Unmarshal(current, &logs) != nil || logs == nil {
-				return ErrWorkerUpdateUnsupported
-			}
-		}
-		if value := change.Observability.Logs.Enabled; value != nil {
-			if err := put(logs, "enabled", *value); err != nil {
-				return err
-			}
-		}
-		if value := change.Observability.Logs.InvocationLogs; value != nil {
-			if err := put(logs, "invocation_logs", *value); err != nil {
-				return err
-			}
-		}
-		for _, field := range []string{"enabled", "invocation_logs"} {
-			var value bool
-			if len(logs[field]) == 0 || string(logs[field]) == "null" || json.Unmarshal(logs[field], &value) != nil {
-				return ErrWorkerUpdateUnsupported
-			}
-		}
-		observability["logs"], _ = json.Marshal(logs)
-	}
-	var enabled bool
-	if len(observability["enabled"]) == 0 || string(observability["enabled"]) == "null" || json.Unmarshal(observability["enabled"], &enabled) != nil {
-		return ErrWorkerUpdateUnsupported
-	}
-	raw, err := json.Marshal(observability)
+	raw, err := mergeWorkerObservability(settings["observability"], change.Observability)
 	if err != nil {
-		return ErrWorkerUpdateUnsupported
+		return err
 	}
 	metadata["observability"], settings["observability"] = raw, raw
 	return nil
@@ -836,6 +766,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	plan.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(WorkerBundleEntry(bundle))))
 	plan.expectedSettings = expectedSettings
 	_, plan.HasStreamingTail = settings["streaming_tail_consumers"]
+	plan.HasExtendedObservability = workerObservabilityExtended(settings["observability"])
 	return plan, nil
 }
 

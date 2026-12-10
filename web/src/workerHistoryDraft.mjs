@@ -1,6 +1,7 @@
 import { workerServiceHistoryDraft } from './workerServices.mjs'
 import { workerDurableObjectHistoryDraft } from './workerDurableObjects.mjs'
 import { workerQueueHistoryDraft } from './workerQueues.mjs'
+import { workerObservabilityError, workerObservabilityHistory } from './workerObservability.mjs'
 
 export function workerCompatibilityError(value) {
   if (!value || typeof value.date !== 'string' || !/^20\d{2}-\d{2}-\d{2}$/.test(value.date)) return '请选择有效的兼容日期'
@@ -24,7 +25,7 @@ export function workerScriptSettingsError(value) {
     if (!Array.isArray(consumers) || consumers.length > 100 || consumers.some(item => !item || typeof item.service !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/.test(item.service) || Object.keys(item).some(key => key !== 'service'))) return 'Streaming Tail Consumer 名称无效或包含未支持的字段'
     if (new Set(consumers.map(item => item.service)).size !== consumers.length) return 'Streaming Tail Consumer 不能重复'
   }
-  if (value.observability?.headSamplingRate !== undefined && (!Number.isFinite(value.observability.headSamplingRate) || value.observability.headSamplingRate < 0 || value.observability.headSamplingRate > 1)) return '采样比例必须在 0 到 1 之间'
+  if (Object.hasOwn(value, 'observability')) return workerObservabilityError(value.observability)
   return ''
 }
 
@@ -50,20 +51,10 @@ function historyScriptSettings(settings, skipped) {
     if (consumers.some(item => Object.keys(item).some(key => key !== 'service'))) skipped.add('Streaming Tail Consumer')
     else result.streamingTailConsumers = consumers.map(item => ({ service: item.service }))
   }
-  if (Object.hasOwn(settings, 'observability') && settings.observability !== null) {
-    const source = settings.observability
-    if (!source || typeof source !== 'object' || Array.isArray(source)) throw new Error('历史 Observability 设置无效，未载入草稿')
-    const observability = {}
-    if (typeof source.enabled === 'boolean') observability.enabled = source.enabled
-    if (typeof source.head_sampling_rate === 'number') observability.headSamplingRate = source.head_sampling_rate
-    if (source.logs !== undefined && source.logs !== null) {
-      if (!source.logs || typeof source.logs !== 'object' || Array.isArray(source.logs)) throw new Error('历史日志设置无效，未载入草稿')
-      const logs = {}
-      if (typeof source.logs.enabled === 'boolean') logs.enabled = source.logs.enabled
-      if (typeof source.logs.invocation_logs === 'boolean') logs.invocationLogs = source.logs.invocation_logs
-      if (Object.keys(logs).length) observability.logs = logs
-    }
-    if (Object.keys(observability).length) result.observability = observability
+  if (Object.hasOwn(settings, 'observability')) {
+    const history = workerObservabilityHistory(settings.observability)
+    if (history.skipped) skipped.add('Observability')
+    else result.observability = history.change
   }
   if (workerScriptSettingsError(result)) throw new Error('历史 Worker 脚本设置无效，未载入草稿')
   return result

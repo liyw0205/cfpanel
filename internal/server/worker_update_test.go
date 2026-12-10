@@ -49,7 +49,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 				return
 			}
 			record, err := apps.ParseRecord(recordPath, data)
-			if err != nil || record.Status != "deploying" || record.Update == nil || record.Schema != 4 || a.Config().SchemaVersion != 11 {
+			if err != nil || record.Status != "deploying" || record.Update == nil || record.Schema != 28 || a.Config().SchemaVersion != 51 {
 				t.Errorf("remote mutation preceded durable intent/schema protection: %+v %v", record, err)
 			}
 			history, err := a.Apps.ReadWorkerHistory("legacy", "fixture", record.TaskID)
@@ -346,7 +346,7 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 			t.Fatal("old schema accepted new deployment state")
 		}
 		accepted, err := a.Apps.AdoptWorker(ctx, "legacy", "fixture", snapshot.Worker.Fingerprint)
-		if err != nil || accepted.Status != "ready" || accepted.Update.ResolvedBy != "acknowledged" || accepted.Schema != 4 {
+		if err != nil || accepted.Status != "ready" || accepted.Update.ResolvedBy != "acknowledged" || accepted.Schema != 28 {
 			t.Fatalf("explicit acceptance lost record: %+v %v", accepted, err)
 		}
 		if mutations != before {
@@ -379,19 +379,50 @@ func TestWorkerUpdateLifecycleAndUnknownResultRecovery(t *testing.T) {
 	request = apps.WorkerUpdateRequest{ConfirmName: "fixture", Revision: state.Revision, Fingerprint: state.Fingerprint,
 		WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{ScriptSettings: &cloudflareapi.WorkerScriptSettingsChange{
 			Logpush: &logpush, Tags: &tags, TailConsumers: &consumers,
-			Observability: &cloudflareapi.WorkerObservabilityChange{Enabled: &enabled, HeadSamplingRate: &sampling,
-				Logs: &cloudflareapi.WorkerObservabilityLogsChange{Enabled: &enabled, InvocationLogs: &enabled}},
+			Observability: cloudflareapi.WorkerSettingValue(cloudflareapi.WorkerObservabilityChange{Enabled: cloudflareapi.WorkerSettingValue(enabled), HeadSamplingRate: cloudflareapi.WorkerSettingValue(sampling),
+				Logs: cloudflareapi.WorkerSettingValue(cloudflareapi.WorkerObservabilityLogsChange{Enabled: cloudflareapi.WorkerSettingValue(enabled), InvocationLogs: cloudflareapi.WorkerSettingValue(enabled)})}),
 		}}}
 	if task := submit(request); task.State != "succeeded" || mutations != before+1 || source != newSource || compatibilityDate != original.Date {
 		t.Fatalf("settings-only update did not preserve code and compatibility: %+v", task)
 	}
 	state = editor()
-	if got := state.Worker.ScriptSettings; got.Logpush == nil || !*got.Logpush || got.Tags == nil || len(*got.Tags) != 2 || got.TailConsumers == nil || len(*got.TailConsumers) != 1 || got.Observability == nil || got.Observability.HeadSamplingRate == nil || *got.Observability.HeadSamplingRate != sampling {
+	if got := state.Worker.ScriptSettings; got.Logpush == nil || !*got.Logpush || got.Tags == nil || len(*got.Tags) != 2 || got.TailConsumers == nil || len(*got.TailConsumers) != 1 || !got.Observability.Present || !got.Observability.Value.HeadSamplingRate.Present || got.Observability.Value.HeadSamplingRate.Value != sampling {
 		t.Fatalf("updated settings missing from editor: %+v", got)
 	}
 	if !strings.Contains(string(scriptSettings["observability"]), `"persist":false`) {
 		t.Fatal("settings-only update lost unedited observability fields")
 	}
+	for _, change := range []string{
+		`{"redactQueryString":false,"agents":{"enabled":false,"headSamplingRate":0,"persist":false},"issues":null,"logs":{"headSamplingRate":null,"destinations":[]},"traces":{"enabled":true,"headSamplingRate":null,"persist":false,"destinations":["trace-output"],"propagationPolicy":null}}`,
+		`null`,
+	} {
+		state = editor()
+		before = mutations
+		var settings cloudflareapi.WorkerScriptSettingsChange
+		if err := json.Unmarshal([]byte(`{"observability":`+change+`}`), &settings); err != nil {
+			t.Fatal(err)
+		}
+		request = apps.WorkerUpdateRequest{ConfirmName: "fixture", Revision: state.Revision, Fingerprint: state.Fingerprint,
+			WorkerUpdateInput: cloudflareapi.WorkerUpdateInput{ScriptSettings: &settings}}
+		mode = "readback-failure"
+		task := submit(request)
+		if task.State != "partial" || readRecord().Status != "unknown" || mutations != before+1 {
+			t.Fatal("unverified observability update was not retained", task.Error)
+		}
+		mode = "success"
+		refreshed, err := a.Apps.RefreshWorker(ctx, "legacy", "fixture")
+		if err != nil || refreshed.Record.Status != "ready" || refreshed.Record.Update.ResolvedBy != "verified" || mutations != before+1 || source != newSource {
+			t.Fatal("observability did not recover read-only", err)
+		}
+		if change == "null" {
+			if string(scriptSettings["observability"]) != "null" || !refreshed.Worker.ScriptSettings.Observability.Null {
+				t.Fatal("explicit reset was replaced with defaults")
+			}
+		} else if !bytes.Contains(scriptSettings["observability"], []byte(`"persist":false`)) || !bytes.Contains(scriptSettings["observability"], []byte(`"invocation_logs":true`)) || !bytes.Contains(scriptSettings["observability"], []byte(`"propagation_policy":null`)) {
+			t.Fatal("extended observability lost null or unedited fields")
+		}
+	}
+	state = editor()
 	before = mutations
 	scriptSettings["tags"] = json.RawMessage(`["changed-remotely"]`)
 	request.Revision, request.Fingerprint = state.Revision, state.Fingerprint

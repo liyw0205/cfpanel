@@ -263,13 +263,25 @@ Workers Token 保存、账号绑定与应用刷新采用同一发现策略。当
 
 `compatibility` 为可选 `{ "date": "2024-02-29", "flags": ["nodejs_compat"] }`；省略或 null 保留当前兼容配置，传入对象则显式设置日期及完整标记集合，flags 为空、null 或省略表示清空标记。日期必须为有效 `20xx-MM-DD`，标记最多 32 项、不能重复，且每项为 1 至 64 位字母、数字或下划线。允许仅修改兼容配置；其他配置保持当前值。仍要求当前上传版本 100% 部署，写前保存快照和意图，成功需核对配置摘要。
 
-`scriptSettings` 可选，支持 `logpush` 布尔值、`tags` 字符串数组、`tailConsumers` 和 `streamingTailConsumers` 对象数组，以及 `observability`。省略或 null 保留当前值；`tags: []`、`tailConsumers: []` 和 `streamingTailConsumers: []` 明确清空。标签最多 10 项，面板单项限制 100 个 UTF-8 字节，不接受空白或重复项。Tail Consumer 每项含必需 `service` 和可选 `environment`、`namespace`，最多 100 项；现有项含未知字段时拒绝替换，未编辑时原样保留。
+`scriptSettings` 可选，支持 `logpush` 布尔值、`tags` 字符串数组、`tailConsumers` 和 `streamingTailConsumers` 对象数组，以及 `observability`。省略或将整个 `scriptSettings` 设为 null 保留当前值；`tags: []`、`tailConsumers: []` 和 `streamingTailConsumers: []` 明确清空。`observability: null` 为明确重置，不表示保留。标签最多 10 项，面板单项限制 100 个 UTF-8 字节，不接受空白或重复项。Tail Consumer 每项含必需 `service` 和可选 `environment`、`namespace`，最多 100 项；现有项含未知字段时拒绝替换，未编辑时原样保留。
 
 `streamingTailConsumers` 每项仅含 `service`，不接受普通 Tail 的 `environment`、`namespace`；名称须匹配 `[A-Za-z0-9_][A-Za-z0-9_-]{0,62}`，最多 100 项，不能重复。当前远端含未知字段时拒绝明确替换，但未修改的原配置完整保留。经典更新随脚本配置保留，固定版本更新只通过独立 `script-settings` PATCH 写入，不进入 JSON 版本上传；终态按完整设置摘要核验，未知响应仅只读恢复。涉及该配置的更新与保存使用 Config50 / Worker27，写快照及意图前执行格式保护，旧格式仍可读取；更新备份与回退保留格式及提交阶段证据，不重放云写入。
 
-`observability` 支持 `enabled`、`headSamplingRate`（0 到 1）和 `logs: { enabled, invocationLogs }`；按字段合并并保留其他现有设置。新建此对象须提供 `enabled`；新建 logs 时须提供两个布尔字段，已有配置允许只改部分字段。不支持清除整个对象或修改未支持字段。空设置对象拒绝。可以仅修改脚本设置；写前快照、strict inherit、active/latest 守卫、持久意图及结果核验均沿用原更新流程。
+`observability` 支持以下字段，输入采用 camelCase，递归按字段合并，省略保留原值：
 
-读取 `worker.scriptSettings` 返回 `logpush`、`tags`、`tail_consumers`、`streaming_tail_consumers`、`observability` 的安全投影，保留 Cloudflare 字段命名（`head_sampling_rate`、`invocation_logs`）；`tailConsumersEditable` 和 `streamingTailConsumersEditable` 分别表示可安全替换。绑定 Secret 原值不进入投影。设置核验按集合处理标签及两类 Tail Consumer，同时兼容旧待核验摘要。
+| 对象 | 支持字段 |
+| --- | --- |
+| 根对象 | `enabled`、`headSamplingRate`、`redactQueryString` |
+| `agents` | `enabled`、`headSamplingRate`、`persist` |
+| `issues` | `enabled` |
+| `logs` | `enabled`、`invocationLogs`、`headSamplingRate`、`persist`、`destinations` |
+| `traces` | `enabled`、`headSamplingRate`、`persist`、`destinations`、`propagationPolicy` |
+
+开关必须为布尔值；所有 `headSamplingRate` 支持 0 到 1 或 null；`propagationPolicy` 支持 `authenticated`、`accept` 或 null。`destinations` 为字符串数组，可明确传 `[]` 清空，不允许 null、空白项或换行。根对象和四个子对象可明确传 null；null 与省略、false、0 不同，不能用默认值替代。空设置对象、未知字段和其他不支持的 null 拒绝。新建或从 null 设置根对象须提供 `enabled`；新建或从 null 设置 logs 须提供 `enabled` 与 `invocationLogs`，已有完整配置允许仅修改部分字段。
+
+远端 Observability 含未知字段时整个对象只读，明确修改或重置拒绝；无关更新保留完整原配置。经典更新合并设置，固定版本更新使用独立 `script-settings` PATCH，不进入 JSON 版本上传；完成以完整配置回读为准，null被云端改成默认值或省略时不直接确认成功。扩展/可空配置在写快照及意图前使用 Config51 / Worker28，配置恢复拒绝新记录搭配旧配置；更新备份/回退保留意图和阶段证据，未知结果只读核验，不重放写入。可以仅修改脚本设置，strict inherit、active/latest 守卫及不透明 Secret 的回执限制保持不变。
+
+读取 `worker.scriptSettings` 返回 `logpush`、`tags`、`tail_consumers`、`streaming_tail_consumers`、`observability` 的安全投影，保留 Cloudflare 字段命名（`head_sampling_rate`、`redact_query_string`、`invocation_logs`、`propagation_policy`）及省略/null/值状态；`tailConsumersEditable`、`streamingTailConsumersEditable` 和 `observabilityEditable` 分别表示可安全替换。未知字段和绑定 Secret 原值不进入投影。历史草稿可明确载入全部已支持 Observability 字段，未知对象不部分重放。设置核验按集合处理标签及两类 Tail Consumer，同时兼容旧待核验摘要。
 
 新建的 `bindings` 也支持 `{ "name": "DB", "type": "d1", "resource": "数据库 UUID" }`、`kv_namespace` 的 namespace ID、`r2_bucket` 的 bucket 名称及可选 `jurisdiction`，不得同时携带变量值。更新通过独立 `resources` 数组表达意图：添加/更换为 `{ "name": "DB", "type": "d1", "action": "set", "resource": "数据库 UUID" }`，解除为 `{ "name": "DB", "type": "d1", "action": "delete" }`，解除时不得携带 resource 或 jurisdiction。类型必须与已有绑定相同，名称不能与本次变量操作重复，不能覆盖其他类型或带未知扩展设置的绑定。新建时绑定总数、更新时变更总数均最多 100。
 

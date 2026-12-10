@@ -60,7 +60,7 @@ test('history draft restores safe script-level settings without exposing binding
     logpush: true,
     tags: ['api', 'team-a'],
     tailConsumers: [{ service: 'logger', environment: 'production' }],
-    observability: { enabled: true, headSamplingRate: 0.25, logs: { enabled: true, invocationLogs: false } },
+    observability: { enabled: true, headSamplingRate: 0.25, logs: { enabled: true, invocationLogs: false, persist: false } },
   })
   assert.ok(!JSON.stringify(draft).includes('must-not-copy'))
 })
@@ -80,10 +80,10 @@ test('nullable histories and future consumer fields preserve unsupported setting
   historical.tail_consumers = [{ service: 'logger', future_option: true }]
   historical.observability = null
   const draft = createWorkerHistoryDraft(current, historical)
-  assert.deepEqual(draft.scriptSettings, { tags: [] })
+  assert.deepEqual(draft.scriptSettings, { tags: [], observability: null })
   assert.deepEqual(draft.skipped, ['Tail Consumer'])
   historical.tail_consumers = null
-  assert.deepEqual(createWorkerHistoryDraft(current, historical).scriptSettings, { tags: [], tailConsumers: [] })
+  assert.deepEqual(createWorkerHistoryDraft(current, historical).scriptSettings, { tags: [], tailConsumers: [], observability: null })
 })
 
 test('malformed or incomplete historical settings never become a destructive draft', () => {

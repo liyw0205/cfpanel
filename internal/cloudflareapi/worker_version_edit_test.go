@@ -106,7 +106,7 @@ func TestReadWorkerVersionEditStateUsesDeployedVersionAndIndependentSettings(t *
 		t.Fatal("binary module or version configuration changed")
 	}
 	settings := state.Worker.ScriptSettings
-	if settings.Logpush == nil || !*settings.Logpush || settings.Tags == nil || !slices.Equal(*settings.Tags, []string{"keep", "current"}) || !settings.TailConsumersEditable || settings.Observability == nil || settings.Observability.Enabled == nil || !*settings.Observability.Enabled {
+	if settings.Logpush == nil || !*settings.Logpush || settings.Tags == nil || !slices.Equal(*settings.Tags, []string{"keep", "current"}) || !settings.TailConsumersEditable || !settings.Observability.Present || !settings.Observability.Value.Enabled.Present || !settings.Observability.Value.Enabled.Value {
 		t.Fatal("independent script settings were not projected")
 	}
 	if state.BundleSHA256 != WorkerBundleHash(state.Bundle) || state.ArtifactSHA256 == state.BundleSHA256 || state.CombinedSettingsSHA256 == state.SettingsSHA256 || len(state.Fingerprint) != 64 || len(state.Worker.Fingerprint) != 64 {

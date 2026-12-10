@@ -148,6 +148,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Apps.BeforeWorkerAccess = func() error { return a.upgradeSchema(9) }
 	a.Apps.BeforeWorkerCrons = func() error { return a.upgradeSchema(47) }
 	a.Apps.BeforeWorkerStreamingTail = func() error { return a.upgradeSchema(50) }
+	a.Apps.BeforeWorkerObservability = func() error { return a.upgradeSchema(51) }
 	a.Apps.BeforeWorkerDelete = func() error { return a.upgradeSchema(10) }
 	a.Apps.BeforeWorkerHistory = func() error { return a.upgradeSchema(11) }
 	a.Apps.BeforeVersionSnapshot = func() error { return a.upgradeSchema(48) }

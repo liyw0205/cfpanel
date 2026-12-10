@@ -79,6 +79,7 @@ type Manager struct {
 	BeforeWorkerAccess        func() error
 	BeforeWorkerCrons         func() error
 	BeforeWorkerStreamingTail func() error
+	BeforeWorkerObservability func() error
 	BeforeWorkerDelete        func() error
 	BeforeWorkerDeletePlan    func() error
 	BeforeWorkerRollback      func() error

@@ -66,13 +66,14 @@ type Worker struct {
 }
 
 type WorkerScriptSettings struct {
-	Logpush                        *bool                          `json:"logpush,omitempty"`
-	Tags                           *[]string                      `json:"tags,omitempty"`
-	TailConsumers                  *[]WorkerTailConsumer          `json:"tail_consumers,omitempty"`
-	TailConsumersEditable          bool                           `json:"tailConsumersEditable"`
-	StreamingTailConsumers         *[]WorkerStreamingTailConsumer `json:"streaming_tail_consumers,omitempty"`
-	StreamingTailConsumersEditable bool                           `json:"streamingTailConsumersEditable"`
-	Observability                  *WorkerObservability           `json:"observability,omitempty"`
+	Logpush                        *bool                                   `json:"logpush,omitempty"`
+	Tags                           *[]string                               `json:"tags,omitempty"`
+	TailConsumers                  *[]WorkerTailConsumer                   `json:"tail_consumers,omitempty"`
+	TailConsumersEditable          bool                                    `json:"tailConsumersEditable"`
+	StreamingTailConsumers         *[]WorkerStreamingTailConsumer          `json:"streaming_tail_consumers,omitempty"`
+	StreamingTailConsumersEditable bool                                    `json:"streamingTailConsumersEditable"`
+	Observability                  WorkerSettingField[WorkerObservability] `json:"observability,omitzero"`
+	ObservabilityEditable          bool                                    `json:"observabilityEditable"`
 }
 
 type WorkerTailConsumer struct {
@@ -82,14 +83,39 @@ type WorkerTailConsumer struct {
 }
 
 type WorkerObservability struct {
-	Enabled          *bool                    `json:"enabled,omitempty"`
-	HeadSamplingRate *float64                 `json:"head_sampling_rate,omitempty"`
-	Logs             *WorkerObservabilityLogs `json:"logs,omitempty"`
+	Enabled           WorkerSettingField[bool]                      `json:"enabled,omitzero"`
+	HeadSamplingRate  WorkerSettingField[float64]                   `json:"head_sampling_rate,omitzero"`
+	RedactQueryString WorkerSettingField[bool]                      `json:"redact_query_string,omitzero"`
+	Agents            WorkerSettingField[WorkerObservabilityAgents] `json:"agents,omitzero"`
+	Issues            WorkerSettingField[WorkerObservabilityIssues] `json:"issues,omitzero"`
+	Logs              WorkerSettingField[WorkerObservabilityLogs]   `json:"logs,omitzero"`
+	Traces            WorkerSettingField[WorkerObservabilityTraces] `json:"traces,omitzero"`
+}
+
+type WorkerObservabilityAgents struct {
+	Enabled          WorkerSettingField[bool]    `json:"enabled,omitzero"`
+	HeadSamplingRate WorkerSettingField[float64] `json:"head_sampling_rate,omitzero"`
+	Persist          WorkerSettingField[bool]    `json:"persist,omitzero"`
+}
+
+type WorkerObservabilityIssues struct {
+	Enabled WorkerSettingField[bool] `json:"enabled,omitzero"`
 }
 
 type WorkerObservabilityLogs struct {
-	Enabled        *bool `json:"enabled,omitempty"`
-	InvocationLogs *bool `json:"invocation_logs,omitempty"`
+	Enabled          WorkerSettingField[bool]     `json:"enabled,omitzero"`
+	InvocationLogs   WorkerSettingField[bool]     `json:"invocation_logs,omitzero"`
+	HeadSamplingRate WorkerSettingField[float64]  `json:"head_sampling_rate,omitzero"`
+	Persist          WorkerSettingField[bool]     `json:"persist,omitzero"`
+	Destinations     WorkerSettingField[[]string] `json:"destinations,omitzero"`
+}
+
+type WorkerObservabilityTraces struct {
+	Enabled           WorkerSettingField[bool]     `json:"enabled,omitzero"`
+	HeadSamplingRate  WorkerSettingField[float64]  `json:"head_sampling_rate,omitzero"`
+	Persist           WorkerSettingField[bool]     `json:"persist,omitzero"`
+	Destinations      WorkerSettingField[[]string] `json:"destinations,omitzero"`
+	PropagationPolicy WorkerSettingField[string]   `json:"propagation_policy,omitzero"`
 }
 
 type UploadBinding struct {
@@ -328,6 +354,7 @@ func readWorkerSettings(worker Worker) (Worker, error) {
 	_ = json.Unmarshal(worker.Settings, &rawSettings)
 	worker.ScriptSettings.TailConsumersEditable = workerTailConsumersEditable(rawSettings["tail_consumers"])
 	worker.ScriptSettings.StreamingTailConsumersEditable = workerStreamingTailConsumersEditable(rawSettings["streaming_tail_consumers"])
+	worker.ScriptSettings.ObservabilityEditable = workerObservabilityEditable(rawSettings["observability"])
 	worker.CompatibilityDate, worker.CompatibilityFlags = settings.Date, settings.Flags
 	worker.Bindings = []WorkerBinding{}
 	fingerprintBindings := make([]any, 0, len(settings.Bindings))
