@@ -66,11 +66,13 @@ type Worker struct {
 }
 
 type WorkerScriptSettings struct {
-	Logpush               *bool                 `json:"logpush,omitempty"`
-	Tags                  *[]string             `json:"tags,omitempty"`
-	TailConsumers         *[]WorkerTailConsumer `json:"tail_consumers,omitempty"`
-	TailConsumersEditable bool                  `json:"tailConsumersEditable"`
-	Observability         *WorkerObservability  `json:"observability,omitempty"`
+	Logpush                        *bool                          `json:"logpush,omitempty"`
+	Tags                           *[]string                      `json:"tags,omitempty"`
+	TailConsumers                  *[]WorkerTailConsumer          `json:"tail_consumers,omitempty"`
+	TailConsumersEditable          bool                           `json:"tailConsumersEditable"`
+	StreamingTailConsumers         *[]WorkerStreamingTailConsumer `json:"streaming_tail_consumers,omitempty"`
+	StreamingTailConsumersEditable bool                           `json:"streamingTailConsumersEditable"`
+	Observability                  *WorkerObservability           `json:"observability,omitempty"`
 }
 
 type WorkerTailConsumer struct {
@@ -325,6 +327,7 @@ func readWorkerSettings(worker Worker) (Worker, error) {
 	var rawSettings map[string]json.RawMessage
 	_ = json.Unmarshal(worker.Settings, &rawSettings)
 	worker.ScriptSettings.TailConsumersEditable = workerTailConsumersEditable(rawSettings["tail_consumers"])
+	worker.ScriptSettings.StreamingTailConsumersEditable = workerStreamingTailConsumersEditable(rawSettings["streaming_tail_consumers"])
 	worker.CompatibilityDate, worker.CompatibilityFlags = settings.Date, settings.Flags
 	worker.Bindings = []WorkerBinding{}
 	fingerprintBindings := make([]any, 0, len(settings.Bindings))
@@ -427,7 +430,7 @@ func readWorkerSettings(worker Worker) (Worker, error) {
 		return Worker{}, &Error{Status: http.StatusOK}
 	}
 	fingerprintSettings := map[string]any{"bindings": fingerprintBindings}
-	for _, key := range []string{"compatibility_date", "compatibility_flags", "usage_model", "logpush", "tags", "tail_consumers", "limits", "placement", "observability", "preview_urls", "workers_dev"} {
+	for _, key := range []string{"compatibility_date", "compatibility_flags", "usage_model", "logpush", "tags", "tail_consumers", "streaming_tail_consumers", "limits", "placement", "observability", "preview_urls", "workers_dev"} {
 		if value, exists := canonicalMap[key]; exists {
 			fingerprintSettings[key] = redactWorkerSettings(value)
 		}

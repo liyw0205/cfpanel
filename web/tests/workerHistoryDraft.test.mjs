@@ -102,3 +102,30 @@ test('compatibility validation matches dates, limits and duplicate flag constrai
     { date: '', flags: [] }, { date: '1999-01-01', flags: [] },
   ]) assert.ok(workerCompatibilityError(value))
 })
+
+test('streaming tail history explicitly stages service-only consumers without changing input', () => {
+  const historical = { ...settings(), streaming_tail_consumers: [{ service: 'stream-logger' }] }
+  const draft = createWorkerHistoryDraft(current, historical)
+  assert.deepEqual(draft.scriptSettings.streamingTailConsumers, [{ service: 'stream-logger' }])
+  draft.scriptSettings.streamingTailConsumers[0].service = 'edited'
+  assert.equal(historical.streaming_tail_consumers[0].service, 'stream-logger')
+  assert.deepEqual(createWorkerHistoryDraft(current, { ...settings(), streaming_tail_consumers: null }).scriptSettings.streamingTailConsumers, [])
+  assert.ok(!Object.hasOwn(createWorkerHistoryDraft(current, settings()).scriptSettings, 'streamingTailConsumers'))
+})
+
+test('streaming tail history preserves unknown fields and rejects malformed configuration', () => {
+  const draft = createWorkerHistoryDraft(current, { ...settings(), streaming_tail_consumers: [{ service: 'stream-logger', future: true }] })
+  assert.ok(!Object.hasOwn(draft.scriptSettings, 'streamingTailConsumers'))
+  assert.deepEqual(draft.skipped, ['Streaming Tail Consumer'])
+  for (const value of [false, {}, [null], [{}], [{ service: 12 }], [{ service: 'bad name' }]]) {
+    assert.throws(() => createWorkerHistoryDraft(current, { ...settings(), streaming_tail_consumers: value }))
+  }
+})
+
+test('streaming tail draft validation keeps the service-only protocol and explicit clear', () => {
+  assert.equal(workerScriptSettingsError({ streamingTailConsumers: [] }), '')
+  assert.equal(workerScriptSettingsError({ streamingTailConsumers: [{ service: 'stream-logger' }] }), '')
+  for (const consumers of [null, {}, [null], [{ service: '' }], [{ service: 'bad name' }], [{ service: 'logger', environment: 'prod' }], [{ service: 'logger' }, { service: 'logger' }], Array(101).fill({ service: 'logger' })]) {
+    assert.ok(workerScriptSettingsError({ streamingTailConsumers: consumers }))
+  }
+})

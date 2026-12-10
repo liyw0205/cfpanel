@@ -6,7 +6,7 @@ import { presentError } from '../errors'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerBundle, WorkerEditor, WorkerModule, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow, WorkerNamespace } from '../appTypes'
+import type { WorkerBundle, WorkerEditor, WorkerModule, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerStreamingTailConsumer, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow, WorkerNamespace } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import WorkerQueueBindings from './WorkerQueueBindings.vue'
@@ -22,7 +22,7 @@ import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
 import { encodeBytes, moduleSize, validateBundle } from '../workerBundle.mjs'
 import { workerVersionDraft, type WorkerSourceMapMode } from '../workerVersionDraft.mjs'
-import { createWorkerHistoryDraft, workerCompatibilityError, workerScriptSettingsError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
+import { createWorkerHistoryDraft, workerCompatibilityError, workerScriptSettingsError, type WorkerBindingRow, type WorkerScriptSettingsChange } from '../workerHistoryDraft.mjs'
 import type { GitHubSelection, SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
 import SourceBuildAssociation from './SourceBuildAssociation.vue'
 
@@ -36,15 +36,18 @@ const compatibilityError = computed(() => editCompatibility.value ? workerCompat
 const compatibilityChanged = computed(() => editCompatibility.value && !!state.value && (compatibility.value.date !== state.value.worker.compatibilityDate || JSON.stringify([...compatibility.value.flags].sort()) !== JSON.stringify([...(state.value.worker.compatibilityFlags || [])].sort())))
 const editLogpush = ref(false), editTags = ref(false), editTailConsumers = ref(false), editObservability = ref(false)
 const logpush = ref(false), tagsText = ref(''), tailConsumers = ref<WorkerTailConsumer[]>([])
+const editStreamingTailConsumers = ref(false), streamingTailConsumers = ref<WorkerStreamingTailConsumer[]>([])
 const observabilityEnabled = ref(false), headSamplingRate = ref(1), logsEnabled = ref(false), invocationLogs = ref(false)
 const scriptSettingsPatch = computed(() => {
   const current: WorkerScriptSettings = state.value?.worker.scriptSettings || {}
-  const patch: { logpush?: boolean; tags?: string[]; tailConsumers?: WorkerTailConsumer[]; observability?: { enabled?: boolean; headSamplingRate?: number; logs?: { enabled?: boolean; invocationLogs?: boolean } } } = {}
+  const patch: WorkerScriptSettingsChange = {}
   if (editLogpush.value && logpush.value !== (current.logpush ?? false)) patch.logpush = logpush.value
   const tags = tagsText.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
   if (editTags.value && JSON.stringify(tags) !== JSON.stringify(current.tags || [])) patch.tags = tags
   const consumers = tailConsumers.value.map(item => ({ service: item.service.trim(), ...(item.environment?.trim() ? { environment: item.environment.trim() } : {}), ...(item.namespace?.trim() ? { namespace: item.namespace.trim() } : {}) }))
   if (editTailConsumers.value && JSON.stringify(consumers) !== JSON.stringify(current.tail_consumers || [])) patch.tailConsumers = consumers
+  const streaming = streamingTailConsumers.value.map(item => ({ service: item.service.trim() }))
+  if (editStreamingTailConsumers.value && JSON.stringify(streaming) !== JSON.stringify(current.streaming_tail_consumers || [])) patch.streamingTailConsumers = streaming
   if (editObservability.value) {
     const currentObservability = current.observability || {}
     const currentLogs = currentObservability.logs || {}
@@ -166,9 +169,11 @@ async function load(versioned = fixedVersion.value) {
     editCompatibility.value = false; historyVersion.value = ''; skipped.value = []
     const currentSettings = result.worker.scriptSettings || {}
     editLogpush.value = editTags.value = editTailConsumers.value = editObservability.value = false
+    editStreamingTailConsumers.value = false
     logpush.value = currentSettings.logpush ?? false
     tagsText.value = (currentSettings.tags || []).join('\n')
     tailConsumers.value = (currentSettings.tail_consumers || []).map(item => ({ ...item }))
+    streamingTailConsumers.value = (currentSettings.streaming_tail_consumers || []).map(item => ({ service: item.service }))
     observabilityEnabled.value = currentSettings.observability?.enabled ?? false
     headSamplingRate.value = currentSettings.observability?.head_sampling_rate ?? 1
     logsEnabled.value = currentSettings.observability?.logs?.enabled ?? false
@@ -190,6 +195,10 @@ async function load(versioned = fixedVersion.value) {
         if (Object.hasOwn(oldSettings, 'tailConsumers')) {
           if (currentSettings.tailConsumersEditable === false) draft.skipped.push('Tail Consumer')
           else { tailConsumers.value = oldSettings.tailConsumers!.map(item => ({ ...item })); editTailConsumers.value = true }
+        }
+        if (Object.hasOwn(oldSettings, 'streamingTailConsumers')) {
+          if (currentSettings.streamingTailConsumersEditable === false) draft.skipped.push('Streaming Tail Consumer')
+          else { streamingTailConsumers.value = oldSettings.streamingTailConsumers!.map(item => ({ ...item })); editStreamingTailConsumers.value = true }
         }
         if (oldSettings.observability) {
           if (Object.hasOwn(oldSettings.observability, 'enabled')) observabilityEnabled.value = oldSettings.observability.enabled!
@@ -414,6 +423,15 @@ onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value 
         <p v-if="!tailConsumers.length" class="meta">没有配置 Tail Consumer</p>
       </section>
       <section class="worker-runtime-group">
+        <div class="section-title"><label class="check-label"><input v-model="editStreamingTailConsumers" type="checkbox" :disabled="state.worker.scriptSettings?.streamingTailConsumersEditable === false"/>修改 Streaming Tail Consumer</label><button class="quiet" type="button" aria-label="添加 Streaming Tail Consumer" :disabled="!editStreamingTailConsumers || streamingTailConsumers.length >= 100" @click="streamingTailConsumers.push({ service: '' })"><Plus :size="17"/>添加</button></div>
+        <p v-if="state.worker.scriptSettings?.streamingTailConsumersEditable === false" class="meta">当前 Streaming Tail Consumer 包含未支持的字段，保留原配置。</p>
+        <div v-for="(consumer, index) in streamingTailConsumers" :key="index" class="worker-streaming-tail-consumer">
+          <label>Streaming Worker 名称<input v-model="consumer.service" :disabled="!editStreamingTailConsumers" maxlength="63" pattern="[A-Za-z0-9_][A-Za-z0-9_\-]{0,62}" autocomplete="off" spellcheck="false"/></label>
+          <button class="icon-button quiet danger" type="button" title="移除 Streaming Tail Consumer" :aria-label="`移除第 ${index + 1} 个 Streaming Tail Consumer`" :disabled="!editStreamingTailConsumers" @click="streamingTailConsumers.splice(index, 1)"><Trash2 :size="18"/></button>
+        </div>
+        <p v-if="!streamingTailConsumers.length" class="meta">没有配置 Streaming Tail Consumer</p>
+      </section>
+      <section class="worker-runtime-group">
         <label class="check-label"><input v-model="editObservability" type="checkbox"/>修改 Observability</label>
         <label class="check-label"><input v-model="observabilityEnabled" type="checkbox" :disabled="!editObservability"/>启用 Observability</label>
         <label>请求采样比例<input v-model.number="headSamplingRate" type="number" min="0" max="1" step="0.01" :disabled="!editObservability"/></label>
@@ -447,6 +465,8 @@ onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value 
 .worker-runtime-group { display: grid; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .worker-tail-consumer { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) 40px; gap: 12px; align-items: end; }
 .worker-tail-consumer > label { min-width: 0; }
+.worker-streaming-tail-consumer { display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 12px; align-items: end; }
+.worker-streaming-tail-consumer > label { min-width: 0; }
 .worker-live-exports h3 { font-size: 16px; line-height: 24px; }
 .worker-live-exports dl { display: grid; gap: 12px; margin: 12px 0 0; }
 .worker-live-exports dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }

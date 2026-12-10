@@ -46,10 +46,11 @@ type WorkerUpdateInput struct {
 }
 
 type WorkerScriptSettingsChange struct {
-	Logpush       *bool                      `json:"logpush,omitempty"`
-	Tags          *[]string                  `json:"tags,omitempty"`
-	TailConsumers *[]WorkerTailConsumer      `json:"tailConsumers,omitempty"`
-	Observability *WorkerObservabilityChange `json:"observability,omitempty"`
+	Logpush                *bool                          `json:"logpush,omitempty"`
+	Tags                   *[]string                      `json:"tags,omitempty"`
+	TailConsumers          *[]WorkerTailConsumer          `json:"tailConsumers,omitempty"`
+	StreamingTailConsumers *[]WorkerStreamingTailConsumer `json:"streamingTailConsumers,omitempty"`
+	Observability          *WorkerObservabilityChange     `json:"observability,omitempty"`
 }
 
 type WorkerObservabilityChange struct {
@@ -88,6 +89,7 @@ type WorkerUpdatePlan struct {
 	NeedsAcceptance      bool
 	BundleSHA256         string
 	MainModule           string
+	HasStreamingTail     bool
 	Assets               *WorkerAssetsSummary
 	LiveExports          map[string]WorkerLiveExport
 	DurableObjectClasses []WorkerDurableObjectClass
@@ -110,7 +112,7 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 		return errors.New("JavaScript 必须是非空 UTF-8 文本，且不超过 16 MiB")
 	}
 	if input.ScriptSettings != nil {
-		if input.ScriptSettings.Logpush == nil && input.ScriptSettings.Tags == nil && input.ScriptSettings.TailConsumers == nil && input.ScriptSettings.Observability == nil {
+		if input.ScriptSettings.Logpush == nil && input.ScriptSettings.Tags == nil && input.ScriptSettings.TailConsumers == nil && input.ScriptSettings.StreamingTailConsumers == nil && input.ScriptSettings.Observability == nil {
 			return errors.New("Worker 脚本设置没有可保存的字段")
 		}
 		if tags := input.ScriptSettings.Tags; tags != nil {
@@ -137,6 +139,9 @@ func ValidateWorkerUpdate(input WorkerUpdateInput) error {
 				}
 				seenConsumers[key] = true
 			}
+		}
+		if consumers := input.ScriptSettings.StreamingTailConsumers; consumers != nil && !validWorkerStreamingTailConsumers(*consumers) {
+			return errors.New("Streaming Tail Consumer 名称无效或重复，最多 100 项")
 		}
 		if observation := input.ScriptSettings.Observability; observation != nil {
 			if observation.HeadSamplingRate != nil && (math.IsNaN(*observation.HeadSamplingRate) || math.IsInf(*observation.HeadSamplingRate, 0) || *observation.HeadSamplingRate < 0 || *observation.HeadSamplingRate > 1) {
@@ -295,7 +300,7 @@ func workerSettingsDigestWithOptions(settings json.RawMessage, normalize, sortSe
 	}
 	value["bindings"], _ = json.Marshal(bindings)
 	if sortSets {
-		for _, field := range []string{"tags", "tail_consumers"} {
+		for _, field := range []string{"tags", "tail_consumers", "streaming_tail_consumers"} {
 			if raw, exists := value[field]; exists {
 				var items []json.RawMessage
 				if json.Unmarshal(raw, &items) != nil {
@@ -466,6 +471,14 @@ func applyWorkerScriptSettings(settings, metadata map[string]json.RawMessage, ch
 			return err
 		}
 	}
+	if change.StreamingTailConsumers != nil {
+		if !workerStreamingTailConsumersEditable(settings["streaming_tail_consumers"]) {
+			return ErrWorkerUpdateUnsupported
+		}
+		if err := set("streaming_tail_consumers", append([]WorkerStreamingTailConsumer{}, (*change.StreamingTailConsumers)...)); err != nil {
+			return err
+		}
+	}
 	if change.Observability == nil {
 		return nil
 	}
@@ -580,7 +593,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		switch key {
 		case "bindings", "migration_tag", "preview_urls", "workers_dev":
 			// Migration state and routing are not script-upload inputs.
-		case "compatibility_date", "compatibility_flags", "usage_model", "logpush", "tail_consumers", "limits", "placement", "observability", "tags", "annotations", "cache_options", "exports":
+		case "compatibility_date", "compatibility_flags", "usage_model", "logpush", "tail_consumers", "streaming_tail_consumers", "limits", "placement", "observability", "tags", "annotations", "cache_options", "exports":
 			metadata[key] = value
 		default:
 			// Unknown settings must not be silently reset by a full script upload.
@@ -822,6 +835,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 	}
 	plan.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(WorkerBundleEntry(bundle))))
 	plan.expectedSettings = expectedSettings
+	_, plan.HasStreamingTail = settings["streaming_tail_consumers"]
 	return plan, nil
 }
 

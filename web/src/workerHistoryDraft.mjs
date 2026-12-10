@@ -19,6 +19,11 @@ export function workerScriptSettingsError(value) {
     const names = value.tailConsumers.map(item => JSON.stringify([item.service, item.environment || '', item.namespace || '']))
     if (new Set(names).size !== names.length) return 'Tail Consumer 不能重复'
   }
+  if (value.streamingTailConsumers !== undefined) {
+    const consumers = value.streamingTailConsumers
+    if (!Array.isArray(consumers) || consumers.length > 100 || consumers.some(item => !item || typeof item.service !== 'string' || !/^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/.test(item.service) || Object.keys(item).some(key => key !== 'service'))) return 'Streaming Tail Consumer 名称无效或包含未支持的字段'
+    if (new Set(consumers.map(item => item.service)).size !== consumers.length) return 'Streaming Tail Consumer 不能重复'
+  }
   if (value.observability?.headSamplingRate !== undefined && (!Number.isFinite(value.observability.headSamplingRate) || value.observability.headSamplingRate < 0 || value.observability.headSamplingRate > 1)) return '采样比例必须在 0 到 1 之间'
   return ''
 }
@@ -38,6 +43,12 @@ function historyScriptSettings(settings, skipped) {
     if (!Array.isArray(consumers) || consumers.some(item => !item || typeof item.service !== 'string')) throw new Error('历史 Tail Consumer 设置无效，未载入草稿')
     if (consumers.some(item => Object.keys(item).some(key => !['service', 'environment', 'namespace'].includes(key)))) skipped.add('Tail Consumer')
     else result.tailConsumers = consumers.map(item => ({ service: item.service, ...(item.environment !== undefined ? { environment: item.environment } : {}), ...(item.namespace !== undefined ? { namespace: item.namespace } : {}) }))
+  }
+  if (Object.hasOwn(settings, 'streaming_tail_consumers')) {
+    const consumers = settings.streaming_tail_consumers ?? []
+    if (!Array.isArray(consumers) || consumers.some(item => !item || typeof item.service !== 'string')) throw new Error('历史 Streaming Tail Consumer 设置无效，未载入草稿')
+    if (consumers.some(item => Object.keys(item).some(key => key !== 'service'))) skipped.add('Streaming Tail Consumer')
+    else result.streamingTailConsumers = consumers.map(item => ({ service: item.service }))
   }
   if (Object.hasOwn(settings, 'observability') && settings.observability !== null) {
     const source = settings.observability

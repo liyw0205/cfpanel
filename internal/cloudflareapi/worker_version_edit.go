@@ -29,7 +29,7 @@ func mergeWorkerVersionScriptSettings(settings map[string]json.RawMessage, raw j
 	}
 	for key, value := range fields {
 		switch key {
-		case "logpush", "tags", "tail_consumers", "observability":
+		case "logpush", "tags", "tail_consumers", "streaming_tail_consumers", "observability":
 			settings[key] = value
 		default:
 			return ErrWorkerUpdateUnsupported

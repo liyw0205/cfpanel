@@ -268,6 +268,11 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	if err != nil {
 		return *record, err
 	}
+	if plan.HasStreamingTail && m.BeforeWorkerStreamingTail != nil {
+		if err := m.BeforeWorkerStreamingTail(); err != nil {
+			return *record, err
+		}
+	}
 	var liveExports *WorkerLiveExportsState
 	if plan.LiveExports != nil {
 		var namespaces []cloudflareapi.WorkerLiveNamespace
@@ -315,6 +320,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 		return *record, err
 	}
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 4), "deploying", run.ID()
+	if plan.HasStreamingTail {
+		record.Schema = max(record.Schema, 27)
+	}
 	for _, binding := range request.Bindings {
 		if binding.Type == "json" {
 			record.Schema = max(record.Schema, 23)

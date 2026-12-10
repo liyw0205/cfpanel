@@ -59,6 +59,11 @@ func (m *Manager) updateWorkerVersion(ctx context.Context, record *Record, crede
 	if err != nil {
 		return *record, err
 	}
+	if plan.HasStreamingTail && m.BeforeWorkerStreamingTail != nil {
+		if err := m.BeforeWorkerStreamingTail(); err != nil {
+			return *record, err
+		}
+	}
 	_, beforeScript, err := cloudflareapi.WorkerVersionStateDigests(state, nil)
 	if err != nil {
 		return *record, err
@@ -110,6 +115,9 @@ func (m *Manager) updateWorkerVersion(ctx context.Context, record *Record, crede
 		return *record, err
 	}
 	record.Schema, record.Status, record.TaskID = max(record.Schema, 26), "deploying", run.ID()
+	if plan.HasStreamingTail {
+		record.Schema = max(record.Schema, 27)
+	}
 	if built != nil {
 		record.BuildSource = built
 	}

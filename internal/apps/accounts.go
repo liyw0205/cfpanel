@@ -78,6 +78,7 @@ type Manager struct {
 	BeforeR2Write             func() error
 	BeforeWorkerAccess        func() error
 	BeforeWorkerCrons         func() error
+	BeforeWorkerStreamingTail func() error
 	BeforeWorkerDelete        func() error
 	BeforeWorkerDeletePlan    func() error
 	BeforeWorkerRollback      func() error

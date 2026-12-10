@@ -12,7 +12,7 @@ func workerVersionConfigurationDigests(name string, raw json.RawMessage, extra m
 		return "", "", ErrWorkerUpdateUnsupported
 	}
 	script := map[string]json.RawMessage{"bindings": json.RawMessage(`[]`)}
-	for _, field := range []string{"logpush", "tags", "tail_consumers", "observability"} {
+	for _, field := range []string{"logpush", "tags", "tail_consumers", "streaming_tail_consumers", "observability"} {
 		if value, ok := settings[field]; ok {
 			script[field] = value
 			delete(settings, field)

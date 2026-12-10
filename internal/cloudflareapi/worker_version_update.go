@@ -196,6 +196,9 @@ func PrepareWorkerVersionUpdate(name string, content WorkerVersionContent, scrip
 		if change.TailConsumers != nil {
 			patch["tail_consumers"] = update.metadata["tail_consumers"]
 		}
+		if change.StreamingTailConsumers != nil {
+			patch["streaming_tail_consumers"] = update.metadata["streaming_tail_consumers"]
+		}
 		if change.Observability != nil {
 			patch["observability"] = update.metadata["observability"]
 		}
@@ -227,7 +230,7 @@ func (c *Client) UploadWorkerVersionUpdate(ctx context.Context, token, accountID
 	metadata := map[string]json.RawMessage{}
 	for key, raw := range plan.metadata {
 		switch key {
-		case "keep_assets", "logpush", "tags", "tail_consumers", "observability":
+		case "keep_assets", "logpush", "tags", "tail_consumers", "streaming_tail_consumers", "observability":
 			// These are either unsupported by this API or independently non-versioned.
 		default:
 			metadata[key] = raw

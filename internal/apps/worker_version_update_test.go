@@ -49,7 +49,7 @@ func TestWorkerVersionUpdateRecordRequiresDurablePhaseEvidence(t *testing.T) {
 		{"known upload", upload, true},
 		{"submitted settings", func(r *Record) { upload(r); r.Update.Version.ScriptSettingsSubmitted = true }, true},
 		{"older format", func(r *Record) { r.Schema = 25 }, false},
-		{"future format", func(r *Record) { r.Schema = 27 }, false},
+		{"future format", func(r *Record) { r.Schema = 28 }, false},
 		{"accepted without ID", func(r *Record) { r.Update.UploadAccepted = true }, false},
 		{"ID without receipt", func(r *Record) { r.Update.Version.UploadedVersionID = "22222222-2222-4222-8222-222222222222" }, false},
 		{"alias", func(r *Record) { upload(r); r.Update.Version.UploadedVersionID = "latest" }, false},
@@ -83,6 +83,35 @@ func TestWorkerVersionUpdateRecordRequiresDurablePhaseEvidence(t *testing.T) {
 				t.Fatal("invalid phase evidence accepted or valid phase rejected", err)
 			}
 		})
+	}
+}
+
+func TestWorkerStreamingTailRecordGuardPreventsPersistence(t *testing.T) {
+	m, credential, record := versionUpdateRecordFixture(t)
+	path := RecordPath(record.ProfileID, record.Provider, record.Name)
+	before, err := m.Store.Read(path, 64<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Schema = 27
+	guard := errors.New("fixture streaming tail schema guard")
+	calls := 0
+	m.BeforeWorkerStreamingTail = func() error { calls++; return guard }
+	if err := m.saveWorkerOutcome(record, credential); !errors.Is(err, guard) || calls != 1 {
+		t.Fatal("streaming tail schema guard was bypassed", err, calls)
+	}
+	after, err := m.Store.Read(path, 64<<10)
+	if err != nil || string(after) != string(before) {
+		t.Fatal("failed guard changed the persisted record", err)
+	}
+	m.BeforeWorkerStreamingTail = func() error { return nil }
+	if err := m.saveWorkerOutcome(record, credential); err != nil {
+		t.Fatal("guarded Worker27 record was rejected", err)
+	}
+	data, err := m.Store.Read(path, 64<<10)
+	parsed, parseErr := ParseRecord(path, data)
+	if err != nil || parseErr != nil || parsed.Schema != 27 {
+		t.Fatal("new protected format was lost", err, parseErr)
 	}
 }
 

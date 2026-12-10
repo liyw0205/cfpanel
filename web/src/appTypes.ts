@@ -25,11 +25,14 @@ export type WorkerDurableObjectClass = { name: string; className: string }
 export type WorkerServiceRow = { name: string; service: string; entrypoint: string; environment?: string; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }
 export type WorkerQueueRow = { name: string; queueName: string; queueId: string; deliveryDelay?: number; action: 'keep' | 'set' | 'delete'; existing: boolean; editable: boolean }
 export type WorkerTailConsumer = { service: string; environment?: string; namespace?: string }
+export type WorkerStreamingTailConsumer = { service: string }
 export type WorkerScriptSettings = {
   logpush?: boolean
   tags?: string[]
   tail_consumers?: WorkerTailConsumer[]
   tailConsumersEditable?: boolean
+  streaming_tail_consumers?: WorkerStreamingTailConsumer[]
+  streamingTailConsumersEditable?: boolean
   observability?: { enabled?: boolean; head_sampling_rate?: number; logs?: { enabled?: boolean; invocation_logs?: boolean } }
 }
 export type WorkerResource = { id: string; name: string; type: string; jurisdiction?: string; createdAt?: string }
