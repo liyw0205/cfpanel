@@ -128,7 +128,19 @@ func TestWorkerVersionSnapshotConfigurationSchema48(t *testing.T) {
 			t.Fatal("supported configuration schema rejected", schema, err)
 		}
 	}
+	c.SchemaVersion = 50
+	if c.Validate() == nil {
+		t.Fatal("unknown future schema accepted")
+	}
+}
+
+func TestWorkerVersionUpdateConfigurationSchema49(t *testing.T) {
+	c := Default()
 	c.SchemaVersion = 49
+	if err := c.Validate(); err != nil {
+		t.Fatal("fixed-version update protection schema rejected", err)
+	}
+	c.SchemaVersion = 50
 	if c.Validate() == nil {
 		t.Fatal("unknown future schema accepted")
 	}

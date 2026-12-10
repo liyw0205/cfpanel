@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/liyw0205/cfpanel/internal/apps"
-	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 	"github.com/liyw0205/cfpanel/internal/tasks"
 )
 
@@ -18,7 +17,18 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 	if action == "edit" && r.Method == http.MethodGet {
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		defer cancel()
-		state, err := s.App.Apps.ReadWorkerEditor(ctx, id, name)
+		mode := r.URL.Query().Get("mode")
+		if mode != "" && mode != "version" {
+			fail(w, 400, "invalid_input", "Worker 编辑模式无效")
+			return
+		}
+		var state apps.WorkerEditor
+		var err error
+		if mode == "version" {
+			state, err = s.App.Apps.ReadWorkerVersionEditor(ctx, id, name)
+		} else {
+			state, err = s.App.Apps.ReadWorkerEditor(ctx, id, name)
+		}
 		if err != nil {
 			errorResponse(w, err)
 			return
@@ -34,7 +44,7 @@ func (s *Server) workerUpdateAPI(w http.ResponseWriter, r *http.Request, id, nam
 	if !decodeLimit(w, r, &body, 200<<20) {
 		return
 	}
-	if body.ConfirmName != name || body.Revision < 1 || !apps.ValidFingerprint(body.Fingerprint) || cloudflareapi.ValidateWorkerUpdate(body.WorkerUpdateInput) != nil {
+	if body.ConfirmName != name || body.Revision < 1 || !apps.ValidFingerprint(body.Fingerprint) || apps.ValidateWorkerUpdateRequest(body) != nil {
 		fail(w, 400, "invalid_input", "请确认名称、最新配置及代码或配置更改；兼容日期须有效，标记最多 32 项且不能重复")
 		return
 	}

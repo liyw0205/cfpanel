@@ -25,6 +25,8 @@ type WorkerVersionUpdatePlan struct {
 	WorkerUpdatePlan
 	ArtifactSHA256         string
 	CombinedSettingsSHA256 string
+	RuntimeSettingsSHA256  string
+	ScriptSettingsSHA256   string
 	name                   string
 	baseID                 string
 	baseNumber             int
@@ -203,7 +205,11 @@ func PrepareWorkerVersionUpdate(name string, content WorkerVersionContent, scrip
 		scriptPatch, _ = json.Marshal(patch)
 	}
 	modules := append(append([]WorkerModule{}, update.bundle.Modules...), maps...)
-	return WorkerVersionUpdatePlan{WorkerUpdatePlan: update, ArtifactSHA256: WorkerBundleHash(WorkerBundle{MainModule: update.MainModule, Modules: modules}), CombinedSettingsSHA256: workerDigest([]string{update.SettingsSHA256, workerDigest(extra)}), name: name, baseID: content.ID, baseNumber: content.Number, baseHasAssets: content.HasAssets, sourceMaps: append([]WorkerModule{}, maps...), extraSettings: extra, scriptSettingsPatch: scriptPatch}, nil
+	runtimeDigest, scriptDigest, err := workerVersionConfigurationDigests(name, update.expectedSettings, extra, update.DurableObjectClasses)
+	if err != nil {
+		return WorkerVersionUpdatePlan{}, err
+	}
+	return WorkerVersionUpdatePlan{WorkerUpdatePlan: update, ArtifactSHA256: WorkerBundleHash(WorkerBundle{MainModule: update.MainModule, Modules: modules}), CombinedSettingsSHA256: workerDigest([]string{update.SettingsSHA256, workerDigest(extra)}), RuntimeSettingsSHA256: runtimeDigest, ScriptSettingsSHA256: scriptDigest, name: name, baseID: content.ID, baseNumber: content.Number, baseHasAssets: content.HasAssets, sourceMaps: append([]WorkerModule{}, maps...), extraSettings: extra, scriptSettingsPatch: scriptPatch}, nil
 }
 
 // A receipt confirms one upload, not the active deployment or script-settings patch.

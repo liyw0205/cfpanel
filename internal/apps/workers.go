@@ -143,7 +143,7 @@ func ParseRecord(path string, data []byte) (Record, error) {
 	if status == "" {
 		status = "ready"
 	}
-	if (record.Schema < 1 || record.Schema > 25) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
+	if (record.Schema < 1 || record.Schema > 26) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || record.Provider != "workers" || !cloudflareapi.ValidWorkerName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || status != "ready" && status != "deploying" && status != "unknown" && status != "failed" || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.Revision < 1 || record.Revision >= 1<<52 || !recordIDPattern.MatchString(record.Fingerprint) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, record.Provider, record.Name) != path {
 		return Record{}, ErrRecord
 	}
 	if record.Intent != nil {
@@ -212,6 +212,9 @@ func ParseRecord(path string, data []byte) (Record, error) {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && (record.Schema < 3 || !validWorkerUpdateState(record.Update, status)) {
+		return Record{}, ErrRecord
+	}
+	if record.Update != nil && record.Update.Version != nil && record.Schema < 26 {
 		return Record{}, ErrRecord
 	}
 	if record.Update != nil && (record.Update.BundleSHA256 != "" || record.Update.Before.BundleSHA256 != "") && record.Schema < 4 {
@@ -1028,6 +1031,11 @@ func (m *Manager) saveWorkerOutcome(record *Record, credential Credential) error
 		}
 		if record.Schema >= 25 && m.BeforeWorkerCrons != nil {
 			if err := m.BeforeWorkerCrons(); err != nil {
+				return err
+			}
+		}
+		if record.Schema >= 26 && m.BeforeVersionUpdate != nil {
+			if err := m.BeforeVersionUpdate(); err != nil {
 				return err
 			}
 		}

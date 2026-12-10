@@ -83,6 +83,7 @@ type Manager struct {
 	BeforeWorkerRollback      func() error
 	BeforeWorkerHistory       func() error
 	BeforeVersionSnapshot     func() error
+	BeforeVersionUpdate       func() error
 	BeforeWorkerAssets        func() error
 	BeforePagesWrite          func() error
 	BeforePagesDomainWrite    func() error

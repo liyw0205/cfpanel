@@ -90,6 +90,18 @@ func workerVersionEditState(name, deployment string, content WorkerVersionConten
 // Read only the single deployed version, even after rollback or a newer draft.
 // Rechecking the version, independent settings and deployment rejects mixed baselines.
 func (c *Client) ReadWorkerVersionEditState(ctx context.Context, token, accountID, name string) (WorkerVersionEditState, error) {
+	return c.readWorkerVersionEditState(ctx, token, accountID, name, "")
+}
+
+// A known upload must be read by its full ID, not inferred from a newer deployment.
+func (c *Client) ReadWorkerVersionUpdateState(ctx context.Context, token, accountID, name, versionID string) (WorkerVersionEditState, error) {
+	if !exactWorkerVersionID.MatchString(versionID) {
+		return WorkerVersionEditState{}, ErrWorkerVersionContent
+	}
+	return c.readWorkerVersionEditState(ctx, token, accountID, name, versionID)
+}
+
+func (c *Client) readWorkerVersionEditState(ctx context.Context, token, accountID, name, expectedVersion string) (WorkerVersionEditState, error) {
 	if token == "" || !ValidAccountID(accountID) || !ValidWorkerName(name) {
 		return WorkerVersionEditState{}, ErrWorkerVersionContent
 	}
@@ -100,6 +112,9 @@ func (c *Client) ReadWorkerVersionEditState(ctx context.Context, token, accountI
 	version, deployment, err := deployedWorkerVersion(items)
 	if err != nil {
 		return WorkerVersionEditState{}, err
+	}
+	if expectedVersion != "" && version != expectedVersion {
+		return WorkerVersionEditState{}, ErrWorkerUpdateChanged
 	}
 	content, err := c.ReadWorkerVersionContent(ctx, token, accountID, name, version)
 	if err != nil {

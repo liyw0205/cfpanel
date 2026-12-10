@@ -93,6 +93,7 @@ type WorkerUpdatePlan struct {
 	DurableObjectClasses []WorkerDurableObjectClass
 	bundle               WorkerBundle
 	metadata             map[string]json.RawMessage
+	expectedSettings     json.RawMessage
 }
 
 func ValidateWorkerUpdate(input WorkerUpdateInput) error {
@@ -820,6 +821,7 @@ func PrepareWorkerUpdate(state WorkerEditState, input WorkerUpdateInput) (Worker
 		return WorkerUpdatePlan{}, err
 	}
 	plan.SourceSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(WorkerBundleEntry(bundle))))
+	plan.expectedSettings = expectedSettings
 	return plan, nil
 }
 

@@ -37,6 +37,7 @@ type WorkerUpdateState struct {
 	DurableObjects     []cloudflareapi.WorkerDurableObjectChange `json:"durableObjects,omitempty"`
 	Queues             []cloudflareapi.WorkerQueueChange         `json:"queues,omitempty"`
 	LiveExports        *WorkerLiveExportsState                   `json:"liveExports,omitempty"`
+	Version            *WorkerVersionUpdateState                 `json:"version,omitempty"`
 }
 
 func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
@@ -44,6 +45,9 @@ func validWorkerAssetsSummary(summary *cloudflareapi.WorkerAssetsSummary) bool {
 }
 
 func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
+	if update.Version != nil && !validWorkerVersionUpdateState(update, status) {
+		return false
+	}
 	if len(update.Queues) > 0 && cloudflareapi.ValidateWorkerUpdate(cloudflareapi.WorkerUpdateInput{Queues: update.Queues}) != nil {
 		return false
 	}
@@ -86,11 +90,22 @@ func validWorkerUpdateState(update *WorkerUpdateState, status string) bool {
 
 type WorkerEditor struct {
 	cloudflareapi.WorkerEditState
-	Revision    int64                                     `json:"revision"`
-	LiveExports map[string]cloudflareapi.WorkerLiveExport `json:"liveExports,omitempty"`
+	Revision      int64                                     `json:"revision"`
+	LiveExports   map[string]cloudflareapi.WorkerLiveExport `json:"liveExports,omitempty"`
+	Versioned     bool                                      `json:"versioned,omitempty"`
+	VersionNumber int                                       `json:"versionNumber,omitempty"`
+	SourceMaps    []cloudflareapi.WorkerModule              `json:"sourceMaps,omitempty"`
 }
 
 func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (WorkerEditor, error) {
+	return m.readWorkerEditor(ctx, id, name, false)
+}
+
+func (m *Manager) ReadWorkerVersionEditor(ctx context.Context, id, name string) (WorkerEditor, error) {
+	return m.readWorkerEditor(ctx, id, name, true)
+}
+
+func (m *Manager) readWorkerEditor(ctx context.Context, id, name string, versioned bool) (WorkerEditor, error) {
 	profile, credential, err := m.workerCredential(id)
 	if err != nil {
 		return WorkerEditor{}, err
@@ -117,7 +132,15 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 	if record.DeleteIntent != nil {
 		return WorkerEditor{}, ErrDeletePending
 	}
-	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
+	var state cloudflareapi.WorkerEditState
+	editor := WorkerEditor{Revision: record.Revision, Versioned: versioned}
+	if versioned {
+		var fixed cloudflareapi.WorkerVersionEditState
+		fixed, err = m.Client.ReadWorkerVersionEditState(ctx, credential.Token, profile.AccountID, name)
+		state, editor.VersionNumber, editor.SourceMaps = fixed.WorkerEditState, fixed.VersionNumber, fixed.SourceMaps
+	} else {
+		state, err = m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
+	}
 	if err != nil {
 		return WorkerEditor{}, err
 	}
@@ -138,19 +161,35 @@ func (m *Manager) ReadWorkerEditor(ctx context.Context, id, name string) (Worker
 	if tokenFingerprint(current) != tokenFingerprint(credential) || latest == nil || latest.Revision != record.Revision {
 		return WorkerEditor{}, ErrRevision
 	}
-	return WorkerEditor{WorkerEditState: state, Revision: record.Revision, LiveExports: exports}, nil
+	editor.WorkerEditState, editor.LiveExports = state, exports
+	return editor, nil
 }
 
 type WorkerUpdateRequest struct {
 	cloudflareapi.WorkerUpdateInput
-	ConfirmName   string `json:"confirmName"`
-	Revision      int64  `json:"revision"`
-	Fingerprint   string `json:"fingerprint"`
-	SourceBuildID string `json:"sourceBuildId,omitempty"`
+	ConfirmName   string                        `json:"confirmName"`
+	Revision      int64                         `json:"revision"`
+	Fingerprint   string                        `json:"fingerprint"`
+	SourceBuildID string                        `json:"sourceBuildId,omitempty"`
+	BaseVersionID string                        `json:"baseVersionId,omitempty"`
+	SourceMaps    *[]cloudflareapi.WorkerModule `json:"sourceMaps,omitempty"`
+}
+
+func ValidateWorkerUpdateRequest(request WorkerUpdateRequest) error {
+	input := request.WorkerUpdateInput
+	if request.BaseVersionID != "" && !cloudflareapi.ValidWorkerContentVersionID(request.BaseVersionID) || request.SourceMaps != nil && request.BaseVersionID == "" {
+		return ErrInput
+	}
+	if request.SourceMaps != nil && input.Source == nil && input.Bundle == nil {
+		// The complete baseline supplies the unchanged code during preparation.
+		source := "export {}"
+		input.Source = &source
+	}
+	return cloudflareapi.ValidateWorkerUpdate(input)
 }
 
 func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request WorkerUpdateRequest, run *tasks.Run) (Record, error) {
-	if request.ConfirmName != name || !cloudflareapi.ValidWorkerName(name) || !ValidFingerprint(request.Fingerprint) || request.Revision < 1 || cloudflareapi.ValidateWorkerUpdate(request.WorkerUpdateInput) != nil {
+	if request.ConfirmName != name || !cloudflareapi.ValidWorkerName(name) || !ValidFingerprint(request.Fingerprint) || request.Revision < 1 || ValidateWorkerUpdateRequest(request) != nil {
 		return Record{}, ErrInput
 	}
 	if request.SourceBuildID != "" && request.Bundle == nil {
@@ -214,6 +253,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	if err := m.Client.VerifyWorkerDurableObjects(ctx, credential.Token, profile.AccountID, name, durableObjectUploads(request.DurableObjects)); err != nil {
 		return *record, err
+	}
+	if request.BaseVersionID != "" {
+		return m.updateWorkerVersion(ctx, record, credential, request, built, run)
 	}
 	state, err := m.Client.ReadWorkerEditState(ctx, credential.Token, profile.AccountID, name)
 	if err != nil {
@@ -344,6 +386,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 
 func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, credential Credential) (*cloudflareapi.WorkerEditState, error) {
 	update := record.Update
+	if update != nil && update.Version != nil {
+		return m.verifyWorkerVersionUpdate(ctx, record, credential)
+	}
 	if update == nil || update.NeedsAcceptance && !update.UploadAccepted {
 		return nil, ErrWorkerPending
 	}
@@ -372,6 +417,11 @@ func (m *Manager) verifyWorkerUpdate(ctx context.Context, record *Record, creden
 	if err := m.Client.VerifyWorkerQueues(ctx, credential.Token, record.AccountID, queueUploads(update.Queues)); err != nil {
 		return nil, err
 	}
+	return m.completeWorkerUpdate(record, credential, state)
+}
+
+func (m *Manager) completeWorkerUpdate(record *Record, credential Credential, state cloudflareapi.WorkerEditState) (*cloudflareapi.WorkerEditState, error) {
+	update := record.Update
 	next := *record
 	nextUpdate := *update
 	nextUpdate.ResultVersionID, nextUpdate.ResolvedBy = state.VersionID, "verified"
