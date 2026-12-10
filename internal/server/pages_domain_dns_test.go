@@ -427,6 +427,14 @@ func TestPagesDomainDNSUnknownZIPRecoveryAndAcknowledge(t *testing.T) {
 			if task := f.change("attach", "create"); task.State != "partial" {
 				t.Fatal("unknown DNS claimed success", task)
 			}
+			apiToken, err := f.a.Store.Read("cloudflare/api-token.json", 64<<10)
+			if err != nil {
+				t.Fatal("read fixture API token", err)
+			}
+			dnsToken, err := f.a.Store.Read(f.a.Accounts.Account("legacy").Root+"/dns-token.json", 64<<10)
+			if err != nil {
+				t.Fatal("read fixture DNS token", err)
+			}
 			files, err := backup.Collect(f.a.Store)
 			if err != nil {
 				t.Fatal(err)
@@ -444,6 +452,12 @@ func TestPagesDomainDNSUnknownZIPRecoveryAndAcknowledge(t *testing.T) {
 			}
 			f.a, f.s, f.cookie, f.csrf = other, server, cookie, csrf
 			f.a.Apps.Client.BaseURL, f.a.Accounts.Account("legacy").DNSAPIBase = f.upstream, f.upstream
+			if err := f.a.Store.Write("cloudflare/api-token.json", apiToken); err != nil {
+				t.Fatal("restore fixture API token", err)
+			}
+			if err := f.a.Store.Write(f.a.Accounts.Account("legacy").Root+"/dns-token.json", dnsToken); err != nil {
+				t.Fatal("restore fixture DNS token", err)
+			}
 			f.mode = ""
 			ds, err := f.a.Apps.RefreshPagesDomains(context.Background(), "legacy", "fixture")
 			if err != nil || ds.Record.PagesDomainIntent == nil || ds.Record.PagesDomainIntent.DNS.Stage != "dns_submitted" || len(f.writes) != 2 {

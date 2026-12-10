@@ -201,11 +201,6 @@ func (a *App) RestoreBackup(ctx context.Context, data []byte) error {
 			return err
 		}
 		remove := []string{"cloudflare/dns/zones.json", "cloudflare/dns/records.json", "cloudflare/dns/scan.json", "cloudflare/dns/global-token-state.json"}
-		for _, name := range []string{cloudflareapi.GlobalTokenPath, "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json"} {
-			if files[name] == nil {
-				remove = append(remove, name)
-			}
-		}
 		for _, account := range a.Accounts.All() {
 			remove = append(remove,
 				filepath.Join(account.Account.Root, "dns", "zones.json"),

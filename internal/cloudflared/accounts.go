@@ -277,16 +277,14 @@ func (r *AccountRegistry) Profiles() []map[string]any {
 	for _, profile := range profiles {
 		account := r.Account(profile.ID)
 		status := AuthorizationStatus{State: "missing", Stale: true}
-		dnsStatus := DNSTokenStatus{State: "missing", WriteState: "unknown"}
 		if account != nil {
 			status = account.Status()
-			dnsStatus = account.DNSTokenStatus()
 		}
 		state, message := status.State, status.Error
 		if profile.AccountID != "" && status.CertificatePresent && !strings.EqualFold(profile.AccountID, status.AccountID) {
 			state, message = "invalid", "Cloudflare certificate identity does not match this account profile"
 		}
-		result = append(result, map[string]any{"id": profile.ID, "name": profile.Name, "accountId": profile.AccountID, "state": state, "certificatePresent": status.CertificatePresent, "checkedAt": status.CheckedAt, "stale": status.Stale, "error": message, "revision": profile.Revision, "dnsToken": dnsStatus})
+		result = append(result, map[string]any{"id": profile.ID, "name": profile.Name, "accountId": profile.AccountID, "state": state, "certificatePresent": status.CertificatePresent, "checkedAt": status.CheckedAt, "stale": status.Stale, "error": message, "revision": profile.Revision})
 	}
 	return result
 }

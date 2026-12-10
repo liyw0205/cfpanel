@@ -257,7 +257,7 @@ func TestPagesDNSLifecycleTokensDriftAndRecovery(t *testing.T) {
 	mode = "normal"
 	p = preview()
 	if len(p.DNS.Pending) != 1 || p.CreateAllowed || len(p.Deletable) != 0 || writes != 4 {
-		t.Fatal("restored pending protection lost", p)
+		t.Fatalf("restored pending protection lost: preview=%+v writes=%d", p, writes)
 	}
 	input = apps.PagesDNSRequest{Hostname: hostname, ZoneID: zoneID, IntentID: p.DNS.Pending[0].ID}
 	if task := request("verify", input); task.State != "succeeded" || task.Result["verified"] != true || writes != 4 {

@@ -108,6 +108,10 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 	if path != "" {
 		parts = strings.Split(path, "/")
 	}
+	if !s.legacyManagement && len(parts) >= 2 && (parts[1] == "dns-token" || parts[1] == "zones") {
+		fail(w, 404, "not_found", "DNS management is not available")
+		return
+	}
 	registry := s.App.Accounts
 	if registry == nil {
 		fail(w, 503, "accounts_unavailable", "Cloudflare account registry is unavailable")
@@ -721,6 +725,10 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/tunnels/"), "/")
+	if !s.legacyManagement && len(parts) >= 2 && cloudflared.ValidUUID(parts[0]) && parts[1] == "dns" && len(parts) >= 3 {
+		fail(w, 404, "not_found", "DNS record management is not available")
+		return
+	}
 	if len(parts) == 2 && parts[0] == "refresh" && r.Method == "POST" {
 		fail(w, 404, "not_found", "tunnel endpoint not found")
 		return

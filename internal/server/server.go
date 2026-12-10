@@ -33,9 +33,10 @@ import (
 const CookieName = "cfpanel_session"
 
 type Server struct {
-	App    *app.App
-	Assets fs.FS
-	mux    *http.ServeMux
+	App              *app.App
+	Assets           fs.FS
+	mux              *http.ServeMux
+	legacyManagement bool
 
 	remoteRefreshMu    sync.Mutex
 	remoteRefreshAfter time.Time
@@ -459,7 +460,11 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/api/apps/"):
-		s.appsAPI(w, r)
+		if s.legacyManagement {
+			s.appsAPI(w, r)
+		} else {
+			fail(w, 404, "not_found", "application management is not available")
+		}
 	case r.URL.Path == "/api/backups" || strings.HasPrefix(r.URL.Path, "/api/backups/"):
 		s.backupsAPI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/cloudflare/"):

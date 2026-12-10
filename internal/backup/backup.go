@@ -69,6 +69,15 @@ func allowed(name string) bool {
 	}
 	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/api-token.json" || name == "cloudflare/app-token.json" || name == "cloudflare/workers-token.json" || name == "cloudflare/pages-token.json" || name == "cloudflare/dns-token.json" || name == legacyDNSWriteIntentPath || name == "cloudflare/accounts/registry.json" || accountPath.MatchString(name) || tunnelPath.MatchString(name)
 }
+func retained(name string) bool {
+	if apps.IsRecordPath(name) || apps.IsResourceCreatePath(name) || apps.IsQueueOperationPath(name) {
+		return true
+	}
+	if name == legacyDNSWriteIntentPath || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/dns-write-intents.json") {
+		return true
+	}
+	return name == "config.json" || name == "cloudflare/cert.pem" || name == "cloudflare/accounts/registry.json" || tunnelPath.MatchString(name) || strings.HasPrefix(name, "cloudflare/accounts/") && strings.HasSuffix(name, "/cert.pem")
+}
 func transactionPath(name string) bool {
 	if dnsScanCachePath.MatchString(name) || globalDNSCachePath.MatchString(name) {
 		return true
@@ -116,7 +125,7 @@ func CheckPending(s *store.Store) error {
 func Collect(s *store.Store) (map[string][]byte, error) {
 	files := map[string][]byte{}
 	names := []string{"config.json", "cloudflare/cert.pem"}
-	for _, name := range []string{"cloudflare/dns-token.json", "cloudflare/api-token.json", "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json", legacyDNSWriteIntentPath, apps.ResourceCreatePath("legacy"), apps.QueueOperationPath("legacy")} {
+	for _, name := range []string{legacyDNSWriteIntentPath, apps.ResourceCreatePath("legacy"), apps.QueueOperationPath("legacy")} {
 		if _, err := s.Stat(name); err == nil {
 			names = append(names, name)
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -160,10 +169,15 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 			}
 			accountIDs[entry.Name()] = true
 			profileRoot := "cloudflare/accounts/" + entry.Name() + "/"
-			for _, credential := range []string{"cert.pem", "dns-token.json", "dns-write-intents.json", "app-token.json", "workers-token.json", "pages-token.json", "resource-create-intents.json", "queue-operations.json"} {
-				path := profileRoot + credential
-				if _, err := s.Stat(path); err == nil {
-					names = append(names, path)
+			path := profileRoot + "cert.pem"
+			if _, err := s.Stat(path); err == nil {
+				names = append(names, path)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, err
+			}
+			for _, name := range []string{profileRoot + "dns-write-intents.json", apps.ResourceCreatePath(entry.Name()), apps.QueueOperationPath(entry.Name())} {
+				if _, err := s.Stat(name); err == nil {
+					names = append(names, name)
 				} else if !errors.Is(err, os.ErrNotExist) {
 					return nil, err
 				}
@@ -246,10 +260,15 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 }
 
 func Pack(files map[string][]byte, version string) ([]byte, error) {
+	files = maps.Clone(files)
+	for name := range files {
+		if !retained(name) {
+			delete(files, name)
+		}
+	}
 	if files["config.json"] == nil || len(files) > maxFiles {
 		return nil, ErrInvalid
 	}
-	files = maps.Clone(files)
 	for name, data := range files {
 		var err error
 		files[name], err = configurationBackupRecord(name, data)
@@ -363,6 +382,11 @@ func Parse(data []byte) (map[string][]byte, Manifest, error) {
 			return nil, manifest, ErrInvalid
 		}
 	}
+	for name := range files {
+		if !retained(name) {
+			delete(files, name)
+		}
+	}
 	return files, manifest, nil
 }
 
@@ -397,7 +421,12 @@ func (m *Manager) list() ([]Item, error) {
 }
 func (m *Manager) List() ([]Item, error) { m.mu.Lock(); defer m.mu.Unlock(); return m.list() }
 func (m *Manager) Save(data []byte) (Item, error) {
-	if _, _, err := Parse(data); err != nil {
+	files, manifest, err := Parse(data)
+	if err != nil {
+		return Item{}, err
+	}
+	data, err = Pack(files, manifest.Version)
+	if err != nil {
 		return Item{}, err
 	}
 	m.mu.Lock()

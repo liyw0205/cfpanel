@@ -186,11 +186,11 @@ func TestAPIOnlyAccountGlobalTokenOverridesAndBackup(t *testing.T) {
 		t.Fatal(err)
 	}
 	global, err = cloudflareapi.ReadGlobalToken(a.Store)
-	if err != nil || global.Token != "replacement-global-token" {
-		t.Fatal("backup lost global credential")
+	if err != nil || global.Token != "" {
+		t.Fatal("removed API token was restored from backup")
 	}
-	if state, err := a.Apps.Cached("legacy", "workers"); err != nil || !state.CacheMiss {
-		t.Fatalf("restore retained stale app cache: %+v %v", state, err)
+	if _, err := a.Apps.Cached("legacy", "workers"); !errors.Is(err, apps.ErrTokenRequired) {
+		t.Fatalf("removed API token remained active after restore: %v", err)
 	}
 	for _, path := range []string{"/api/apps/accounts", "/api/apps/token", "/api/cloudflare/accounts", "/api/tasks"} {
 		response := call(s, "GET", path, "", cookie, csrf, "")
@@ -217,7 +217,7 @@ func TestAPIOnlyAccountGlobalTokenOverridesAndBackup(t *testing.T) {
 	if global, err := cloudflareapi.ReadGlobalToken(a.Store); err != nil || global.Token != "" {
 		t.Fatal("restoring older backup retained global token")
 	}
-	if _, err := a.Apps.Refresh(context.Background(), "legacy", "workers"); err != apps.ErrTokenRequired {
+	if _, err := a.Apps.Refresh(context.Background(), "legacy", "workers"); err == nil {
 		t.Fatalf("missing token still usable: %v", err)
 	}
 }

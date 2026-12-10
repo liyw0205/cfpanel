@@ -6,12 +6,11 @@ import { copyText } from '../clipboard'
 import { notify } from '../feedback'
 import type { AccountProfile, AuthorizationStatus, Task } from '../types'
 import EditorDialog from './EditorDialog.vue'
-import APITokenSettings from './APITokenSettings.vue'
 import ErrorNotice from './ErrorNotice.vue'
 import { presentError } from '../errors'
 
 const props = defineProps<{ status?: AuthorizationStatus; accounts: AccountProfile[]; usable: boolean; tasks: Task[]; maintenance: boolean }>()
-const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string]; navigateDns: [] }>()
+const emit = defineEmits<{ changed: [task?: Task, acceptedMessage?: string] }>()
 const busy = ref(false), error = ref(''), confirmClear = ref(false), selectedFile = ref<File>(), fileInput = ref<HTMLInputElement>()
 const selectedId = ref('legacy'), dialogMode = ref<'create' | 'rename' | 'delete' | ''>(''), profileName = ref('')
 const errorDetail = ref('')
@@ -81,7 +80,6 @@ async function saveProfile() {
     <div class="form-actions"><button class="primary" :disabled="disabled || !usable || !selected" @click="authorize"><ShieldCheck :size="18"/>{{ selectedStatus?.certificatePresent ? '重新授权' : '开始授权' }}</button><button :disabled="disabled || !selectedStatus?.certificatePresent" @click="error = ''; confirmClear = true"><Trash2 :size="18"/>清除本机授权</button></div>
     <div v-if="active?.url" class="authorization-link"><a class="action-link primary" :href="active.url" target="_blank" rel="noopener noreferrer"><ExternalLink :size="18"/>打开 Cloudflare</a><button class="icon-button quiet" title="复制授权链接" @click="copyURL(active.url)"><Copy :size="18"/></button><p class="meta mono">{{ active.url }}</p></div>
   </div></section>
-  <APITokenSettings :account-id="selectedId" :tasks="tasks" :maintenance="maintenance" @changed="(task, message) => emit('changed', task, message)"/>
   <section class="section"><div class="tool-frame"><h2>导入证书</h2><div class="form-stack narrow"><label>cert.pem<input ref="fileInput" type="file" accept=".pem" :disabled="disabled" @change="chooseFile"/></label><button :disabled="disabled || !usable || !selectedFile" @click="importCert"><FileUp :size="18"/>验证并导入</button></div></div></section>
   <ErrorNotice v-if="error && !confirmClear && !dialogMode" :error="errorDetail || error" :message="error"/>
   <EditorDialog v-if="confirmClear" title="清除本机 Cloudflare 授权" :busy="busy" @close="confirmClear = false"><p>仅清除本机账户证书。现有隧道凭据与远端隧道保留，不撤销云端授权。</p><ErrorNotice v-if="error" :error="errorDetail || error" :message="error"/><div class="form-actions"><button class="danger" :disabled="busy" @click="clear"><Trash2 :size="18"/>确认清除</button><button class="quiet" :disabled="busy" @click="confirmClear = false">取消</button></div></EditorDialog>

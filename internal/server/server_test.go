@@ -16,6 +16,10 @@ import (
 )
 
 func testServer(t *testing.T) (*app.App, *Server, *http.Cookie, string) {
+	return testServerMode(t, true)
+}
+
+func testServerMode(t *testing.T, legacyManagement bool) (*app.App, *Server, *http.Cookie, string) {
 	t.Helper()
 	t.Setenv("PREFIX", "")
 	a, err := app.Open(t.TempDir(), "v0.1.0-dev")
@@ -24,6 +28,7 @@ func testServer(t *testing.T) (*app.App, *Server, *http.Cookie, string) {
 	}
 	t.Cleanup(func() { a.Close() })
 	s := New(a, fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("CFPanel")}})
+	s.legacyManagement = legacyManagement
 	b, _ := json.Marshal(map[string]string{"token": "test-token-123", "tokenConfirm": "test-token-123"})
 	w := call(s, "POST", "/api/auth/setup", string(b), nil, "", "http://panel.test")
 	if w.Code != 200 {
@@ -102,6 +107,27 @@ func TestAuthenticationAndCSRF(t *testing.T) {
 	}
 	if w := call(s, "GET", "/api/config", "", cookie, "", ""); w.Code != 401 {
 		t.Fatal("logged-out session accepted")
+	}
+}
+
+func TestRemovedCloudflareManagementEndpointsAreUnavailable(t *testing.T) {
+	_, s, cookie, csrf := testServerMode(t, false)
+	for _, target := range []string{
+		"/api/apps/token",
+		"/api/apps/accounts/legacy/applications?provider=workers",
+		"/api/cloudflare/accounts/legacy/dns-token",
+		"/api/cloudflare/accounts/legacy/zones?page=1",
+		"/api/cloudflare/accounts/legacy/zones/11111111111111111111111111111111/records",
+		"/api/tunnels/11111111-2222-4333-8444-555555555555/dns/scan",
+		"/api/tunnels/11111111-2222-4333-8444-555555555555/dns/create",
+	} {
+		if response := call(s, http.MethodGet, target, "", cookie, csrf, ""); response.Code != http.StatusNotFound {
+			t.Errorf("removed endpoint %s returned %d: %s", target, response.Code, response.Body)
+		}
+	}
+	response := call(s, http.MethodPost, "/api/tunnels/11111111-2222-4333-8444-555555555555/dns", `{"revision":1,"domain":"not a domain"}`, cookie, csrf, "http://panel.test")
+	if response.Code != http.StatusBadRequest {
+		t.Fatalf("cloudflared tunnel DNS route was removed with DNS management: %d %s", response.Code, response.Body)
 	}
 }
 

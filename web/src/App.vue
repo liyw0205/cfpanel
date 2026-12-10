@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Archive, ArrowRight, ArrowUpCircle, Boxes, Cloud, CloudDownload, Eye, EyeOff, FileText, Globe, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
+import { Archive, ArrowRight, ArrowUpCircle, Cloud, CloudDownload, Eye, EyeOff, FileText, KeyRound, LayoutDashboard, LogOut, Menu, Network, Plus, RefreshCw, Settings, ShieldCheck, X } from '@lucide/vue'
 import { ApiError, api, setCSRF } from './api'
 import { notify, reportError } from './feedback'
 import { presentError } from './errors'
@@ -15,8 +15,6 @@ import BackupsView from './components/BackupsView.vue'
 import DownloadPicker from './components/DownloadPicker.vue'
 import PanelUpdateView from './components/PanelUpdateView.vue'
 import SettingsView from './components/SettingsView.vue'
-import DNSView from './components/DNSView.vue'
-import ApplicationsView from './components/ApplicationsView.vue'
 import type { AccountProfile, AuthorizationStatus, BinaryStatus, Config, RemoteSnapshot, Status, Task, TunnelFilters, UpdateInfo } from './types'
 
 const state = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
@@ -52,7 +50,7 @@ const tunnelsView = ref<InstanceType<typeof TunnelsView>>()
 const selectedVersion = ref(''), selectedSource = ref('direct')
 const installOpen = ref(false), restartRunning = ref(true), confirmStopped = ref(false)
 const binarySyncPending = ref(false), binarySyncError = ref(''), checkFailed = ref(false)
-const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 'tunnels', name: '隧道管理', icon: Network }, { id: 'dns', name: 'DNS 管理', icon: Globe }, { id: 'applications', name: '应用管理', icon: Boxes }, { id: 'backups', name: '备份管理', icon: Archive }, { id: 'cloudflare', name: 'Cloudflare 授权', icon: Cloud }, { id: 'cloudflared', name: 'cloudflared', icon: CloudDownload }, { id: 'logs', name: '日志', icon: FileText }, { id: 'panel-update', name: '面板更新', icon: RefreshCw }, { id: 'settings', name: '设置', icon: Settings }, { id: 'account', name: '管理认证', icon: ShieldCheck }]
+const nav = [{ id: 'overview', name: '概览', icon: LayoutDashboard }, { id: 'tunnels', name: '隧道管理', icon: Network }, { id: 'backups', name: '备份管理', icon: Archive }, { id: 'cloudflare', name: 'Cloudflare 授权', icon: Cloud }, { id: 'cloudflared', name: 'cloudflared', icon: CloudDownload }, { id: 'logs', name: '日志', icon: FileText }, { id: 'panel-update', name: '面板更新', icon: RefreshCw }, { id: 'settings', name: '设置', icon: Settings }, { id: 'account', name: '管理认证', icon: ShieldCheck }]
 const title = computed(() => nav.find(item => item.id === page.value)?.name || '概览')
 const running = computed(() => tasks.value.filter(task => ['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)))
 const backupBusy = computed(() => running.value.some(task => task.kind.startsWith('backup.')))
@@ -68,7 +66,7 @@ const knownRemoteTunnels = computed(() => tunnelSnapshot.value?.items.filter(ite
 const remoteConnections = computed(() => knownRemoteTunnels.value.reduce((total, item) => total + item.connections, 0))
 const remoteStatsKnown = computed(() => !!tunnelSnapshot.value?.checkedAt && !tunnelSnapshot.value.checkedAt.startsWith('0001'))
 const anyAccountAuthorized = computed(() => accountProfiles.value.some(account => account.state === 'authorized'))
-const accountBusy = computed(() => backupBusy.value || running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'cloudflare.dns', 'cloudflare.dns-token.set', 'cloudflare.dns-token.clear', 'cloudflare.zones.refresh', 'cloudflare.records.refresh', 'tunnel.create', 'tunnel.create.recover', 'tunnel.configure', 'tunnel.ingress.validate', 'tunnel.ingress.import.preview', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
+const accountBusy = computed(() => backupBusy.value || running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'cloudflare.dns', 'tunnel.create', 'tunnel.create.recover', 'tunnel.configure', 'tunnel.ingress.validate', 'tunnel.ingress.import.preview', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
 const remoteRequestPending = ref(false)
 const remoteRefreshing = computed(() => remoteRequestPending.value || running.value.some(task => task.kind === 'cloudflare.refresh'))
 const remoteNotice = computed(() => remoteRefreshing.value ? '正在刷新远端状态' : tunnelSnapshot.value?.error ? '远端状态暂未更新，显示上次结果' : cloudflare.value?.certificatePresent ? '等待刷新远端状态' : '授权后读取远端状态')
@@ -321,9 +319,7 @@ onUnmounted(() => { stopSync(); panelChecks.setEnabled(false); window.removeEven
           <section class="section"><div class="section-title"><h2>运行环境</h2><button class="quiet" @click="page = 'cloudflared'"><CloudDownload :size="17"/>cloudflared</button></div><dl class="details"><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div><div><dt>二进制模式</dt><dd>{{ binaryModeLabel }}</dd></div><div><dt>数据目录</dt><dd class="mono">{{ status?.dataDir }}</dd></div><div><dt>启动时间</dt><dd>{{ status?.startedAt ? new Date(status.startedAt).toLocaleString() : '' }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p></section>
           <div class="form-actions"><button class="quiet" @click="page = 'logs'"><FileText :size="18"/>查看日志<ArrowRight :size="16"/></button></div>
         </template>
-        <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :accounts="accountProfiles" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="taskChanged" @navigate-dns="page = 'dns'"/>
-        <DNSView v-if="page === 'dns'" :accounts="accountProfiles" :tasks="tasks" :maintenance="accountBusy || binaryBusy" @changed="taskChanged" @navigate-cloudflare="page = 'cloudflare'"/>
-        <ApplicationsView v-if="page === 'applications'" :tasks="tasks" :refresh-key="refreshKey" :maintenance="backupBusy || running.some(task => task.kind.startsWith('cloudflare.api-token.'))" @changed="taskChanged"/>
+        <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :accounts="accountProfiles" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="taskChanged"/>
         <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :accounts="accountProfiles" :remote-notice="remoteNotice" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="anyAccountAuthorized" :maintenance="binaryMaintenance" :can-refresh="accountProfiles.some(account => account.certificatePresent) && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
         <BackupsView v-if="page === 'backups'" :tasks="tasks" :maintenance="busy || (!!running.length && !backupBusy)" :can-restore="canRestoreBackup" @changed="taskChanged"/>
         <LogsView v-if="page === 'logs'" :tasks="tasks" :refresh-key="refreshKey" @changed="taskChanged"/>

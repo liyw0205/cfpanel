@@ -174,8 +174,10 @@ func TestScopedTokenRoutesPreserveDisabledValuesAndSeparatePlatforms(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if files["cloudflare/workers-token.json"] == nil || files["cloudflare/pages-token.json"] == nil {
-		t.Fatal("backup omitted scoped credentials")
+	for _, path := range []string{"cloudflare/api-token.json", "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json"} {
+		if files[path] != nil {
+			t.Fatalf("backup included removed API token state: %s", path)
+		}
 	}
 	zip, err := backup.Pack(files, "v0.30.0")
 	if err != nil {
@@ -190,7 +192,7 @@ func TestScopedTokenRoutesPreserveDisabledValuesAndSeparatePlatforms(t *testing.
 	}
 }
 
-func TestScopedTokenBackupRestorePreservesScopesAndDropsAbsentOverrides(t *testing.T) {
+func TestRemovedScopedTokensAreExcludedAndExistingFilesSurviveRestore(t *testing.T) {
 	a, _, _, _ := testServer(t)
 	ctx := context.Background()
 	identity := strings.Repeat("a", 32)
@@ -230,29 +232,33 @@ func TestScopedTokenBackupRestorePreservesScopesAndDropsAbsentOverrides(t *testi
 		t.Fatal(err)
 	}
 	scoped := pack()
+	localTokens := map[string]string{}
+	for _, path := range []string{"cloudflare/api-token.json", "cloudflare/app-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json"} {
+		if data, err := a.Store.Read(path, 64<<10); err == nil {
+			localTokens[path] = string(data)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if len(localTokens) == 0 {
+		t.Fatal("expected local token fixtures")
+	}
 	before := reads.Load()
 	if err := a.RestoreBackup(ctx, old); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"cloudflare/api-token.json", "cloudflare/workers-token.json", "cloudflare/pages-token.json"} {
-		if _, err := a.Store.Read(path, 64<<10); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("old restore left new override: %s %v", path, err)
+	for path, expected := range localTokens {
+		if data, err := a.Store.Read(path, 64<<10); err != nil || string(data) != expected {
+			t.Fatalf("restore changed existing token file %s: %v", path, err)
 		}
-	}
-	items, err := a.Apps.ListAccounts()
-	if err != nil || !items[0].Tokens["workers"].Enabled || !items[0].Tokens["pages"].Enabled {
-		t.Fatalf("legacy restore did not recover shared override: %+v %v", items, err)
 	}
 	if err := a.RestoreBackup(ctx, scoped); err != nil {
 		t.Fatal(err)
 	}
-	global, err := cloudflareapi.ReadGlobalToken(a.Store)
-	if err != nil || !global.Allows("pages") || global.Allows("workers") || global.Allows("dns") || global.Token != "global-scoped-fixture" {
-		t.Fatalf("restore lost global scopes: %v", err)
-	}
-	items, err = a.Apps.ListAccounts()
-	if err != nil || !items[0].Tokens["workers"].Saved || items[0].Tokens["workers"].Enabled || items[0].Tokens["workers"].Configured || !items[0].Tokens["pages"].Enabled || items[0].Tokens["pages"].Source != "override" {
-		t.Fatalf("restore lost independent Token state: %+v %v", items, err)
+	for path, expected := range localTokens {
+		if data, err := a.Store.Read(path, 64<<10); err != nil || string(data) != expected {
+			t.Fatalf("restore changed existing token file %s: %v", path, err)
+		}
 	}
 	if a.Config().SchemaVersion != 20 || reads.Load() != before {
 		t.Fatal("restore downgraded config or contacted Cloudflare")

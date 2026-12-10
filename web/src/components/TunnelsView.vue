@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp, Copy, Eraser, FileText, FileUp, Globe, Pencil, Play
 import { ApiError, api } from '../api'
 import { copyText } from '../clipboard'
 import { notify } from '../feedback'
-import type { AccountProfile, Config, DNSScanResult, DNSZonePage, IngressConfig, IngressRule, RemoteSnapshot, Task, TunnelDNSCandidate, TunnelFilters, TunnelView } from '../types'
+import type { AccountProfile, Config, IngressConfig, IngressRule, RemoteSnapshot, Task, TunnelFilters, TunnelView } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import { taskNames } from '../taskFeedback'
 import ErrorNotice from './ErrorNotice.vue'
@@ -27,13 +27,7 @@ function newIngress(): IngressConfig { return { rules: [newRule()], fallback: { 
 function cloneIngress(value?: IngressConfig): IngressConfig { return value ? { rules: value.rules.map(rule => ({ ...rule })), fallback: { ...value.fallback } } : newIngress() }
 const form = reactive({ accountId: 'legacy', name: '', originUrl: 'http://localhost:80', configMode: 'simple' as RoutingMode, ingress: newIngress(), protocol: 'auto', sampleUrl: '', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
 const edit = reactive({ revision: 1, originUrl: '', configMode: 'simple' as RoutingMode, ingress: newIngress(), protocol: 'auto', displayName: '', sampleUrl: '', confirmModeChange: false })
-const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false, proxied: true })
-const routeDomain = ref('')
-const dnsZones = ref<DNSZonePage>(), selectedZoneIDs = ref<string[]>([])
-const routeZoneID = ref('')
-const dnsZoneTaskId = ref(''), dnsDiscoveryTaskId = ref('')
-const scanScope = ref<'current' | 'selected' | 'all'>('selected'), currentScanZone = ref(''), savedScan = ref<DNSScanResult>()
-let dnsZoneRequest = 0
+const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false })
 const pendingAuto = ref<Record<string, { enabled: boolean; taskId?: string }>>({})
 const selected = computed(() => props.snapshot?.items.find(item => item.id === selectedId.value))
 const selectedAccount = computed(() => props.accounts.find(account => account.id === (selected.value?.accountId || 'legacy')))
@@ -49,14 +43,6 @@ const validationMatch = computed(() => {
   return match && typeof match === 'object' ? match as { ruleId?: string } : undefined
 })
 const importTask = computed(() => props.tasks.find(task => task.taskId === importTaskId.value))
-const dnsZoneTask = computed(() => props.tasks.find(task => task.taskId === dnsZoneTaskId.value))
-const dnsDiscoveryTask = computed(() => props.tasks.find(task => task.taskId === dnsDiscoveryTaskId.value))
-const dnsScan = computed(() => (dnsDiscoveryTask.value?.result?.scope ? dnsDiscoveryTask.value.result as DNSScanResult : savedScan.value))
-const scanRunning = computed(() => !!dnsDiscoveryTask.value && ['queued', 'running', 'cancelling'].includes(dnsDiscoveryTask.value.state))
-const dnsCandidates = computed<TunnelDNSCandidate[]>(() => {
-  const items = dnsScan.value?.items
-  return Array.isArray(items) ? items as TunnelDNSCandidate[] : []
-})
 const importedRouting = computed(() => importTask.value?.state === 'succeeded' ? importTask.value.result?.routing as { configMode: RoutingMode; originUrl?: string; ingress?: IngressConfig } | undefined : undefined)
 let logEvents: EventSource | undefined
 let logRequest = 0
@@ -77,15 +63,7 @@ watch(() => props.tasks, tasks => {
     const task = tasks.find(t => t.taskId === pending.taskId)
     if (task && !['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) delete pendingAuto.value[id]
   }
-  if (dnsZoneTask.value?.state === 'succeeded') {
-    const page = dnsZones.value?.page || 1
-    dnsZoneTaskId.value = ''
-    void loadDNSZones(page)
-  }
 })
-watch([mode, selectedId], ([nextMode]) => {
-  if (nextMode === 'dns') { void loadDNSZones(1); void loadDNSScan() }
-}, { flush: 'post' })
 watch(() => JSON.stringify([form.name, form.configMode, form.originUrl, form.ingress, form.protocol, form.sampleUrl]), () => {
   if (validationTask.value?.targetId === 'tunnel:create:ingress') validationTaskId.value = ''
 })
@@ -183,66 +161,6 @@ async function autoStart(item: TunnelView, event: Event) {
   else delete pendingAuto.value[item.id]
 }
 async function routeDNS() { const item = selected.value; if (item) await submit(`tunnels/${item.id}/dns`, 'POST', { revision: item.revision, domain: dns.domain, overwrite: dns.overwrite, confirmOverwrite: dns.confirmOverwrite }) }
-async function loadDNSZones(page = 1) {
-  const item = selected.value
-  if (!item || mode.value !== 'dns') return
-  const request = ++dnsZoneRequest
-  const accountId = item.accountId || 'legacy'
-  try {
-    const result = await api<DNSZonePage>(`cloudflare/accounts/${accountId}/zones?page=${page}`)
-    if (request !== dnsZoneRequest || selectedId.value !== item.id || mode.value !== 'dns') return
-    dnsZones.value = result
-  } catch (e) {
-    if (request === dnsZoneRequest) { dnsZones.value = undefined; error.value = presentError(e); errorDetail.value = e instanceof ApiError ? e.detail : '' }
-  }
-}
-async function refreshDNSZones() {
-  const item = selected.value
-  if (!item) return
-  const task = await submit(`cloudflare/accounts/${item.accountId || 'legacy'}/zones/refresh`, 'POST', { page: dnsZones.value?.page || 1, search: '' })
-  if (task) dnsZoneTaskId.value = task.taskId
-}
-function limitSelectedZones(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const values = Array.from(select.selectedOptions, option => option.value)
-  const currentPageIDs = new Set((dnsZones.value?.items || []).map(zone => zone.id))
-  const fromOtherPages = selectedZoneIDs.value.filter(zoneID => !currentPageIDs.has(zoneID))
-  selectedZoneIDs.value = [...fromOtherPages, ...values]
-}
-async function loadDNSScan() {
-  const item = selected.value
-  if (!item) return
-  const active = props.tasks.find(task => task.kind === 'tunnel.dns.discover' && task.targetId === item.id && ['queued', 'running', 'cancelling'].includes(task.state))
-  if (active) dnsDiscoveryTaskId.value = active.taskId
-  try {
-    const result = await api<DNSScanResult>(`tunnels/${item.id}/dns/scan`)
-    if (selectedId.value === item.id && mode.value === 'dns') savedScan.value = result
-  } catch (e) {
-    if (selectedId.value === item.id && e instanceof ApiError && e.code === 'dns_scan_cursor') savedScan.value = undefined
-  }
-}
-async function discoverDNS(resume = false) {
-  const item = selected.value
-  if (!item) return
-  const request = resume ? { cursor: dnsScan.value?.cursor } : { scope: scanScope.value, ...(scanScope.value === 'all' ? {} : { zoneIds: scanScope.value === 'current' ? [currentScanZone.value] : selectedZoneIDs.value }) }
-  if (resume && !request.cursor) return
-  const task = await submit(`tunnels/${item.id}/dns/scan`, 'POST', { revision: item.revision, ...request })
-  if (task) { savedScan.value = undefined; dnsDiscoveryTaskId.value = task.taskId }
-}
-const scanReasons: Record<string, string> = { request_limit: '本轮请求额度已用完', result_limit: '本轮候选已达到展示上限', interrupted: '扫描已中断', pagination_changed: '远端分页已变化，请重新扫描', identity_changed: '账号凭据已变化，请重新扫描', identity_or_permission_changed: '区域身份或权限已变化，请核对后重新扫描', rate_limited: 'Cloudflare 暂时限流', zone_listing_limit: '可访问区域超过读取上限，请改用所选区域', upstream_failed: '远端读取失败，可继续重试', local_state_failed: '扫描进度保存失败，请重新扫描' }
-async function bindDNS(candidate: TunnelDNSCandidate) {
-  const item = selected.value
-  if (!item) return
-  await submit(`tunnels/${item.id}/dns/bind`, 'POST', { revision: item.revision, zoneId: candidate.zoneId, recordId: candidate.recordId })
-}
-async function createDNSBinding() {
-  const item = selected.value, zoneId = routeZoneID.value
-  if (!item || !zoneId) return
-  await submit(`tunnels/${item.id}/dns/create`, 'POST', { revision: item.revision, zoneId, domain: routeDomain.value, proxied: dns.proxied })
-}
-function isDNSBound(candidate: TunnelDNSCandidate) {
-  return selected.value?.dnsBindings?.some(binding => binding.zoneId === candidate.zoneId && binding.recordId === candidate.recordId) || false
-}
 async function remove() { const item = selected.value; if (item && await submit(`tunnels/${item.id}`, 'DELETE', { revision: item.revision, confirmName: deleteName.value })) selectedId.value = '' }
 async function importCredentials() {
   const item = selected.value, file = selectedFile.value; if (!item || !file) return
@@ -284,7 +202,7 @@ function followLogs() {
   source.onerror = () => { if (logEvents === source) logError.value = '日志连接中断，正在重连' }
 }
 async function copy(id: string) { if (await copyText(id)) notify('UUID 已复制'); else error.value = '复制失败' }
-function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; ingressFile.value = undefined; confirmAdopt.value = false; dnsZones.value = undefined; selectedZoneIDs.value = []; routeZoneID.value = ''; routeDomain.value = ''; dnsZoneTaskId.value = ''; dnsDiscoveryTaskId.value = ''; savedScan.value = undefined; scanScope.value = 'selected'; currentScanZone.value = ''; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false, proxied: true }); reloadDraft() }
+function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = ''; selectedId.value = item.id; mode.value = 'config'; deleteName.value = ''; selectedFile.value = undefined; ingressFile.value = undefined; confirmAdopt.value = false; Object.assign(dns, { domain: '', overwrite: false, confirmOverwrite: false }); reloadDraft() }
 </script>
 
 <template>
@@ -319,28 +237,6 @@ function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = '
       <div class="section-title"><h3>已有域名</h3><button v-if="(selected.accountId || 'legacy') === 'legacy'" type="button" class="icon-button quiet" title="同步旧域名" :disabled="busy || accountBusy || selectedAccount?.state !== 'authorized'" @click="submit('tunnels/dns/refresh')"><RefreshCw :size="18"/></button></div>
       <p v-if="selected.dnsRoutes?.length" class="mono meta">{{ selected.dnsRoutes.join(', ') }}</p><p v-else class="empty">暂无已知域名</p>
       <form class="form-stack" @submit.prevent="routeDNS"><label>快速设置域名（隧道授权）<input v-model="dns.domain" required spellcheck="false"/></label><label class="check-label"><input v-model="dns.overwrite" type="checkbox"/>覆盖已有 DNS 记录</label><label v-if="dns.overwrite" class="check-label"><input v-model="dns.confirmOverwrite" type="checkbox" required/>确认覆盖此域名的已有记录</label><button :disabled="selectedBusy || accountBusy || selectedAccount?.state !== 'authorized' || !usable || (dns.overwrite && !dns.confirmOverwrite)"><Globe :size="18"/>设置路由</button></form>
-      <div class="ingress-editor">
-        <div class="section-title"><h3>区域记录</h3><div class="row"><button type="button" class="icon-button quiet" title="刷新当前页区域" :disabled="busy || accountBusy || !selectedAccount?.dnsToken?.configured" @click="refreshDNSZones"><RefreshCw :size="18"/></button><button type="button" class="icon-button quiet" title="上一页区域" :disabled="!dnsZones || dnsZones.page <= 1" @click="loadDNSZones((dnsZones?.page || 1) - 1)"><ArrowUp :size="18"/></button><button type="button" class="icon-button quiet" title="下一页区域" :disabled="!dnsZones || dnsZones.page >= dnsZones.totalPages" @click="loadDNSZones((dnsZones?.page || 1) + 1)"><ArrowDown :size="18"/></button></div></div>
-        <p v-if="!selectedAccount?.dnsToken?.configured" class="notice">此账号尚未配置 DNS Token。</p>
-        <p v-else-if="dnsZones?.cacheMiss" class="notice">请刷新可访问区域列表。</p>
-        <label>扫描范围<select v-model="scanScope" aria-label="扫描范围" :disabled="selectedBusy || busy"><option value="current">当前区域</option><option value="selected">所选区域</option><option value="all">该账号全部可访问区域</option></select></label>
-        <label v-if="scanScope === 'current'">当前区域<select v-model="currentScanZone" aria-label="当前扫描区域" :disabled="selectedBusy || busy"><option value="">选择区域</option><option v-for="zone in dnsZones?.items || []" :key="zone.id" :value="zone.id">{{ zone.name }}</option></select></label>
-        <label v-if="scanScope === 'selected' && dnsZones?.items.length">扫描区域<select multiple size="4" aria-label="扫描区域" :value="selectedZoneIDs" :disabled="selectedBusy || busy" @change="limitSelectedZones"><option v-for="zone in dnsZones.items" :key="zone.id" :value="zone.id">{{ zone.name }}</option></select></label>
-        <div class="form-actions"><button type="button" :disabled="selectedBusy || busy || (scanScope === 'selected' && !selectedZoneIDs.length) || (scanScope === 'current' && !currentScanZone) || !selectedAccount?.dnsToken?.configured" @click="discoverDNS(false)"><Search :size="18"/>{{ dnsScan ? '重新扫描' : '扫描旧 CNAME' }}</button><button v-if="scanScope === 'selected' && selectedZoneIDs.length" type="button" class="quiet" :disabled="selectedBusy || busy" @click="selectedZoneIDs = []"><X :size="18"/>清空选择</button><span v-if="dnsZones" class="meta">已选 {{ selectedZoneIDs.length }} 个 · 第 {{ dnsZones.page }} / {{ dnsZones.totalPages || 1 }} 页 · {{ dnsZones.totalCount }} 个可访问区域</span></div>
-        <p v-if="scanRunning" class="notice">正在扫描 {{ dnsScan?.scope === 'all' ? '该账号全部可访问区域' : '所选区域' }}</p>
-        <p v-else-if="dnsScan" class="notice">{{ dnsScan.complete ? '本次分页扫描已完成' : (scanReasons[dnsScan.reason || 'interrupted'] || '扫描尚未完成') }} · 本轮 {{ dnsCandidates.length }} 条候选，累计 {{ dnsScan.candidates }} 条<span v-if="dnsScan.retryAt"> · 可重试时间 {{ new Date(dnsScan.retryAt).toLocaleString() }}</span></p>
-        <div v-if="dnsScan" class="meta">已完成 {{ dnsScan.completedZones }} / {{ dnsScan.zoneCount }} 个区域 · {{ dnsScan.pages }} 页 · 本轮 {{ dnsScan.requests }} / 200 次请求<span v-if="!dnsScan.zoneListingDone"> · 区域列表仍在读取</span></div>
-        <div class="form-actions"><button v-if="!scanRunning && dnsScan?.cursor" type="button" :disabled="selectedBusy || busy" @click="discoverDNS(true)"><Play :size="18"/>继续扫描</button><button v-if="dnsDiscoveryTask?.canCancel" type="button" class="quiet" @click="submit(`tasks/${dnsDiscoveryTask.taskId}/cancel`, 'POST')"><Square :size="18"/>取消扫描</button></div>
-        <details v-for="zone in dnsScan?.zones || []" :key="zone.zone.id" class="task-result">
-          <summary>{{ zone.zone.name }} · {{ zone.complete ? '已读完' : `下一页 ${zone.nextPage}` }} · 本轮 {{ dnsCandidates.filter(item => item.zoneId === zone.zone.id).length }} 条候选</summary>
-          <div v-for="candidate in dnsCandidates.filter(item => item.zoneId === zone.zone.id)" :key="candidate.recordId" class="ingress-rule">
-            <div class="section-title"><strong>{{ candidate.name }}</strong><button type="button" :disabled="selectedBusy || busy || isDNSBound(candidate)" @click="bindDNS(candidate)"><Globe :size="18"/>{{ isDNSBound(candidate) ? '已关联' : '关联此记录' }}</button></div>
-            <span class="meta">{{ candidate.target }} · {{ candidate.proxied ? '已代理' : '仅 DNS' }}</span>
-          </div>
-        </details>
-        <form class="form-stack" @submit.prevent="createDNSBinding"><h3>创建 ingress 路由</h3><label>DNS 区域<select v-model="routeZoneID" :disabled="selectedBusy || busy || !dnsZones?.items.length" required><option value="">选择区域</option><option v-for="zone in dnsZones?.items || []" :key="zone.id" :value="zone.id">{{ zone.name }}</option></select></label><label>Hostname 候选<select :value="routeDomain" :disabled="selectedBusy || busy || !selected.ingressHosts?.length" @change="routeDomain = ($event.target as HTMLSelectElement).value"><option value="">手动输入</option><option v-for="host in selected.ingressHosts || []" :key="host" :value="host">{{ host }}</option></select></label><label>DNS 名称<input v-model="routeDomain" required spellcheck="false" placeholder="例如 app.example.com 或 *.example.com"/></label><label class="check-label"><input v-model="dns.proxied" type="checkbox"/>Cloudflare 代理</label><button :disabled="selectedBusy || busy || !routeZoneID || !routeDomain || !selectedAccount?.dnsToken?.configured"><Plus :size="18"/>创建并核验 CNAME</button></form>
-        <div v-if="selected.dnsBindings?.length"><h3>已关联记录</h3><div v-for="binding in selected.dnsBindings" :key="`${binding.zoneId}:${binding.recordId}`" class="meta mono">{{ binding.name }} · {{ binding.zoneId }} · {{ binding.source === 'panel' ? '面板创建' : '扫描发现' }} · {{ binding.verificationState === 'verified' ? '已核验' : binding.verificationState }}</div></div>
-      </div>
     </div>
     <div v-if="mode === 'logs'" class="tunnel-log"><div class="section-title"><h2>最近日志</h2><div class="row"><button class="icon-button quiet" title="刷新日志" aria-label="刷新日志" @click="loadLogs"><RefreshCw :size="18"/></button><button class="icon-button quiet" :title="following ? '暂停跟随' : '跟随日志'" :aria-label="following ? '暂停跟随' : '跟随日志'" @click="following ? stopFollowing() : followLogs()"><Square v-if="following" :size="18"/><Play v-else :size="18"/></button><button class="icon-button quiet" title="复制日志" aria-label="复制日志" :disabled="!logs.length" @click="copyLogs"><Copy :size="18"/></button><button class="icon-button quiet" title="清空显示" aria-label="清空显示" :disabled="!logs.length" @click="clearLogs"><Eraser :size="18"/></button></div></div><p v-if="logError" class="error" role="alert">{{ logError }}</p><pre>{{ logs.length ? logs.join('\n') : '暂无日志' }}</pre></div>
     <form v-if="mode === 'credentials'" class="form-stack" @submit.prevent="importCredentials"><label>凭据 JSON<input type="file" accept=".json" :disabled="selectedBusy" @change="selectedFile = ($event.target as HTMLInputElement).files?.[0]"/></label><label v-if="(selected.configMode || 'simple') === 'simple'">源站地址<input v-model="edit.originUrl" type="url" required/></label><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label v-if="selected.ownership !== 'managed'" class="check-label"><input v-model="confirmAdopt" type="checkbox" required/>确认接管此隧道的本机配置</label><button :disabled="selectedBusy || accountBusy || !selectedFile || ['running', 'starting', 'backoff', 'stopping'].includes(selected.localRuntimeState) || (selected.ownership !== 'managed' && !confirmAdopt)"><FileUp :size="18"/>验证并导入</button></form>

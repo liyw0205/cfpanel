@@ -179,7 +179,7 @@ func TestBackupAPIExportUploadRestoreAndIdentity(t *testing.T) {
 	}
 }
 
-func TestBackupPendingDNSIntentsBlockRestoreAndSurviveRoundTrip(t *testing.T) {
+func TestBackupFiltersRemovedDNSIntentsAndPreservesExistingLocalState(t *testing.T) {
 	a, _, _, _ := testServer(t)
 	identity := strings.Repeat("a", 32)
 	if err := a.Accounts.SetIdentity(cloudflared.LegacyAccountID, identity); err != nil {
@@ -202,28 +202,41 @@ func TestBackupPendingDNSIntentsBlockRestoreAndSurviveRoundTrip(t *testing.T) {
 	if err := a.Store.Write("cloudflare/dns-write-intents.json", intent); err != nil {
 		t.Fatal(err)
 	}
+	legacyToken := []byte(`{"schema":1,"token":"local-fixture-token"}`)
+	if err := a.Store.Write("cloudflare/api-token.json", legacyToken); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.RestoreBackup(context.Background(), original); err != cloudflared.ErrDNSWriteReviewRequired {
-		t.Fatalf("restore discarded an unresolved DNS intent: %v", err)
+		t.Fatalf("restore ignored an unresolved legacy DNS write: %v", err)
+	}
+	if got, err := a.Store.Read("cloudflare/dns-write-intents.json", backup.MaxFileSize); err != nil || !bytes.Equal(got, intent) {
+		t.Fatalf("restore changed existing local DNS intent: %v", err)
+	}
+	if got, err := a.Store.Read("cloudflare/api-token.json", backup.MaxFileSize); err != nil || !bytes.Equal(got, legacyToken) {
+		t.Fatalf("restore changed existing local API token file: %v", err)
 	}
 	files["cloudflare/dns-write-intents.json"] = intent
+	files["cloudflare/api-token.json"] = legacyToken
 	archive, err := backup.Pack(files, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.ValidateBackup(archive); err != nil {
-		t.Fatalf("valid DNS intent backup rejected: %v", err)
+	filtered, err := a.ValidateBackup(archive)
+	if err != nil || !bytes.Equal(filtered["cloudflare/dns-write-intents.json"], intent) || filtered["cloudflare/api-token.json"] != nil {
+		t.Fatalf("legacy DNS protection or removed API token handling mismatch: %v", err)
 	}
 	other, _, _, _ := testServer(t)
+	if err := other.Store.Write("cloudflare/api-token.json", legacyToken); err != nil {
+		t.Fatal(err)
+	}
 	if err := other.RestoreBackup(context.Background(), archive); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := other.Store.Read("cloudflare/dns-write-intents.json", backup.MaxFileSize); err != nil || !bytes.Equal(got, intent) {
-		t.Fatalf("restored backup lost DNS intent: %v", err)
+		t.Fatalf("legacy DNS protection state was not restored: %v", err)
 	}
-	files["cloudflare/dns-write-intents.json"] = bytes.ReplaceAll(intent, []byte(identity), []byte(strings.Repeat("c", 32)))
-	invalid, _ := backup.Pack(files, "fixture")
-	if _, err := other.ValidateBackup(invalid); err != backup.ErrInvalid {
-		t.Fatalf("backup with mismatched DNS intent identity was accepted: %v", err)
+	if got, err := other.Store.Read("cloudflare/api-token.json", backup.MaxFileSize); err != nil || !bytes.Equal(got, legacyToken) {
+		t.Fatalf("restore changed existing local API token file: %v", err)
 	}
 }
 
