@@ -53,16 +53,37 @@ func (s *Server) workerHistoryAPI(w http.ResponseWriter, r *http.Request, parts 
 			return
 		}
 	}
+	sourceMaps := []map[string]string{}
+	if detail.Version != nil {
+		for _, module := range detail.Version.SourceMaps {
+			sourceMaps = append(sourceMaps, map[string]string{"name": module.Name, "type": module.Type})
+			if err := add("sourcemaps/"+module.Name, module.Content); err != nil {
+				errorResponse(w, err)
+				return
+			}
+		}
+	}
 	excluded := []string{"secret values", "static asset files", "KV/D1/R2 data"}
 	if detail.Deletion == nil {
 		excluded = append(excluded, "domains and routes")
 	}
-	manifest, err := json.MarshalIndent(map[string]any{"schema": detail.Schema, "entry": detail.Entry, "scriptType": detail.ScriptType, "mainModule": detail.Bundle.MainModule, "modules": modules, "deletion": detail.Deletion, "excluded": excluded}, "", "  ")
+	manifestFields := map[string]any{"schema": detail.Schema, "entry": detail.Entry, "scriptType": detail.ScriptType, "mainModule": detail.Bundle.MainModule, "modules": modules, "deletion": detail.Deletion, "excluded": excluded}
+	if detail.Version != nil {
+		manifestFields["version"] = map[string]any{"number": detail.Version.Number, "createdAt": detail.Version.CreatedAt}
+		manifestFields["sourceMaps"] = sourceMaps
+	}
+	manifest, err := json.MarshalIndent(manifestFields, "", "  ")
 	if err == nil {
 		err = add("manifest.json", manifest)
 	}
 	if err == nil {
 		err = add("settings.json", detail.Settings)
+	}
+	if err == nil && detail.Version != nil {
+		err = add("version-metadata.json", detail.VersionMetadata)
+		if err == nil {
+			err = add("script-settings.json", detail.VersionScriptSettings)
+		}
 	}
 	if err == nil && detail.Crons != nil {
 		data, marshalErr := json.MarshalIndent(map[string]any{"triggers": map[string]any{"crons": *detail.Crons}}, "", "  ")

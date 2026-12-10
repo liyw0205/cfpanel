@@ -119,3 +119,17 @@ func TestDefaultsPersistenceAndValidation(t *testing.T) {
 		t.Fatal("invalid port accepted")
 	}
 }
+
+func TestWorkerVersionSnapshotConfigurationSchema48(t *testing.T) {
+	c := Default()
+	for _, schema := range []int{47, 48} {
+		c.SchemaVersion = schema
+		if err := c.Validate(); err != nil {
+			t.Fatal("supported configuration schema rejected", schema, err)
+		}
+	}
+	c.SchemaVersion = 49
+	if c.Validate() == nil {
+		t.Fatal("unknown future schema accepted")
+	}
+}

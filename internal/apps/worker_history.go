@@ -22,33 +22,53 @@ const maxWorkerSnapshotSize = 32 << 20
 var ErrWorkerHistory = errors.New("Worker 历史快照无法保存或读取，请检查本机存储；未提交新的远端修改")
 
 type WorkerHistoryEntry struct {
-	Purpose         string    `json:"purpose,omitempty"`
-	ID              string    `json:"id"`
-	AccountID       string    `json:"accountId"`
-	Name            string    `json:"name"`
-	CreatedAt       time.Time `json:"createdAt"`
-	VersionID       string    `json:"versionId"`
-	DeploymentID    string    `json:"deploymentId"`
-	Fingerprint     string    `json:"fingerprint"`
-	BundleSHA256    string    `json:"bundleSha256"`
-	SettingsSHA256  string    `json:"settingsSha256"`
-	ModuleCount     int       `json:"moduleCount"`
-	HasAssets       bool      `json:"hasAssets"`
-	HasCronSnapshot bool      `json:"hasCronSnapshot,omitempty"`
-	Size            int       `json:"size"`
-	SHA256          string    `json:"sha256"`
+	Purpose                string    `json:"purpose,omitempty"`
+	ID                     string    `json:"id"`
+	AccountID              string    `json:"accountId"`
+	Name                   string    `json:"name"`
+	CreatedAt              time.Time `json:"createdAt"`
+	VersionID              string    `json:"versionId"`
+	DeploymentID           string    `json:"deploymentId"`
+	Fingerprint            string    `json:"fingerprint"`
+	BundleSHA256           string    `json:"bundleSha256"`
+	SettingsSHA256         string    `json:"settingsSha256"`
+	ModuleCount            int       `json:"moduleCount"`
+	HasAssets              bool      `json:"hasAssets"`
+	HasCronSnapshot        bool      `json:"hasCronSnapshot,omitempty"`
+	VersionNumber          int       `json:"versionNumber,omitempty"`
+	SourceMapCount         int       `json:"sourceMapCount,omitempty"`
+	ArtifactSHA256         string    `json:"artifactSha256,omitempty"`
+	CombinedSettingsSHA256 string    `json:"combinedSettingsSha256,omitempty"`
+	Size                   int       `json:"size"`
+	SHA256                 string    `json:"sha256"`
 }
 
 type WorkerHistoryDocument struct {
-	Schema     int                                `json:"schema"`
-	ID         string                             `json:"id"`
-	AccountID  string                             `json:"accountId"`
-	Name       string                             `json:"name"`
-	Bundle     cloudflareapi.WorkerBundle         `json:"bundle"`
-	Settings   json.RawMessage                    `json:"settings"`
-	ScriptType string                             `json:"scriptType,omitempty"`
-	Deletion   *cloudflareapi.WorkerDeletePreview `json:"deletion,omitempty"`
-	Crons      *[]string                          `json:"crons,omitempty"`
+	Schema                int                                `json:"schema"`
+	ID                    string                             `json:"id"`
+	AccountID             string                             `json:"accountId"`
+	Name                  string                             `json:"name"`
+	Bundle                cloudflareapi.WorkerBundle         `json:"bundle"`
+	Settings              json.RawMessage                    `json:"settings"`
+	ScriptType            string                             `json:"scriptType,omitempty"`
+	Deletion              *cloudflareapi.WorkerDeletePreview `json:"deletion,omitempty"`
+	Crons                 *[]string                          `json:"crons,omitempty"`
+	Version               *WorkerHistoryVersion              `json:"version,omitempty"`
+	VersionMetadata       json.RawMessage                    `json:"-"`
+	VersionScriptSettings json.RawMessage                    `json:"-"`
+}
+
+type WorkerHistoryVersion struct {
+	Number     int                          `json:"number"`
+	CreatedAt  time.Time                    `json:"createdAt"`
+	SourceMaps []cloudflareapi.WorkerModule `json:"sourceMaps"`
+}
+
+// The explicit ZIP may contain these private baselines; ordinary history JSON must not.
+type workerHistoryPayload struct {
+	WorkerHistoryDocument
+	VersionMetadata       json.RawMessage `json:"versionMetadata,omitempty"`
+	VersionScriptSettings json.RawMessage `json:"versionScriptSettings,omitempty"`
 }
 
 type WorkerHistoryDetail struct {
@@ -97,6 +117,9 @@ func workerHistoryRoot(accountID, name string) string {
 }
 
 func validWorkerHistoryPurpose(item WorkerHistoryEntry, schema int) bool {
+	if item.Purpose != "version" && (item.VersionNumber != 0 || item.SourceMapCount != 0 || item.ArtifactSHA256 != "" || item.CombinedSettingsSHA256 != "") {
+		return false
+	}
 	switch item.Purpose {
 	case "":
 		return !item.HasCronSnapshot && cloudflareapi.ValidWorkerVersionID(item.VersionID) && cloudflareapi.ValidWorkerVersionID(item.DeploymentID)
@@ -104,6 +127,8 @@ func validWorkerHistoryPurpose(item WorkerHistoryEntry, schema int) bool {
 		return schema >= 2 && !item.HasCronSnapshot && item.VersionID == "" && item.DeploymentID == ""
 	case "cron":
 		return schema >= 3 && item.HasCronSnapshot && item.VersionID == "" && item.DeploymentID == ""
+	case "version":
+		return schema >= 4 && !item.HasCronSnapshot && cloudflareapi.ValidWorkerContentVersionID(item.VersionID) && cloudflareapi.ValidWorkerVersionID(item.DeploymentID) && item.VersionNumber > 0 && item.SourceMapCount >= 0 && item.SourceMapCount+item.ModuleCount <= cloudflareapi.MaxWorkerModules && ValidFingerprint(item.ArtifactSHA256) && ValidFingerprint(item.CombinedSettingsSHA256)
 	default:
 		return false
 	}
@@ -115,7 +140,7 @@ func readWorkerHistoryIndex(s *store.Store, root string) (workerHistoryIndex, er
 	if errors.Is(err, os.ErrNotExist) {
 		return index, nil
 	}
-	if err != nil || json.Unmarshal(data, &index) != nil || index.Schema != 1 && index.Schema != 2 && index.Schema != 3 || len(index.Items) > WorkerHistoryLimit {
+	if err != nil || json.Unmarshal(data, &index) != nil || index.Schema < 1 || index.Schema > 4 || len(index.Items) > WorkerHistoryLimit {
 		return index, ErrWorkerHistory
 	}
 	seen := map[string]bool{}
@@ -195,8 +220,13 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 		if err != nil || len(data) != entry.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != entry.SHA256 {
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
-		var document WorkerHistoryDocument
-		if json.Unmarshal(data, &document) != nil || document.Schema != 1 && document.Schema != 2 && document.Schema != 3 || document.ID != entry.ID || document.AccountID != entry.AccountID || document.Name != name || cloudflareapi.ValidateWorkerBundle(document.Bundle) != nil || cloudflareapi.WorkerBundleHash(document.Bundle) != entry.BundleSHA256 || len(document.Bundle.Modules) != entry.ModuleCount || entry.Purpose == "delete" && (document.Schema != 2 || document.Deletion == nil || document.ScriptType != "modules" && document.ScriptType != "service_worker" || document.Deletion.Name != name || document.Deletion.IdentityFingerprint != entry.Fingerprint) || entry.Purpose == "" && (document.Schema != 1 || document.Deletion != nil || document.ScriptType != "") || entry.Purpose == "cron" && (document.Schema != 3 || document.Deletion != nil || document.ScriptType != "modules" && document.ScriptType != "service_worker") {
+		var payload workerHistoryPayload
+		if json.Unmarshal(data, &payload) != nil {
+			return WorkerHistoryDetail{}, ErrWorkerHistory
+		}
+		document := payload.WorkerHistoryDocument
+		document.VersionMetadata, document.VersionScriptSettings = payload.VersionMetadata, payload.VersionScriptSettings
+		if document.Schema < 1 || document.Schema > 4 || document.ID != entry.ID || document.AccountID != entry.AccountID || document.Name != name || cloudflareapi.ValidateWorkerBundle(document.Bundle) != nil || cloudflareapi.WorkerBundleHash(document.Bundle) != entry.BundleSHA256 || len(document.Bundle.Modules) != entry.ModuleCount || entry.Purpose == "delete" && (document.Schema != 2 || document.Deletion == nil || document.ScriptType != "modules" && document.ScriptType != "service_worker" || document.Deletion.Name != name || document.Deletion.IdentityFingerprint != entry.Fingerprint) || entry.Purpose == "" && (document.Schema != 1 || document.Deletion != nil || document.ScriptType != "") || entry.Purpose == "cron" && (document.Schema != 3 || document.Deletion != nil || document.ScriptType != "modules" && document.ScriptType != "service_worker") {
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
 		// Reapply redaction when reading, including manually restored files.
@@ -211,6 +241,13 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 		}
 		document.Settings, err = cloudflareapi.WorkerSnapshotSettings(document.Settings)
 		if err != nil {
+			return WorkerHistoryDetail{}, ErrWorkerHistory
+		}
+		if entry.Purpose == "version" {
+			if err := normalizeWorkerVersionHistory(&document, entry); err != nil {
+				return WorkerHistoryDetail{}, err
+			}
+		} else if document.Version != nil || len(document.VersionMetadata) != 0 || len(document.VersionScriptSettings) != 0 || document.Schema == 4 {
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
 		return WorkerHistoryDetail{Entry: entry, WorkerHistoryDocument: document}, nil
@@ -266,6 +303,10 @@ func (m *Manager) saveWorkerSnapshotData(record *Record, credential Credential, 
 	if crons != nil {
 		entry.Purpose, entry.VersionID, entry.DeploymentID = "cron", "", ""
 	}
+	return m.saveWorkerHistoryData(record, credential, taskID, entry, data)
+}
+
+func (m *Manager) saveWorkerHistoryData(record *Record, credential Credential, taskID string, entry WorkerHistoryEntry, data []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.Accounts.WithProfile(record.ProfileID, func() error {
@@ -309,7 +350,15 @@ func (m *Manager) saveWorkerSnapshotData(record *Record, credential Credential, 
 					return err
 				}
 			}
-			index.Schema = 3
+			index.Schema = max(index.Schema, 3)
+		}
+		if entry.Purpose == "version" {
+			if m.BeforeVersionSnapshot != nil {
+				if err := m.BeforeVersionSnapshot(); err != nil {
+					return err
+				}
+			}
+			index.Schema = max(index.Schema, 4)
 		}
 		if err := m.Store.Write(root+"/"+taskID+".json", data); err != nil {
 			return ErrWorkerHistory
