@@ -192,6 +192,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 502, "worker_resources_incomplete", err.Error()
 	case errors.Is(err, apps.ErrWorkerExists), errors.Is(err, apps.ErrWorkerPending):
 		status, code, message = 409, "worker_conflict", err.Error()
+	case errors.Is(err, apps.ErrWorkerConfigurationRestorePending):
+		status, code, message = 409, "worker_configuration_restore_pending", err.Error()
 	case errors.Is(err, apps.ErrDeletePending), errors.Is(err, cloudflareapi.ErrWorkerDeleteBlocked):
 		status, code, message = 409, "worker_delete_conflict", err.Error()
 	case errors.Is(err, apps.ErrRollbackPending), errors.Is(err, cloudflareapi.ErrWorkerDeploymentChanged), errors.Is(err, cloudflareapi.ErrWorkerRollbackSecrets):

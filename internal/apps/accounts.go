@@ -124,6 +124,8 @@ type Manager struct {
 	analytics                 map[string]*workerAnalyticsCache
 	analyticsRunning          int
 	analyticsRetryAfter       time.Time
+
+	BeforeWorkerConfigurationRestore func() error
 }
 
 func New(s *store.Store, registry *cloudflared.AccountRegistry) *Manager {

@@ -69,6 +69,9 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 		}
 		if apps.IsRecordPath(name) {
 			record, err := apps.ParseRecord(name, data)
+			if record.ConfigurationRestore != nil || record.Provider == "workers" && record.Schema >= 29 && cfg.SchemaVersion < 53 {
+				return nil, backup.ErrInvalid
+			}
 			if (record.BuildSource != nil || record.Provider == "workers" && record.Schema >= 11 || record.Provider == "pages" && record.Schema >= 17) && cfg.SchemaVersion < 26 {
 				return nil, backup.ErrInvalid
 			}

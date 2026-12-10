@@ -200,6 +200,9 @@ func (m *Manager) ChangeWorkerDomain(ctx context.Context, id, name, action strin
 	if record == nil || record.Status != "ready" {
 		return result, ErrWorkerUnmanaged
 	}
+	if WorkerConfigurationRestorePending(record) {
+		return result, ErrWorkerConfigurationRestorePending
+	}
 	if rollbackPending(record) {
 		return result, ErrRollbackPending
 	}

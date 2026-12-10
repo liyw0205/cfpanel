@@ -285,6 +285,9 @@ func (m *Manager) PreviewWorkerConfiguration(ctx context.Context, id, name, snap
 	if record == nil || record.Status != "ready" {
 		return WorkerConfigurationPreview{}, ErrWorkerUnmanaged
 	}
+	if WorkerConfigurationRestorePending(record) {
+		return WorkerConfigurationPreview{}, ErrWorkerConfigurationRestorePending
+	}
 	if rollbackPending(record) || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil || record.CronIntent != nil {
 		return WorkerConfigurationPreview{}, ErrWorkerPending
 	}

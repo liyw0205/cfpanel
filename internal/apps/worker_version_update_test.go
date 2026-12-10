@@ -49,7 +49,7 @@ func TestWorkerVersionUpdateRecordRequiresDurablePhaseEvidence(t *testing.T) {
 		{"known upload", upload, true},
 		{"submitted settings", func(r *Record) { upload(r); r.Update.Version.ScriptSettingsSubmitted = true }, true},
 		{"older format", func(r *Record) { r.Schema = 25 }, false},
-		{"future format", func(r *Record) { r.Schema = 29 }, false},
+		{"future format", func(r *Record) { r.Schema = 30 }, false},
 		{"accepted without ID", func(r *Record) { r.Update.UploadAccepted = true }, false},
 		{"ID without receipt", func(r *Record) { r.Update.Version.UploadedVersionID = "22222222-2222-4222-8222-222222222222" }, false},
 		{"alias", func(r *Record) { upload(r); r.Update.Version.UploadedVersionID = "latest" }, false},

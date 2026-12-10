@@ -232,6 +232,10 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		data, err = configurationBackupRecord(name, data)
+		if err != nil {
+			return nil, err
+		}
 		total += int64(len(data))
 		if total > MaxSize || len(files) >= maxFiles {
 			return nil, ErrInvalid
@@ -244,6 +248,14 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 func Pack(files map[string][]byte, version string) ([]byte, error) {
 	if files["config.json"] == nil || len(files) > maxFiles {
 		return nil, ErrInvalid
+	}
+	files = maps.Clone(files)
+	for name, data := range files {
+		var err error
+		files[name], err = configurationBackupRecord(name, data)
+		if err != nil {
+			return nil, err
+		}
 	}
 	manifest := Manifest{Schema: 3, Version: version, CreatedAt: time.Now().UTC(), Files: map[string]string{}}
 	names := make([]string, 0, len(files))
@@ -283,6 +295,28 @@ func Pack(files map[string][]byte, version string) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	return buffer.Bytes(), nil
+}
+
+// Configuration archives do not carry immutable Worker histories or plans.
+// Never export an unresolved cursor; omit completed audit references only in the
+// archive copy, without changing the live record or its recovery dependencies.
+func configurationBackupRecord(name string, data []byte) ([]byte, error) {
+	if !apps.IsRecordPath(name) {
+		return data, nil
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields["configurationRestore"] == nil || string(fields["configurationRestore"]) == "null" {
+		return data, nil
+	}
+	record, err := apps.ParseRecord(name, data)
+	if err != nil {
+		return nil, ErrInvalid
+	}
+	if apps.WorkerConfigurationRestorePending(&record) {
+		return nil, apps.ErrWorkerConfigurationRestorePending
+	}
+	delete(fields, "configurationRestore")
+	return json.Marshal(fields)
 }
 
 func Parse(data []byte) (map[string][]byte, Manifest, error) {

@@ -120,6 +120,11 @@ func workerHistoryRoot(accountID, name string) string {
 	return fmt.Sprintf("worker-history/%x", sha256.Sum256([]byte(accountID+":"+name)))
 }
 
+func IsWorkerHistoryPayloadPath(name string) bool {
+	parts := strings.Split(name, "/")
+	return len(parts) == 3 && parts[0] == "worker-history" && recordIDPattern.MatchString(parts[1]) && strings.HasSuffix(parts[2], ".json") && taskIDPattern.MatchString(strings.TrimSuffix(parts[2], ".json"))
+}
+
 func validWorkerHistoryPurpose(item WorkerHistoryEntry, schema int) bool {
 	if item.Purpose == "configuration" {
 		return schema >= 5 && validWorkerConfigurationEntry(item)
@@ -217,8 +222,12 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 	if !ok || !cloudflareapi.ValidAccountID(profile.AccountID) || !cloudflareapi.ValidWorkerName(name) || !taskIDPattern.MatchString(snapshotID) {
 		return WorkerHistoryDetail{}, ErrInput
 	}
-	root := workerHistoryRoot(profile.AccountID, name)
-	index, err := readWorkerHistoryIndex(m.Store, root)
+	return readWorkerHistory(m.Store, profile.AccountID, name, snapshotID)
+}
+
+func readWorkerHistory(s *store.Store, accountID, name, snapshotID string) (WorkerHistoryDetail, error) {
+	root := workerHistoryRoot(accountID, name)
+	index, err := readWorkerHistoryIndex(s, root)
 	if err != nil {
 		return WorkerHistoryDetail{}, err
 	}
@@ -226,7 +235,7 @@ func (m *Manager) ReadWorkerHistory(id, name, snapshotID string) (WorkerHistoryD
 		if entry.ID != snapshotID {
 			continue
 		}
-		data, err := m.Store.Read(root+"/"+entry.ID+".json", maxWorkerSnapshotSize)
+		data, err := s.Read(root+"/"+entry.ID+".json", maxWorkerSnapshotSize)
 		if err != nil || len(data) != entry.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != entry.SHA256 {
 			return WorkerHistoryDetail{}, ErrWorkerHistory
 		}
@@ -387,7 +396,21 @@ func (m *Manager) saveWorkerHistoryData(record *Record, credential Credential, t
 		}
 		index.Items = append([]WorkerHistoryEntry{entry}, index.Items...)
 		if len(index.Items) > WorkerHistoryLimit {
-			index.Items = index.Items[:WorkerHistoryLimit]
+			pinned := map[string]bool{}
+			if latest.ConfigurationRestore != nil {
+				pinned[latest.ConfigurationRestore.SnapshotID] = true
+				pinned[latest.ConfigurationRestore.BaselineSnapshotID] = true
+			}
+			kept, ordinary := []WorkerHistoryEntry{}, 0
+			for _, item := range index.Items {
+				if pinned[item.ID] || ordinary < WorkerHistoryLimit-len(pinned) {
+					kept = append(kept, item)
+					if !pinned[item.ID] {
+						ordinary++
+					}
+				}
+			}
+			index.Items = kept
 		}
 		if err := m.Store.WriteJSON(root+"/index.json", index); err != nil {
 			return ErrWorkerHistory

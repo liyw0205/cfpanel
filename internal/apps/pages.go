@@ -42,7 +42,7 @@ func parsePagesRecord(file string, record Record) (Record, error) {
 	if record.BuildSource != nil && (record.Schema < 17 || len(record.BuildSource.Receipt.Params.Services) > 0 && record.Schema < 18 || len(record.BuildSource.Receipt.Params.Resources) > 0 && record.Schema < 19 || len(record.BuildSource.Receipt.Params.Variables) > 0 && record.Schema < 20 || !validBuildSource(record.BuildSource, "pages")) {
 		return Record{}, ErrRecord
 	}
-	if record.Rollback != nil {
+	if record.Rollback != nil || record.ConfigurationRestore != nil {
 		return Record{}, ErrRecord
 	}
 	if (record.Schema < 8 || record.Schema > 20) || record.ProfileID != "legacy" && !cloudflareapi.ValidAccountID(record.ProfileID) || !cloudflareapi.ValidAccountID(record.AccountID) || !cloudflareapi.ValidPagesName(record.Name) || record.Ownership != "adopted" && record.Ownership != "created" || record.Status != "ready" && record.Status != "deploying" && record.Status != "unknown" && record.Status != "failed" || record.Revision < 1 || record.Revision >= 1<<52 || !ValidFingerprint(record.Fingerprint) || record.TaskID != "" && !taskIDPattern.MatchString(record.TaskID) || record.CreatedAt.IsZero() || record.UpdatedAt.IsZero() || RecordPath(record.ProfileID, "pages", record.Name) != file || record.Intent != nil || record.Update != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil || record.CronIntent != nil {

@@ -117,6 +117,9 @@ func (m *Manager) readWorkerEditor(ctx context.Context, id, name string, version
 	if record == nil || record.Status != "ready" {
 		return WorkerEditor{}, ErrWorkerUnmanaged
 	}
+	if WorkerConfigurationRestorePending(record) {
+		return WorkerEditor{}, ErrWorkerConfigurationRestorePending
+	}
 	if rollbackPending(record) {
 		return WorkerEditor{}, ErrRollbackPending
 	}
@@ -217,6 +220,9 @@ func (m *Manager) UpdateWorker(ctx context.Context, id, name string, request Wor
 	}
 	if record == nil {
 		return Record{}, ErrWorkerUnmanaged
+	}
+	if WorkerConfigurationRestorePending(record) {
+		return *record, ErrWorkerConfigurationRestorePending
 	}
 	if record.Status != "ready" {
 		return *record, ErrWorkerPending

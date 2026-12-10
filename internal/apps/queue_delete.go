@@ -66,7 +66,7 @@ func (m *Manager) queueDeletePreview(ctx context.Context, id, provider, queueID 
 		if err != nil {
 			return preview, err
 		}
-		if record.AccountID == file.AccountID && (record.Status == "unknown" || record.Status == "deploying" || record.DeleteIntent != nil || record.PagesDeleteIntent != nil || record.PagesConfigIntent != nil || record.PagesDomainIntent != nil || record.DomainIntent != nil || record.AccessIntent != nil || rollbackPending(&record)) {
+		if record.AccountID == file.AccountID && (record.Status == "unknown" || record.Status == "deploying" || record.DeleteIntent != nil || record.PagesDeleteIntent != nil || record.PagesConfigIntent != nil || record.PagesDomainIntent != nil || record.DomainIntent != nil || record.AccessIntent != nil || rollbackPending(&record) || WorkerConfigurationRestorePending(&record)) {
 			preview.Blockers = append(preview.Blockers, "应用 "+record.Name+" 有待核验操作，请先处理")
 		}
 	}

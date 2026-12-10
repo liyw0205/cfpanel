@@ -162,7 +162,7 @@ func (m *Manager) resourcePreviewLocked(ctx context.Context, id, entryID string,
 		if err != nil {
 			return preview, err
 		}
-		if record.AccountID == file.AccountID && (record.Status == "unknown" || record.Status == "deploying" || record.DeleteIntent != nil || record.PagesDeleteIntent != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.PagesConfigIntent != nil || record.PagesDomainIntent != nil || rollbackPending(&record)) {
+		if record.AccountID == file.AccountID && (record.Status == "unknown" || record.Status == "deploying" || record.DeleteIntent != nil || record.PagesDeleteIntent != nil || record.DomainIntent != nil || record.AccessIntent != nil || record.PagesConfigIntent != nil || record.PagesDomainIntent != nil || rollbackPending(&record) || WorkerConfigurationRestorePending(&record)) {
 			preview.Blockers = append(preview.Blockers, "本账号应用 "+record.Name+" 有待核验操作，请先处理")
 		}
 	}

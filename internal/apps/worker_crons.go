@@ -145,6 +145,9 @@ func (m *Manager) ChangeWorkerCrons(ctx context.Context, id, name string, reques
 	if record == nil || record.Status != "ready" {
 		return result, ErrWorkerUnmanaged
 	}
+	if WorkerConfigurationRestorePending(record) {
+		return result, ErrWorkerConfigurationRestorePending
+	}
 	if record.CronIntent != nil {
 		return result, ErrCronPending
 	}

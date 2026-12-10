@@ -86,6 +86,9 @@ func (m *Manager) SaveWorkerConfiguration(ctx context.Context, id, name string, 
 	if record == nil || record.Status != "ready" {
 		return result, ErrWorkerUnmanaged
 	}
+	if WorkerConfigurationRestorePending(record) {
+		return result, ErrWorkerConfigurationRestorePending
+	}
 	if rollbackPending(record) || record.DomainIntent != nil || record.AccessIntent != nil || record.DeleteIntent != nil || record.CronIntent != nil {
 		return result, ErrWorkerPending
 	}

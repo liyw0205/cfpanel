@@ -179,6 +179,9 @@ func (m *Manager) RollbackWorker(ctx context.Context, id, name string, request W
 	if record == nil || record.Status != "ready" {
 		return result, ErrWorkerUnmanaged
 	}
+	if WorkerConfigurationRestorePending(record) {
+		return result, ErrWorkerConfigurationRestorePending
+	}
 	if rollbackPending(record) {
 		return result, ErrRollbackPending
 	}

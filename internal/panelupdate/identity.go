@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/liyw0205/cfpanel/internal/apps"
@@ -128,6 +130,31 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 		return nil, err
 	}
 	paths = append(paths, historyFiles...)
+	dependencyLimits := map[string]int64{}
+	for _, name := range applicationFiles {
+		raw, err := s.Read(name, 64<<10)
+		if err != nil {
+			return nil, err
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil || fields["configurationRestore"] == nil || string(fields["configurationRestore"]) == "null" {
+			continue
+		}
+		record, err := apps.ParseRecord(name, raw)
+		if err != nil {
+			return nil, err
+		}
+		files, err := apps.WorkerConfigurationRestoreFiles(s, record)
+		if err != nil {
+			return nil, err
+		}
+		for file, limit := range files {
+			dependencyLimits[file] = limit
+			if !slices.Contains(paths, file) {
+				paths = append(paths, file)
+			}
+		}
+	}
 	if len(paths) > maxCriticalFiles {
 		return nil, errors.New("critical persistence file count exceeds limit")
 	}
@@ -139,9 +166,9 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 		if strings.Contains(name, "..") || filepath.IsAbs(name) {
 			return nil, errors.New("invalid critical persistence path")
 		}
-		info, err := os.Lstat(s.Path(name))
+		info, err := s.Stat(name)
 		if errors.Is(err, os.ErrNotExist) {
-			if filepath.Base(name) == "state.json" {
+			if filepath.Base(name) == "state.json" || dependencyLimits[name] != 0 {
 				return nil, fmt.Errorf("missing critical tunnel state: %s", name)
 			}
 			continue
@@ -149,17 +176,53 @@ func persistentIdentityContext(ctx context.Context, s *store.Store) (map[string]
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 1<<20 {
+		limit := int64(1 << 20)
+		if dependencyLimits[name] != 0 {
+			limit = dependencyLimits[name]
+		}
+		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > limit {
 			return nil, errors.New("critical persistence file is not a safe regular file")
 		}
-		data, err := s.Read(name, 1<<20)
+		digest, err := criticalFileDigest(ctx, s, name, info, limit)
 		if err != nil {
 			return nil, err
 		}
-		hash := sha256.Sum256(data)
-		result[name] = hex.EncodeToString(hash[:])
+		result[name] = digest
 	}
 	return result, ctx.Err()
+}
+
+func criticalFileDigest(ctx context.Context, s *store.Store, name string, expected os.FileInfo, limit int64) (string, error) {
+	f, err := os.Open(s.Path(name))
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(expected, opened) {
+		return "", errors.New("critical persistence file changed while opening")
+	}
+	hash := sha256.New()
+	buffer := make([]byte, 32<<10)
+	var size int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := f.Read(buffer)
+		size += int64(n)
+		if size > limit {
+			return "", errors.New("critical persistence file exceeds size limit")
+		}
+		_, _ = hash.Write(buffer[:n])
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func criticalMatches(before map[string]string, s *store.Store) error {

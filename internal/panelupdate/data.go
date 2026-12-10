@@ -1,6 +1,7 @@
 package panelupdate
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/liyw0205/cfpanel/internal/apps"
 	"github.com/liyw0205/cfpanel/internal/store"
 )
 
@@ -55,6 +57,7 @@ func volatileData(name string) bool {
 		// Immutable snapshot payloads stay in place; only small manifests enter
 		// the bounded self-update backup and rollback transaction.
 		len(parts) >= 3 && parts[0] == "worker-history" && parts[2] != "index.json" ||
+		apps.IsWorkerConfigurationRestorePlanPath(filepath.ToSlash(name)) ||
 		len(parts) >= 4 && parts[0] == "cloudflare" && parts[1] == "accounts" && (parts[3] == "home" || parts[3] == "remote.json" || parts[3] == "dns.json" || parts[3] == "dns") ||
 		len(parts) >= 3 && parts[0] == "tunnels" && (parts[2] == "logs" || len(parts) == 3 && parts[2] == "runtime.json")
 }
@@ -238,6 +241,12 @@ func validateData(plan Plan) error {
 		}
 	}
 	for name, hash := range plan.Critical {
+		if immutableCriticalLimit(name) != 0 {
+			if !apps.ValidFingerprint(hash) {
+				return errors.New("invalid immutable CFPanel critical digest")
+			}
+			continue
+		}
 		file, ok := files[name]
 		if !ok || !file.Existed || file.SHA256 != hash {
 			return errors.New("CFPanel data backup does not match its critical identity")
@@ -311,6 +320,20 @@ func verifyData(s *store.Store, plan Plan) error {
 	if err := validateData(plan); err != nil {
 		return err
 	}
+	for name, expected := range plan.Critical {
+		limit := immutableCriticalLimit(name)
+		if limit == 0 {
+			continue
+		}
+		info, err := s.Stat(name)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+			return errors.New("unsafe or missing immutable CFPanel recovery dependency")
+		}
+		digest, err := criticalFileDigest(context.Background(), s, name, info, limit)
+		if err != nil || digest != expected {
+			return errors.New("immutable CFPanel recovery dependency changed")
+		}
+	}
 	for index, file := range plan.DataBackup.Files {
 		if file.Existed {
 			if _, err := readDataCopy(s, plan, index); err != nil {
@@ -319,6 +342,16 @@ func verifyData(s *store.Store, plan Plan) error {
 		}
 	}
 	return nil
+}
+
+func immutableCriticalLimit(name string) int64 {
+	if apps.IsWorkerConfigurationRestorePlanPath(name) {
+		return 128 << 20
+	}
+	if apps.IsWorkerHistoryPayloadPath(name) {
+		return 32 << 20
+	}
+	return 0
 }
 
 func captureData(s *store.Store, plan Plan) (*DataBackup, error) {
