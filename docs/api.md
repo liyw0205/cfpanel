@@ -299,7 +299,7 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 
 固定模式先调用 `edit?mode=version`，更新时提交该响应的完整 UUID `baseVersionId`、`fingerprint` 和 `revision`；不接受 latest、前缀或其他版本代替。`sourceMaps` 为 `{name,type:"sourcemap",content}` 数组，content 使用 Base64；省略或 null 保留当前映射，`[]` 明确移除全部映射，非空数组完整替换。修改代码且已有映射时必须提供该字段，不能隐式保留；仅提供映射也可更新，无需重发 source/bundle。映射必须是 UTF-8 JSON 对象，路径不得与模块重复或发生文件/目录冲突，模块与映射共享128个文件和16 MiB限制。
 
-固定更新使用指定版本继承的JSON上传与分阶段独立 `script-settings` 写入。持久意图使用Config49 / Worker26，在 `record.update.version` 保存指定基线、明确上传ID/版本号/时间、产物/运行设置/独立设置摘要及设置提交阶段，不保存源码、Secret或设置patch原值。必须精确回读指定上传版本及单版本100%部署，必要设置核验通过才ready；未知上传或设置结果只读恢复，刷新不重放任何云写入。已有Assets而未提供完整替换产物时写前拒绝，尚不承诺旧Assets无损保留、完整非版本化设置或域名路由组合恢复。
+固定更新使用指定版本继承的JSON上传与分阶段独立 `script-settings` 写入。持久意图使用Config49 / Worker26，在 `record.update.version` 保存指定基线、明确上传ID/版本号/时间、产物/运行设置/独立设置摘要及设置提交阶段，不保存源码、Secret或设置patch原值。必须精确回读指定上传版本及单版本100%部署，必要设置核验通过才ready；未知上传或设置结果只读恢复，刷新不重放任何云写入。Assets配置回读接受默认根路径 `/`；非根 `base_path`、未知配置字段或支持字段漂移保留为待核验，不继续独立设置写入或误报成功。已有Assets而未提供完整替换产物时写前拒绝，尚不承诺旧Assets无损保留、完整非版本化设置或域名路由组合恢复。
 
 固定版本更新前保存 `schema: 4` / `purpose: version` 本地快照；明确下载的ZIP包含 `sourcemaps/`、`version-metadata.json`、`script-settings.json` 和相应manifest字段，普通历史JSON不返回完整私有基线。旧schema1-3仍可读取。前端载入schema4历史草稿时，在主动固定模式下同时载入其映射；不会自动部署或恢复未知Secret、资产文件和域名路由。
 

@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -199,10 +200,20 @@ func (m *Manager) readWorkerVersionUpdate(ctx context.Context, record *Record, c
 	if update.Assets != nil {
 		var metadata struct {
 			Assets struct {
-				Config cloudflareapi.WorkerAssetsConfig `json:"config"`
+				Config json.RawMessage `json:"config"`
 			} `json:"assets"`
 		}
-		if json.Unmarshal(state.VersionContent.Metadata, &metadata) != nil || metadata.Assets.Config != update.Assets.Config {
+		if json.Unmarshal(state.VersionContent.Metadata, &metadata) != nil {
+			return state, "", cloudflareapi.ErrWorkerUpdateChanged
+		}
+		var config struct {
+			cloudflareapi.WorkerAssetsConfig
+			BasePath *string `json:"base_path"`
+		}
+		// Do not silently discard asset routing fields during final verification.
+		decoder := json.NewDecoder(bytes.NewReader(metadata.Assets.Config))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&config) != nil || config.WorkerAssetsConfig != update.Assets.Config || config.BasePath != nil && *config.BasePath != "/" {
 			return state, "", cloudflareapi.ErrWorkerUpdateChanged
 		}
 	}

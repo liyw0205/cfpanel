@@ -20,7 +20,7 @@ import (
 )
 
 func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
-	for _, mode := range []string{"success", "no-settings", "assets", "asset-config-drift", "lost-upload", "rejected-upload", "lost-settings", "rejected-settings", "ignored-settings", "different-version", "split-deployment", "settings-drift", "mapping-drift"} {
+	for _, mode := range []string{"success", "no-settings", "assets", "asset-root-path", "asset-base-path-drift", "asset-config-drift", "lost-upload", "rejected-upload", "lost-settings", "rejected-settings", "ignored-settings", "different-version", "split-deployment", "settings-drift", "mapping-drift"} {
 		t.Run(mode, func(t *testing.T) {
 			a, s, cookie, csrf := testServer(t)
 			account, name := strings.Repeat("a", 32), "fixture"
@@ -153,6 +153,17 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 						if mode == "asset-config-drift" {
 							remoteAssets["config"] = json.RawMessage(`{"html_handling":"force-trailing-slash","not_found_handling":"none","run_worker_first":false}`)
 						}
+						if mode == "asset-root-path" || mode == "asset-base-path-drift" {
+							var config map[string]json.RawMessage
+							if json.Unmarshal(remoteAssets["config"], &config) != nil {
+								t.Fatal("invalid asset configuration")
+							}
+							config["base_path"] = json.RawMessage(`"/"`)
+							if mode == "asset-base-path-drift" {
+								config["base_path"] = json.RawMessage(`"/docs/"`)
+							}
+							remoteAssets["config"], _ = json.Marshal(config)
+						}
 					}
 					if mode == "different-version" {
 						activeID = otherID
@@ -249,7 +260,7 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 			if mode == "no-settings" {
 				request.ScriptSettings = nil
 			}
-			if mode == "assets" || mode == "asset-config-drift" {
+			if mode == "assets" || strings.HasPrefix(mode, "asset-") {
 				request.Assets = &cloudflareapi.WorkerAssets{Artifact: cloudflareapi.PagesArtifact{Files: []cloudflareapi.PagesFile{{Name: "index.html", Content: []byte("fixture html")}}}, Config: cloudflareapi.WorkerAssetsConfig{HTMLHandling: "none", NotFoundHandling: "none"}}
 			}
 			for _, invalid := range []apps.WorkerUpdateRequest{
@@ -276,13 +287,13 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 				t.Fatal("version upload was retried", uploads)
 			}
 			wantPatches := 0
-			if mode == "success" || mode == "assets" || mode == "lost-settings" || mode == "rejected-settings" || mode == "ignored-settings" {
+			if mode == "success" || mode == "assets" || mode == "asset-root-path" || mode == "lost-settings" || mode == "rejected-settings" || mode == "ignored-settings" {
 				wantPatches = 1
 			}
 			if patches != wantPatches {
 				t.Fatal("settings phase violated", patches, wantPatches, task.Error)
 			}
-			if mode == "success" || mode == "no-settings" || mode == "assets" {
+			if mode == "success" || mode == "no-settings" || mode == "assets" || mode == "asset-root-path" {
 				if task.State != "succeeded" || record.Status != "ready" || record.Update.ResolvedBy != "verified" || record.Update.ResultVersionID != newID {
 					t.Fatal("verified update not completed", task.Error, record.Status)
 				}
@@ -335,7 +346,7 @@ func TestWorkerVersionUpdateHTTPStagesRecoveryAndBackup(t *testing.T) {
 				if record.Status != "ready" || record.Update.ResolvedBy != "verified" || record.Update.Version.ScriptSettingsAccepted {
 					t.Fatal("lost settings receipt did not recover through exact readback")
 				}
-			} else if mode != "success" && mode != "no-settings" && mode != "assets" && mode != "rejected-upload" && record.Status != "unknown" {
+			} else if mode != "success" && mode != "no-settings" && mode != "assets" && mode != "asset-root-path" && mode != "rejected-upload" && record.Status != "unknown" {
 				t.Fatal("mismatched or unsubmitted update recovered as ready", record.Status)
 			}
 		})
