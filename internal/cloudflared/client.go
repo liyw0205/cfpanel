@@ -10,10 +10,11 @@ import (
 )
 
 var (
-	ErrCommand            = errors.New("cloudflared command failed; verify account permissions and CLI compatibility")
-	ErrNotAuthorized      = errors.New("Cloudflare authorization is missing or invalid")
-	ErrInvalidCredentials = errors.New("invalid Cloudflare certificate or tunnel credentials")
-	ErrUnavailable        = errors.New("a usable cloudflared binary is required")
+	ErrCommand             = errors.New("cloudflared command failed; verify account permissions and CLI compatibility")
+	ErrNotAuthorized       = errors.New("Cloudflare authorization is missing or invalid")
+	ErrAuthorizationExists = errors.New("a Cloudflare certificate is already configured; verify it or explicitly confirm reauthorization")
+	ErrInvalidCredentials  = errors.New("invalid Cloudflare certificate or tunnel credentials")
+	ErrUnavailable         = errors.New("a usable cloudflared binary is required")
 )
 
 type ExecuteFunc func(ctx context.Context, binary, home string, args []string, line func(string)) ([]byte, error)

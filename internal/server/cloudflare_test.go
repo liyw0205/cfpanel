@@ -39,7 +39,7 @@ func TestAuthorizationTaskPrivacyAndCancellation(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	w := call(s, "POST", "/api/cloudflare/login", "", cookie, csrf, "")
+	w := call(s, "POST", "/api/cloudflare/login", `{"force":true}`, cookie, csrf, "")
 	if w.Code != 202 {
 		t.Fatalf("login task: %d %s", w.Code, w.Body)
 	}
@@ -85,6 +85,30 @@ func TestAuthorizationTaskPrivacyAndCancellation(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("cancel did not finish")
+}
+
+func TestLoginRequiresExplicitReauthorizationWithExistingCertificate(t *testing.T) {
+	a, s, cookie, csrf := testServer(t)
+	cert := pem.EncodeToMemory(&pem.Block{Type: "ARGO TUNNEL TOKEN", Bytes: []byte(`{"zoneID":"test-zone","accountID":"test-account","apiToken":"fixture-secret"}`)})
+	if err := a.Store.Write("cloudflare/cert.pem", cert); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	a.Cloudflare.Execute = func(context.Context, string, string, []string, func(string)) ([]byte, error) {
+		called = true
+		return nil, nil
+	}
+	for _, path := range []string{"/api/cloudflare/login", "/api/cloudflare/accounts/legacy/login"} {
+		t.Run(path, func(t *testing.T) {
+			w := call(s, "POST", path, `{}`, cookie, csrf, "http://panel.test")
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"authorization_exists"`) {
+				t.Fatalf("login without explicit reauthorization: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+	if called {
+		t.Fatal("existing certificate started another Cloudflare login")
+	}
 }
 
 func TestCredentialUploadLimits(t *testing.T) {

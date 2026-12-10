@@ -303,6 +303,8 @@ func errorResponse(w http.ResponseWriter, err error) {
 		status, code, message = 422, "ingress_rejected", "cloudflared 拒绝此 ingress 配置或样例 URL"
 	case errors.Is(err, cloudflared.ErrInvalidCredentials):
 		status, code, message = 400, "invalid_credentials", err.Error()
+	case errors.Is(err, cloudflared.ErrAuthorizationExists):
+		status, code, message = 409, "authorization_exists", err.Error()
 	case errors.Is(err, tunnel.ErrInvalidInput):
 		status, code, message = 400, "invalid_input", err.Error()
 	case errors.Is(err, tunnel.ErrNotManaged), errors.Is(err, tunnel.ErrNotReady):

@@ -160,7 +160,9 @@ func TestLoginIsolatedAndPreservesOldCert(t *testing.T) {
 				}
 				return []byte(`[]`), nil
 			}
-			item, err := tm.Start("cloudflare.login", "cloudflare", "", nil, a.Login)
+			item, err := tm.Start("cloudflare.login", "cloudflare", "", nil, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return a.Login(ctx, run, true)
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -184,6 +186,24 @@ func TestLoginIsolatedAndPreservesOldCert(t *testing.T) {
 				t.Fatal("temporary login HOME retained")
 			}
 		})
+	}
+}
+
+func TestLoginRefusesExistingCertificateWithoutExplicitConfirmation(t *testing.T) {
+	a, _ := accountFixture(t)
+	if err := a.Store.Write("cloudflare/cert.pem", certFixture("old-secret")); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	a.Execute = func(context.Context, string, string, []string, func(string)) ([]byte, error) {
+		called = true
+		return nil, nil
+	}
+	if _, err := a.Login(context.Background(), nil, false); !errors.Is(err, ErrAuthorizationExists) {
+		t.Fatalf("login without explicit confirmation: %v", err)
+	}
+	if called {
+		t.Fatal("existing certificate started another Cloudflare login")
 	}
 }
 

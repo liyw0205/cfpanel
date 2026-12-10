@@ -425,7 +425,10 @@ func (a *Account) commitCert(data []byte, items []RemoteTunnel) error {
 	}
 	return nil
 }
-func (a *Account) Login(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+func (a *Account) Login(ctx context.Context, run *tasks.Run, force bool) (map[string]any, error) {
+	if a.Status().CertificatePresent && !force {
+		return nil, ErrAuthorizationExists
+	}
 	data, items, err := a.loginCandidate(ctx, run)
 	if err != nil {
 		return nil, err

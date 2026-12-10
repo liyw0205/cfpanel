@@ -34,6 +34,8 @@ CFPanel API 面向面板自身的 Web 前端，不是 Cloudflare 通用 API 代�
 
 路由配置中的 ingress 校验/预览、证书及凭据 multipart 导入、备份 ZIP 与更新日志接口由当前前端按需调用。请求字段以对应页面提交的 JSON 为准；错误响应统一包含 `{ "error": { "code", "message" } }`。
 
+授权登录可提交 `{ "force": true }` 表示用户已明确确认重新授权。已有本机证书时，未显式确认的登录请求返回 `409 authorization_exists`；应优先调用 `refresh` 验证现有证书。重新授权不会撤销旧的云端授权凭据。
+
 ## 已移除接口
 
 以下接口不再提供，返回 `404`：

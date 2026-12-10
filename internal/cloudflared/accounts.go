@@ -813,12 +813,15 @@ func (r *AccountRegistry) Import(ctx context.Context, run *tasks.Run, id string,
 	return map[string]any{"authorized": true}, nil
 }
 
-func (r *AccountRegistry) Login(ctx context.Context, run *tasks.Run, id string) (map[string]any, error) {
+func (r *AccountRegistry) Login(ctx context.Context, run *tasks.Run, id string, force bool) (map[string]any, error) {
 	r.authMu.Lock()
 	defer r.authMu.Unlock()
 	account := r.Account(id)
 	if account == nil {
 		return nil, os.ErrNotExist
+	}
+	if r.Status(id).CertificatePresent && !force {
+		return nil, ErrAuthorizationExists
 	}
 	data, items, err := account.loginCandidate(ctx, run)
 	if err != nil {

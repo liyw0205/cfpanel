@@ -28,6 +28,19 @@ func (s *Server) startTask(w http.ResponseWriter, r *http.Request, kind, target 
 	respond(w, 202, t)
 }
 
+func decodeLoginRequest(w http.ResponseWriter, r *http.Request) (bool, bool) {
+	if r.ContentLength == 0 {
+		return false, true
+	}
+	var body struct {
+		Force bool `json:"force"`
+	}
+	if !decode(w, r, &body) {
+		return false, false
+	}
+	return body.Force, true
+}
+
 func (s *Server) startDNSRefresh(w http.ResponseWriter, r *http.Request, automatic bool, kind, target string, params any, work tasks.Work) {
 	if !automatic {
 		s.startTask(w, r, kind, target, params, work)
@@ -50,12 +63,20 @@ func (s *Server) cloudflareAPI(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/cloudflare/status" && r.Method == "GET":
 		respond(w, 200, a.Cloudflare.Status())
 	case r.URL.Path == "/api/cloudflare/login" && r.Method == "POST":
+		force, ok := decodeLoginRequest(w, r)
+		if !ok {
+			return
+		}
+		if a.Accounts.Status(cloudflared.LegacyAccountID).CertificatePresent && !force {
+			errorResponse(w, cloudflared.ErrAuthorizationExists)
+			return
+		}
 		if !a.Cloudflared.Status(r.Context()).Usable {
 			errorResponse(w, cloudflared.ErrUnavailable)
 			return
 		}
-		s.startTask(w, r, "cloudflare.login", "cloudflare", nil, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-			return a.Accounts.Login(ctx, run, cloudflared.LegacyAccountID)
+		s.startTask(w, r, "cloudflare.login", "cloudflare", map[string]bool{"force": force}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return a.Accounts.Login(ctx, run, cloudflared.LegacyAccountID, force)
 		})
 	case strings.HasPrefix(r.URL.Path, "/api/cloudflare/login/") && r.Method == "GET":
 		t, err := a.Tasks.Get(strings.TrimPrefix(r.URL.Path, "/api/cloudflare/login/"))
@@ -462,12 +483,20 @@ func (s *Server) cloudflareAccountsAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 2 && parts[1] == "login" && r.Method == http.MethodPost {
+		force, ok := decodeLoginRequest(w, r)
+		if !ok {
+			return
+		}
+		if registry.Status(id).CertificatePresent && !force {
+			errorResponse(w, cloudflared.ErrAuthorizationExists)
+			return
+		}
 		if !s.App.Cloudflared.Status(r.Context()).Usable {
 			errorResponse(w, cloudflared.ErrUnavailable)
 			return
 		}
-		s.startTask(w, r, "cloudflare.login", "account:"+id, map[string]string{"accountId": id}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
-			return registry.Login(ctx, run, id)
+		s.startTask(w, r, "cloudflare.login", "account:"+id, map[string]any{"accountId": id, "force": force}, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+			return registry.Login(ctx, run, id, force)
 		})
 		return
 	}
