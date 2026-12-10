@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Plus, RefreshCw, Save, Trash2, Upload } from '@lucide/vue'
-import { api } from '../api'
+import { FileCode2, Plus, RefreshCw, Save, Trash2, Upload } from '@lucide/vue'
+import { api, ApiError } from '../api'
 import { presentError } from '../errors'
 import { reportError } from '../feedback'
 import { activeTaskStates } from '../taskFeedback'
 import type { Task } from '../types'
-import type { WorkerBundle, WorkerEditor, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow, WorkerNamespace } from '../appTypes'
+import type { WorkerBundle, WorkerEditor, WorkerModule, WorkerResourceRow, WorkerHistoryDetail, WorkerAssets, WorkerScriptSettings, WorkerTailConsumer, WorkerServiceRow, WorkerDurableObjectRow, WorkerDurableObjectClass, WorkerQueueRow, WorkerNamespace } from '../appTypes'
 import WorkerResourceBindings from './WorkerResourceBindings.vue'
 import WorkerServiceBindings from './WorkerServiceBindings.vue'
 import WorkerQueueBindings from './WorkerQueueBindings.vue'
@@ -20,7 +20,8 @@ import { workerSourceDraft } from '../workerSourceDraft.mjs'
 import { workerVariableDraftError } from '../sourceVariables.mjs'
 import WorkerBundleEditor from './WorkerBundleEditor.vue'
 import WorkerAssetsInput from './WorkerAssetsInput.vue'
-import { encodeBytes, validateBundle } from '../workerBundle.mjs'
+import { encodeBytes, moduleSize, validateBundle } from '../workerBundle.mjs'
+import { workerVersionDraft, type WorkerSourceMapMode } from '../workerVersionDraft.mjs'
 import { createWorkerHistoryDraft, workerCompatibilityError, workerScriptSettingsError, type WorkerBindingRow } from '../workerHistoryDraft.mjs'
 import type { GitHubSelection, SourceBuildReceipt, SourceBuildResult } from '../sourceBuildTypes'
 import SourceBuildAssociation from './SourceBuildAssociation.vue'
@@ -61,6 +62,8 @@ const scriptSettingsPatch = computed(() => {
 const scriptSettingsError = computed(() => workerScriptSettingsError(scriptSettingsPatch.value || {}))
 const bundle = ref<WorkerBundle>({ mainModule: '', modules: [] }), bundleBusy = ref(false)
 const sourceMode = ref<'source' | 'bundle'>('source')
+const fixedVersion = ref(false), versionReadAvailable = ref(false), sourceMapsBusy = ref(false)
+const sourceMapMode = ref<WorkerSourceMapMode>('keep'), sourceMaps = ref<WorkerModule[]>([]), sourceMapInput = ref<HTMLInputElement>()
 const sourceLoading = ref(false)
 let sourceRequest: AbortController | undefined, sourceDisposed = false
 const buildReceipt = ref<SourceBuildReceipt>()
@@ -87,11 +90,18 @@ const assets = ref<WorkerAssets>(), assetsBusy = ref(false), assetsValid = ref(t
 const resourceChanges = computed(()=>resources.value.filter(row=>row.action!=='keep'))
 const fileInput = ref<HTMLInputElement>()
 const task = computed(() => props.tasks.find(item => item.taskId === taskId.value))
-const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value || sourceLoading.value))
+const busy = computed(() => Boolean(props.maintenance || loading.value || submitting.value || pending.value || bundleBusy.value || assetsBusy.value || resourcesBusy.value || sourceLoading.value || sourceMapsBusy.value))
 const changes = computed(() => bindings.value.filter(binding => binding.action !== 'keep'))
 const variablesError = computed(() => workerVariableDraftError(bindings.value))
 const codeChanged = computed(() => !!state.value && (sourceMode.value === 'bundle' ? JSON.stringify(bundle.value) !== originalBundle : source.value !== state.value.source))
-const changed = computed(() => codeChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || serviceChanges.value.length > 0 || queueChanges.value.length > 0 || durableObjectChanges.value.length > 0 || newClasses.value.length > 0 || !!assets.value || compatibilityChanged.value || !!scriptSettingsPatch.value)
+const mapsChanged = computed(() => !!state.value?.versioned && sourceMapMode.value !== 'keep' && JSON.stringify(sourceMapMode.value === 'remove' ? [] : sourceMaps.value) !== JSON.stringify(state.value.sourceMaps || []))
+const versionDraft = computed(() => {
+  if (!state.value) return { payload: {}, error: '' }
+  const currentBundle = sourceMode.value === 'bundle' ? bundle.value : { ...bundle.value, modules: bundle.value.modules.map(file => file.name === bundle.value.mainModule ? { ...file, content: encodeBytes(new TextEncoder().encode(source.value)) } : file) }
+  try { return { payload: workerVersionDraft(state.value, currentBundle, sourceMapMode.value, sourceMaps.value, codeChanged.value), error: '' } }
+  catch (cause) { return { payload: {}, error: presentError(cause) } }
+})
+const changed = computed(() => codeChanged.value || mapsChanged.value || !!buildReceipt.value || changes.value.length > 0 || resourceChanges.value.length > 0 || serviceChanges.value.length > 0 || queueChanges.value.length > 0 || durableObjectChanges.value.length > 0 || newClasses.value.length > 0 || !!assets.value || compatibilityChanged.value || !!scriptSettingsPatch.value)
 const removed = computed(() => changes.value.filter(binding => binding.action === 'delete').map(binding => binding.name))
 const resourceCount = computed(() => extensions.value.length)
 const base = `apps/accounts/${encodeURIComponent(props.accountId)}/workers/${encodeURIComponent(props.workerName)}`
@@ -130,13 +140,17 @@ async function acceptBuild(result: SourceBuildResult, includeServices = false, i
   finally { clearTimeout(timeout); if (sourceRequest === controller) sourceRequest = undefined; sourceLoading.value = false }
 }
 
-async function load() {
+async function load(versioned = fixedVersion.value) {
   if (busy.value) return
   loading.value = true
   error.value = ''
   try {
-    const result = await api<WorkerEditor>(`${base}/edit`)
+    const result = await api<WorkerEditor>(`${base}/edit${versioned ? '?mode=version' : ''}`)
+    if (versioned && result.versioned !== true) throw new Error('服务器未返回固定版本信息，请重新读取')
     state.value = result
+    fixedVersion.value = !!result.versioned
+    versionReadAvailable.value = result.worker.hasModules
+    sourceMapMode.value = 'keep'; sourceMaps.value = []
     buildReceipt.value = undefined
     source.value = result.source
     bundle.value = result.bundle || { mainModule: result.moduleName, modules: [{ name: result.moduleName, type: 'esm', content: encodeBytes(new TextEncoder().encode(result.source)) }] }
@@ -189,6 +203,7 @@ async function load() {
         skipped.value = draft.skipped
       }
       bundle.value = historical.bundle
+      if (result.versioned && historical.version) { sourceMaps.value = historical.version.sourceMaps.map(map => ({ ...map })); sourceMapMode.value = sourceMaps.value.length ? 'replace' : 'remove' }
       sourceMode.value = 'bundle'
       historyVersion.value = historical.entry.versionId || '删除前快照'
     }
@@ -196,8 +211,22 @@ async function load() {
     confirmName.value = ''
     assets.value = undefined; assetsValid.value = true
     requestBody = ''; requestKey = ''
-  } catch (cause) { state.value = undefined; error.value = presentError(cause) }
+  } catch (cause) { state.value = undefined; if (cause instanceof ApiError && cause.code === 'worker_update_conflict') versionReadAvailable.value = true; error.value = presentError(cause) }
   finally { loading.value = false }
+}
+
+async function readSourceMaps(event: Event) {
+  const input = event.target as HTMLInputElement, files = Array.from(input.files || [])
+  input.value = ''
+  if (!files.length || sourceDisposed) return
+  sourceMapsBusy.value = true
+  try {
+    if (files.length + bundle.value.modules.length > 128 || files.reduce((size, file) => size + file.size, 0) > 16 * 1024 * 1024) throw new Error('源码映射超出文件数量或大小限制')
+    const maps = await Promise.all(files.map(async file => ({ name: file.name, type: 'sourcemap', content: encodeBytes(new Uint8Array(await file.arrayBuffer())) })))
+    if (sourceDisposed) return
+    sourceMaps.value = maps; sourceMapMode.value = 'replace'; error.value = ''; mode.value = 'source'
+  } catch (cause) { if (!sourceDisposed) error.value = presentError(cause) }
+  finally { sourceMapsBusy.value = false }
 }
 
 async function loadFile(event: Event) {
@@ -219,15 +248,17 @@ function showInvalid(event: Event) {
   else if (element.closest('.worker-assets-input')) mode.value = 'assets'
   else if (element.closest('.worker-compatibility')) mode.value = 'compatibility'
   else if (element.closest('.worker-runtime-settings')) mode.value = 'runtime'
+  else if (element.closest('.worker-source-maps')) mode.value = 'source'
   else if (element.classList.contains('worker-source')) mode.value = 'source'
 }
 
 async function submit() {
-  if (busy.value || variablesError.value || !resourcesValid.value || !servicesValid.value || !queuesValid.value || !durableObjectsValid.value || !newClassesValid.value || !assetsValid.value || !!compatibilityError.value || !!scriptSettingsError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
+  if (busy.value || versionDraft.value.error || variablesError.value || !resourcesValid.value || !servicesValid.value || !queuesValid.value || !durableObjectsValid.value || !newClassesValid.value || !assetsValid.value || !!compatibilityError.value || !!scriptSettingsError.value || !state.value || !changed.value || confirmName.value !== props.workerName) return
   submitting.value = true
   error.value = ''
   const body = {
     confirmName: confirmName.value, revision: state.value.revision, fingerprint: state.value.fingerprint,
+    ...versionDraft.value.payload,
     ...(codeChanged.value || buildReceipt.value ? sourceMode.value === 'bundle' ? { bundle: bundle.value, sourceBuildId: buildReceipt.value?.buildId } : { source: source.value } : {}),
     bindings: changes.value.map(binding => binding.action === 'delete'
       ? { name: binding.name, action: 'delete' }
@@ -280,14 +311,17 @@ function finish(result: Task) {
 
 watch(task, result => { if (result && !activeTaskStates.includes(result.state)) finish(result) })
 watch(busy, value => emit('busy', value), { immediate: true })
-onMounted(load)
-onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value = ''; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; newClasses.value = []; compatibilityFlags.value = ''; skipped.value = []; requestBody = ''; emit('busy', false) })
+onMounted(() => load())
+onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value = ''; sourceMaps.value = []; bundle.value = {mainModule: '', modules: []}; originalBundle = ''; assets.value = undefined; bindings.value = []; newClasses.value = []; compatibilityFlags.value = ''; skipped.value = []; requestBody = ''; emit('busy', false) })
 </script>
 
 <template>
   <div class="worker-detail-toolbar">
-    <p class="meta">{{ loading ? '正在读取线上代码和配置' : state ? `当前版本 ${state.versionId}` : '尚未读取可编辑配置' }}</p>
-    <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || !!state && changed" @click="load"><RefreshCw :size="18"/></button>
+    <p class="meta">{{ loading ? '正在读取线上代码和配置' : state ? `${state.versioned ? '已部署版本' : '当前版本'} ${state.versionId}` : '尚未读取可编辑配置' }}</p>
+    <div class="row">
+      <button v-if="versionReadAvailable && !state?.versioned" class="quiet" type="button" title="读取当前单版本部署的代码与配置" :disabled="busy || !!state && changed" @click="load(true)"><FileCode2 :size="17"/>读取已部署版本</button>
+      <button class="icon-button quiet" type="button" title="重新读取代码与配置" aria-label="重新读取代码与配置" :disabled="busy || !!state && changed" @click="load()"><RefreshCw :size="18"/></button>
+    </div>
   </div>
   <p v-if="error" class="notice error-notice" role="alert">{{ error }}</p>
   <p v-if="state && historyVersion" class="notice">代码草稿来自历史版本 {{ historyVersion }}；{{ restoreConfig ? '普通变量、服务、队列及 DO 绑定、兼容配置和支持的脚本设置已载入历史值，请核对更改。队列需重新核对当前账号，Secret、其他资源绑定及未支持字段保留当前线上值。' : '变量、Secret、服务、队列及 DO 绑定、资源绑定和其他配置默认使用当前线上值。' }}</p>
@@ -312,6 +346,18 @@ onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value 
       <button type="button" class="quiet" @click="openBundle"><Plus :size="17"/>管理模块文件</button>
       </template>
       <SourceBuildAssociation :receipt="buildReceipt" :disabled="busy" @clear="buildReceipt = undefined"/>
+      <div v-if="state.versioned" class="form-stack worker-source-maps">
+        <label>源码映射<select v-model="sourceMapMode" aria-label="源码映射"><option value="keep">保留现有映射</option><option value="replace">替换映射</option><option value="remove">移除全部映射</option></select></label>
+        <p class="meta">当前 {{ state.sourceMaps?.length || 0 }} 个映射{{ state.sourceMaps?.length ? `：${state.sourceMaps.map(map => map.name).join('、')}` : '' }}</p>
+        <input ref="sourceMapInput" type="file" accept=".map,application/json" multiple hidden @change="readSourceMaps"/>
+        <button type="button" class="quiet" @click="sourceMapInput?.click()"><Upload :size="17"/>选择源码映射</button>
+        <div v-for="(map, index) in sourceMapMode === 'replace' ? sourceMaps : []" :key="index" class="worker-source-map-row">
+          <label>映射相对路径<input v-model="map.name" required maxlength="240" autocomplete="off" spellcheck="false"/></label>
+          <span class="meta">{{ moduleSize(map.content).toLocaleString() }} B</span>
+          <button type="button" class="icon-button quiet danger" :title="`移除 ${map.name}`" :aria-label="`移除源码映射 ${map.name}`" @click="sourceMaps.splice(index, 1)"><Trash2 :size="18"/></button>
+        </div>
+        <p v-if="versionDraft.error" class="meta" role="status">{{ versionDraft.error }}</p>
+      </div>
     </div>
     <div v-show="mode === 'bindings'" class="form-stack">
       <div class="section-title"><h3 class="subsection-title">环境变量与 Secret</h3><button type="button" class="quiet" @click="bindings.push({ name: '', type: 'plain_text', action: 'set', value: '', existing: false })"><Plus :size="17"/>添加</button></div>
@@ -383,8 +429,9 @@ onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value 
     <p v-if="durableObjectChanges.length" class="meta">{{ durableObjectChanges.length }} 项 DO 绑定更改</p>
     <p v-if="newClasses.length" class="meta">{{ newClasses.length }} 个新增 SQLite DO 类</p>
     <p class="meta">{{ codeChanged ? '代码有更改' : '代码保持不变' }} · {{ changes.length }} 项变量更改 · {{ resourceChanges.length }} 项资源绑定更改 · {{ assets ? `${assets.artifact.files.length} 个静态资源` : '静态资源保持不变' }} · {{ compatibilityChanged ? `兼容配置改为 ${compatibility.date}` : `兼容日期 ${state.worker.compatibilityDate}` }} · {{ scriptSettingsPatch ? '包含脚本设置更改' : '脚本设置保持不变' }}</p>
+    <p v-if="versionDraft.error && mode !== 'source'" class="meta" role="status">{{ versionDraft.error }}</p>
     <label>输入完整名称确认立即部署<input v-model="confirmName" required :placeholder="workerName" autocomplete="off" spellcheck="false"/></label>
-    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !!variablesError || !resourcesValid || !servicesValid || !queuesValid || !durableObjectsValid || !newClassesValid || !assetsValid || !!compatibilityError || !!scriptSettingsError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
+    <div class="form-actions"><button class="primary" type="submit" :disabled="busy || !!versionDraft.error || !!variablesError || !resourcesValid || !servicesValid || !queuesValid || !durableObjectsValid || !newClassesValid || !assetsValid || !!compatibilityError || !!scriptSettingsError || !changed || confirmName !== workerName || sourceMode === 'bundle' && !!validateBundle(bundle)"><Save :size="18"/>更新并部署</button></div>
   </fieldset></form>
 </template>
 
@@ -392,6 +439,11 @@ onUnmounted(() => { sourceDisposed = true; sourceRequest?.abort(); source.value 
 .worker-update-binding { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .7fr) minmax(0, .8fr) minmax(0, 1.4fr) 40px; gap: 12px; align-items: end; }
 .worker-update-binding > label { min-width: 0; }
 .worker-detail-toolbar > p { overflow-wrap: anywhere; min-width: 0; }
+.worker-detail-toolbar { flex-wrap: wrap; }
+.worker-detail-toolbar > .row { flex-wrap: wrap; }
+.worker-source-maps .meta { overflow-wrap: anywhere; }
+.worker-source-map-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 40px; align-items: end; gap: 12px; }
+.worker-source-map-row > label { min-width: 0; }
 .worker-runtime-group { display: grid; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .worker-tail-consumer { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) 40px; gap: 12px; align-items: end; }
 .worker-tail-consumer > label { min-width: 0; }

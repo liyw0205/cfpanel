@@ -201,6 +201,7 @@ URI 请求示例：
 | `GET /api/apps/accounts/{id}/worker-services?provider=workers或pages` | 使用当前账号对应服务的有效 Token 完整读取目标 Worker 列表；省略 provider 默认 workers，返回 `{ "items": [...] }`，需登录且禁止缓存；Pages 不借用 Workers 独立 Token，不调用目标业务接口 |
 | `GET /api/apps/accounts/{id}/worker-durable-objects` | 使用当前账号 Workers 有效 Token 完整读取已有 DO 命名空间，返回 `{ "items": [{ "id": "32位ID", "name": "命名空间名称", "class": "ChatRoom", "script": "rooms" }] }`；需登录且禁止缓存，不读写 DO 数据 |
 | `GET /api/apps/accounts/{id}/workers/{name}/edit` | 实时读取已管理 Worker 的完整产物、配置、线上版本和部署 ID，返回 `worker`、入口 `source`、`moduleName`、`bundle`、`bundleSha256`、`versionId`、`deploymentId`、编辑 `fingerprint`、本机 `revision`、源码/设置摘要；不返回绑定 Secret 原值 |
+| `GET /api/apps/accounts/{id}/workers/{name}/edit?mode=version` | 明确读取当前单版本100%部署的固定 ES Module 版本，额外返回 `versioned: true`、`versionNumber` 与 `sourceMaps`；默认接口不自动切换，其他 mode 为 `400 invalid_input` |
 | `GET /api/apps/accounts/{id}/worker-history` | 本机历史索引列表，返回 `{ "items": [{ "name": "worker-name", "count": 1, "latest": {...} }] }`，包括已删除/解除管理的 Worker；按固定账号过滤，不需要云端 Token，需面板登录 |
 | `GET /api/apps/accounts/{id}/workers/{name}/history` | 本机修改/删除前快照，返回 `{ "items": [...], "limit": 10 }`；列表仅含用途、身份、时间、版本/部署、模块数、大小与摘要，不调用 Cloudflare |
 | `GET /api/apps/accounts/{id}/workers/{name}/history/{snapshotId}` | 返回 `entry`、`schema`、`id`、`accountId`、`name`、完整 `bundle` 和可回读 `settings`；删除快照还含 `scriptType`、`deletion`，Cron 快照含真实 `scriptType` 和 `crons` 数组。Secret 绑定仅保留名称和类型，需面板登录 |
@@ -209,7 +210,7 @@ URI 请求示例：
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/refresh` | `{ "automatic": false }`；只读核验近期部署及未决回滚，返回 `202 Task`，不重发回滚 |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/rollback` | `confirmName`、本机 `revision`、最新部署 `fingerprint`、`targetVersionId`、可选 `confirmSecrets`。目标须来自近期部署且不是当前单版本 100% 部署；返回 `202 Task`。首次不得强制，只有此前收到同目标 Secret 不兼容拒绝后才接受 `confirmSecrets: true` |
 | `POST /api/apps/accounts/{id}/workers/{name}/deployments/acknowledge` | `confirmName`、本机 `revision`、最新部署 `fingerprint`；仅接受当前同身份 Worker 的部署，解除未决回滚锁，不调用部署写接口 |
-| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组、可选 `resources` 资源绑定变更数组、`services` 服务绑定变更数组、`queues` 队列生产者绑定变更数组、`compatibility` 兼容配置及 `scriptSettings` 脚本设置；核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
+| `POST /api/apps/accounts/{id}/workers/{name}/update` | `confirmName`、编辑接口的 `fingerprint` 和 `revision`、可选且互斥的 `source`/`bundle`、`bindings` 变量变更数组、可选 `resources` 资源绑定变更数组、`services` 服务绑定变更数组、`queues` 队列生产者绑定变更数组、`compatibility` 兼容配置及 `scriptSettings` 脚本设置；固定模式另传 `baseVersionId` 与可选 `sourceMaps`，核对后上传并验证，返回 `202 Task`，kind 为 `apps.worker.update` |
 | `POST /api/apps/accounts/{id}/workers/{name}/refresh` | `{ "automatic": false }`；重新读取脚本列表和 Worker 设置，返回 `202 Task` |
 | `POST /api/apps/accounts/{id}/workers/{name}/adopt` | `{ "confirmName": "worker-name", "fingerprint": "..." }`；完整名称和最新配置指纹核验通过后，仅保存本机接管记录，返回 `202 Task`，不修改 Cloudflare 资源 |
 | `POST /api/apps/accounts/{id}/workers/{name}/forget` | `{ "confirmName": "worker-name", "revision": 1 }`；解除本机管理，保留远端资源，返回 `202 Task`；待核验记录须先明确接管，或经完整远端列表确认不存在 |
@@ -294,13 +295,19 @@ Durable Objects 新建绑定使用 `{ "name": "ROOM", "type": "durable_object_na
 
 详情绑定新增 `jurisdiction` 和 `resourceEditable`；可编辑资源仍需通过资源接口选择，并在提交前重新验证元数据。D1 `database_id` 与旧 `id` 兼容核验，R2 默认区域与显式受限区域分别核对。提交只改变 Worker 绑定，不创建/删除资源或操作数据；未知结果沿用只读核验。现有未修改绑定按名称继承，不要求额外资源读取权限。
 
-编辑和更新要求最近上传版本正以 100% 流量部署；草稿、分流或不支持的代码/设置返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。
+默认编辑和更新要求最近上传版本正以 100% 流量部署；可明确选择下述固定部署版本模式，不依赖未部署的较新版本。分流或不支持的代码/设置仍返回冲突或不可编辑错误。更新前持久化 `record.update`，包含修改前云端版本引用、预期摘要及是否收到上传成功响应；不保存代码或 Secret。成功需确认新线上版本、代码及设置，返回 `sourceVerified`、`settingsVerified` 和 `versionId`。失败后的刷新只读核验；未知结果禁止重放，涉及不可读绑定且未收到成功响应时须明确接受当前配置。前置检查不是 Cloudflare 原子条件写入，不保证排除其他控制台在提交瞬间的并发修改。
+
+固定模式先调用 `edit?mode=version`，更新时提交该响应的完整 UUID `baseVersionId`、`fingerprint` 和 `revision`；不接受 latest、前缀或其他版本代替。`sourceMaps` 为 `{name,type:"sourcemap",content}` 数组，content 使用 Base64；省略或 null 保留当前映射，`[]` 明确移除全部映射，非空数组完整替换。修改代码且已有映射时必须提供该字段，不能隐式保留；仅提供映射也可更新，无需重发 source/bundle。映射必须是 UTF-8 JSON 对象，路径不得与模块重复或发生文件/目录冲突，模块与映射共享128个文件和16 MiB限制。
+
+固定更新使用指定版本继承的JSON上传与分阶段独立 `script-settings` 写入。持久意图使用Config49 / Worker26，在 `record.update.version` 保存指定基线、明确上传ID/版本号/时间、产物/运行设置/独立设置摘要及设置提交阶段，不保存源码、Secret或设置patch原值。必须精确回读指定上传版本及单版本100%部署，必要设置核验通过才ready；未知上传或设置结果只读恢复，刷新不重放任何云写入。已有Assets而未提供完整替换产物时写前拒绝，尚不承诺旧Assets无损保留、完整非版本化设置或域名路由组合恢复。
+
+固定版本更新前保存 `schema: 4` / `purpose: version` 本地快照；明确下载的ZIP包含 `sourcemaps/`、`version-metadata.json`、`script-settings.json` 和相应manifest字段，普通历史JSON不返回完整私有基线。旧schema1-3仍可读取。前端载入schema4历史草稿时，在主动固定模式下同时载入其映射；不会自动部署或恢复未知Secret、资产文件和域名路由。
 
 代码/变量/资源绑定更新还会先独立保存完整模块和可回读配置快照，保存失败不写远端。`history` 列表按新到旧返回，`id` 等于关联更新任务 ID；条目包含 `accountId`、`name`、`createdAt`、`versionId`、`deploymentId`、`fingerprint`、`bundleSha256`、`settingsSha256`、`moduleCount`、`hasAssets`、存储 JSON 的 `size` 和 `sha256`。该 SHA256 校验本机原始快照 JSON，不是导出 ZIP 的摘要。历史记录表示修改前状态，不等同任务成功。更新成功结果新增 `snapshotId`。
 
 历史详情含源码和普通/JSON 等可回读配置，仅 `secret_text`/`secret_key` 绑定移除原值；不得放入任务/SSE或浏览器持久缓存。ZIP 含模块类型/入口清单和配置，不包含 Secret 原值、静态资产文件或资源数据；删除快照另外包含关联预览。删除条目 `purpose: delete`、versionId/deploymentId 为空，document schema 2，`scriptType: modules/service_worker` 明确保留原脚本格式，不转换原始 Service Worker。快照独立于配置 ZIP 备份，按固定账号身份和 Worker 名称合并保留最近 10 份。恢复 ES Module 历史代码使用现有 `/edit` + `/update`：重新取得当前 revision/fingerprint，将历史 bundle 作为草稿并明确确认。默认不恢复配置；用户可选择同时载入历史普通变量、服务绑定、兼容配置及支持的脚本设置，按名称生成普通变量与服务绑定的新增、替换和删除项，类型冲突保留当前值并提示。Secret、资源绑定、JSON、未支持的非版本化设置及域名路由不自动修改。文件损坏返回 `422 worker_history`，已轮换快照返回 `404 not_found`。
 
-云端原生回滚使用 `POST /accounts/{account_id}/workers/scripts/{name}/deployments`，单目标版本、100% 流量及 `strategy: percentage`。成功结果含 `deploymentVerified: true`、`versionId`、`deploymentId`；未知结果为 `partial` / `verifyRequired: true`，`record.rollback.status: unknown`。明确拒绝为 `rejected`；代码 10220 单独返回 `requiresSecretsConfirmation: true`，不回显上游错误文本。刷新只按固定 Worker Tag、新部署 ID 和目标 100% 流量核验，接收过部署 ID 时必须匹配该 ID；不同身份同名应用不自动认领。回滚意图需要 config schema 24 / Worker record 10，ZIP 恢复不重放写云端。任务为 `apps.worker.deployments.*`，归应用日志。回滚不恢复资源数据、域名路由或非版本化设置；当前部署不同于最新上传版本时，`/edit` 保持拒绝有损继承。
+云端原生回滚使用 `POST /accounts/{account_id}/workers/scripts/{name}/deployments`，单目标版本、100% 流量及 `strategy: percentage`。成功结果含 `deploymentVerified: true`、`versionId`、`deploymentId`；未知结果为 `partial` / `verifyRequired: true`，`record.rollback.status: unknown`。明确拒绝为 `rejected`；代码 10220 单独返回 `requiresSecretsConfirmation: true`，不回显上游错误文本。刷新只按固定 Worker Tag、新部署 ID 和目标 100% 流量核验，接收过部署 ID 时必须匹配该 ID；不同身份同名应用不自动认领。回滚意图需要 config schema 24 / Worker record 10，ZIP 恢复不重放写云端。任务为 `apps.worker.deployments.*`，归应用日志。回滚不恢复资源数据、域名路由或非版本化设置；当前部署不同于最新上传版本时，默认 `/edit` 保持拒绝有损继承，需主动使用 `mode=version`。
 
 路由缓存返回所选区域全部路由，每条包含 `id`、`pattern`、`script`、`fingerprint`、`editable`；其他 Worker、空 script 排除规则及未知扩展设置不可修改。Route API 使用区域级 Workers Routes 权限，区域归属校验需 Zone Read；不会写 DNS。workers.dev 的 `dev` 返回 `enabled`、`previews_enabled`、`fingerprint` 和可选 `hostname`/`addressError`，只需 Workers Scripts 权限；账号地址不可读不会将访问状态误报为关闭。设置开关不代表 Worker 的总启停。
 
