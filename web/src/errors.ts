@@ -102,6 +102,14 @@ const diagnostics: Record<string, string> = {
 }
 
 export function errorMessage(message: string, code = ''): string {
+  if (!code && message.startsWith('cloudflared command failed; verify account permissions and CLI compatibility (')) {
+    const reason = message.split('\n', 1)[0]
+    if (reason.endsWith('(permission)')) return 'Cloudflare 拒绝此操作，请检查 Token 权限和账号范围；详情见日志。'
+    if (reason.endsWith('(network)')) return '无法连接 Cloudflare，请检查网络；详情见日志。'
+    if (reason.endsWith('(conflict)')) return '远端资源存在冲突，请核对隧道或域名状态；详情见日志。'
+    if (reason.endsWith('(rate_limit)')) return 'Cloudflare 请求过于频繁，请稍后重试；详情见日志。'
+    return messages.upstream_failed
+  }
   const known = diagnostics[message]
   if (code && messages[code]) {
     if (['invalid_input', 'cloudflare_not_ready', 'task_conflict'].includes(code) && known) return known

@@ -1173,27 +1173,66 @@ func (s *Server) tunnelSnapshotData() map[string]any {
 	return map[string]any{"items": s.App.Tunnels.List(), "checkedAt": checkedAt, "stale": stale, "error": strings.Join(refreshErrors, "; "), "dnsError": strings.Join(dnsErrors, "; ")}
 }
 
+type remoteRefreshState struct {
+	after      time.Time
+	checkedAt  time.Time
+	retryDelay time.Duration
+}
+
+// The caller holds remoteRefreshMu; cooldowns belong to accounts, not the panel.
+func (s *Server) nextRemoteRefresh(now time.Time) (*cloudflared.Account, string, time.Duration) {
+	var selected *cloudflared.Account
+	selectedID := ""
+	var selectedAt time.Time
+	delay := time.Minute
+	for _, entry := range s.App.Accounts.All() {
+		status := s.App.Accounts.Status(entry.ID)
+		if !status.CertificatePresent || status.State == "invalid" {
+			continue
+		}
+		snapshot := entry.Account.Snapshot()
+		state := s.remoteRefreshStates[entry.ID]
+		if snapshot.CheckedAt.After(state.checkedAt) {
+			delete(s.remoteRefreshStates, entry.ID)
+			state = remoteRefreshState{}
+		}
+		due := snapshot.CheckedAt.Add(time.Minute)
+		if snapshot.Stale && (snapshot.Error != "" || snapshot.CheckedAt.IsZero()) {
+			due = now
+		}
+		if state.after.After(due) {
+			due = state.after
+		}
+		if due.After(now) || !snapshot.Stale {
+			if wait := due.Sub(now); wait > 0 && wait < delay {
+				delay = wait
+			}
+			continue
+		}
+		if selected == nil || snapshot.CheckedAt.Before(selectedAt) {
+			selected, selectedID, selectedAt = entry.Account, entry.ID, snapshot.CheckedAt
+		}
+	}
+	return selected, selectedID, delay
+}
+
 func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) {
 	s.remoteRefreshMu.Lock()
 	defer s.remoteRefreshMu.Unlock()
 	skip := func(delay time.Duration) {
 		respond(w, 200, map[string]any{"retryAfterSeconds": max(1, int(delay.Seconds())+1)})
 	}
-	if delay := time.Until(s.remoteRefreshAfter); delay > 0 {
-		skip(delay)
-		return
-	}
-	var selected *cloudflared.Account
-	selectedID := ""
-	for _, entry := range s.App.Accounts.All() {
-		status := entry.Account.Status()
-		if status.CertificatePresent && status.State != "invalid" && entry.Account.Snapshot().Stale {
-			selected, selectedID = entry.Account, entry.ID
-			break
+	if s.remoteRefreshTaskID != "" {
+		task, err := s.App.Tasks.Get(s.remoteRefreshTaskID)
+		if err == nil && (task.State == "queued" || task.State == "running" || task.State == "waiting_user" || task.State == "cancelling") {
+			skip(time.Second)
+			return
 		}
+		s.remoteRefreshTaskID = ""
 	}
+	selected, selectedID, delay := s.nextRemoteRefresh(time.Now())
 	if selected == nil {
-		skip(time.Minute)
+		skip(delay)
 		return
 	}
 	if !s.App.Cloudflared.Status(r.Context()).Usable {
@@ -1204,6 +1243,9 @@ func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) 
 	if selectedID == cloudflared.LegacyAccountID {
 		target = "cloudflare"
 	}
+	if s.remoteRefreshStates == nil {
+		s.remoteRefreshStates = map[string]remoteRefreshState{}
+	}
 	task, err := s.App.Tasks.StartAutomatic("cloudflare.refresh", target, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 		err := run.Phase("reading_remote_tunnels", true)
 		var snapshot cloudflared.RemoteSnapshot
@@ -1211,16 +1253,21 @@ func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) 
 			snapshot, err = selected.Refresh(ctx)
 		}
 		s.remoteRefreshMu.Lock()
+		state := s.remoteRefreshStates[selectedID]
 		if err == nil {
-			s.remoteRetryDelay = time.Minute
+			state.retryDelay = time.Minute
 		} else {
-			s.remoteRetryDelay = min(max(s.remoteRetryDelay, time.Minute)*2, 5*time.Minute)
+			state.retryDelay = min(max(state.retryDelay, time.Minute)*2, 5*time.Minute)
 		}
-		s.remoteRefreshAfter = time.Now().Add(s.remoteRetryDelay)
+		state.after, state.checkedAt = time.Now().Add(state.retryDelay), selected.Snapshot().CheckedAt
+		s.remoteRefreshStates[selectedID] = state
 		s.remoteRefreshMu.Unlock()
 		return map[string]any{"accountId": selectedID, "count": len(snapshot.Items), "readOnly": true}, err
 	})
 	if errors.Is(err, tasks.ErrBusy) {
+		state := s.remoteRefreshStates[selectedID]
+		state.after, state.checkedAt = time.Now().Add(10*time.Second), selected.Snapshot().CheckedAt
+		s.remoteRefreshStates[selectedID] = state
 		skip(10 * time.Second)
 		return
 	}
@@ -1228,8 +1275,8 @@ func (s *Server) automaticRemoteRefresh(w http.ResponseWriter, r *http.Request) 
 		errorResponse(w, err)
 		return
 	}
-	s.remoteRefreshAfter = time.Now().Add(time.Minute)
-	respond(w, 202, map[string]any{"task": task, "retryAfterSeconds": 60})
+	s.remoteRefreshTaskID = task.ID
+	respond(w, 202, map[string]any{"task": task, "retryAfterSeconds": 2})
 }
 
 func (s *Server) tunnelLogEvents(w http.ResponseWriter, r *http.Request, id string) {

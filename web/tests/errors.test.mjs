@@ -26,3 +26,13 @@ test('network and abort failures do not claim invalid authorization', () => {
   assert.match(presentError(new DOMException('aborted', 'AbortError')), /超时/);
   assert.match(presentError(new Error('opaque failure')), /核对当前状态/);
 });
+
+test('cloudflared task diagnostics use concise hints without rendering raw output', () => {
+  const prefix = 'cloudflared command failed; verify account permissions and CLI compatibility';
+  for (const [reason, hint] of [['permission', /Token 权限/], ['network', /检查网络/], ['conflict', /资源存在冲突/], ['rate_limit', /请求过于频繁/], ['command', /远端操作未完成/]]) {
+    const message = errorMessage(`${prefix} (${reason})\nraw fixture diagnostic`);
+    assert.match(message, hint);
+    assert.doesNotMatch(message, /raw fixture|授权失效|证书无效/);
+  }
+  assert.match(errorMessage(`${prefix} (permission)\nraw fixture diagnostic`, 'upstream_failed'), /远端操作未完成/);
+});

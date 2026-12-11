@@ -66,10 +66,11 @@ const knownRemoteTunnels = computed(() => tunnelSnapshot.value?.items.filter(ite
 const remoteConnections = computed(() => knownRemoteTunnels.value.reduce((total, item) => total + item.connections, 0))
 const remoteStatsKnown = computed(() => !!tunnelSnapshot.value?.checkedAt && !tunnelSnapshot.value.checkedAt.startsWith('0001'))
 const anyAccountAuthorized = computed(() => accountProfiles.value.some(account => account.state === 'authorized'))
+const anyAccountRefreshable = computed(() => accountProfiles.value.some(account => account.certificatePresent && account.state !== 'invalid'))
 const accountBusy = computed(() => backupBusy.value || running.value.some(task => ['cloudflare.login', 'cloudflare.import', 'cloudflare.clear', 'cloudflare.refresh', 'cloudflare.dns', 'tunnel.create', 'tunnel.create.recover', 'tunnel.configure', 'tunnel.ingress.validate', 'tunnel.ingress.import.preview', 'tunnel.delete', 'tunnel.cleanup', 'tunnel.dns', 'tunnel.credentials', 'tunnel.migrate'].includes(task.kind)))
 const remoteRequestPending = ref(false)
 const remoteRefreshing = computed(() => remoteRequestPending.value || running.value.some(task => task.kind === 'cloudflare.refresh'))
-const remoteNotice = computed(() => remoteRefreshing.value ? '正在刷新远端状态' : tunnelSnapshot.value?.error ? '远端状态暂未更新，显示上次结果' : cloudflare.value?.certificatePresent ? '等待刷新远端状态' : '授权后读取远端状态')
+const remoteNotice = computed(() => remoteRefreshing.value ? '正在刷新远端状态' : tunnelSnapshot.value?.error ? '远端状态暂未更新，显示上次结果' : anyAccountRefreshable.value ? '等待刷新远端状态' : '授权后读取远端状态')
 const createBlocked = computed(() => busy.value || binaryBusy.value || accountBusy.value || !binary.value?.usable || !anyAccountAuthorized.value)
 const authorizationLabels: Record<string, string> = { missing: '未授权', invalid: '证书无效', unverified: '待验证', authorized: '已授权', unknown: '状态未知' }
 let events: EventSource | undefined
@@ -187,7 +188,7 @@ function taskChanged(task?: Task, acceptedMessage?: string) {
 }
 async function refreshRemoteWhenNeeded() {
   if (state.value !== 'ready' || !events || document.visibilityState !== 'visible' || !['overview', 'tunnels', 'cloudflare'].includes(page.value) ||
-      !tunnelSnapshot.value?.stale || !cloudflare.value?.certificatePresent || cloudflare.value.state === 'invalid' || !binary.value?.usable ||
+      !tunnelSnapshot.value?.stale || !anyAccountRefreshable.value || !binary.value?.usable ||
       busy.value || accountBusy.value || binaryBusy.value || remoteRequestPending.value || Date.now() < nextRemoteRefreshAt) return
   const epoch = sessionEpoch, controller = new AbortController()
   remoteAbort = controller; remoteRequestPending.value = true; nextRemoteRefreshAt = Date.now() + 60000
@@ -195,12 +196,12 @@ async function refreshRemoteWhenNeeded() {
   try {
     const result = await api<{ task?: Task; retryAfterSeconds: number }>('tunnels/refresh/automatic', 'POST', undefined, undefined, controller.signal)
     if (epoch !== sessionEpoch) return
-    nextRemoteRefreshAt = Date.now() + Math.max(10, Math.min(300, result.retryAfterSeconds || 60)) * 1000
+    nextRemoteRefreshAt = Date.now() + Math.max(1, Math.min(300, result.retryAfterSeconds || 60)) * 1000
     if (result.task) acceptTask(result.task)
   } catch { /* Retry silently; the task log and cached snapshot retain remote errors. */ }
   finally { clearTimeout(timeout); if (remoteAbort === controller) { remoteAbort = undefined; remoteRequestPending.value = false } }
 }
-watch([state, page, tunnelSnapshot, cloudflare, () => binary.value?.usable, accountBusy, binaryBusy], refreshRemoteWhenNeeded)
+watch([state, page, tunnelSnapshot, anyAccountRefreshable, () => binary.value?.usable, accountBusy, binaryBusy], refreshRemoteWhenNeeded)
 async function initialize() {
   taskFeedback.reset(); state.value = 'loading'; authError.value = ''
   try {

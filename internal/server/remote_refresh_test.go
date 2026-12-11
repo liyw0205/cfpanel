@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -96,7 +99,7 @@ func TestAutomaticRemoteRefreshIsReadOnlySingleFlightAndBacksOff(t *testing.T) {
 		t.Fatal("automatic marker not persisted", err)
 	}
 	s.remoteRefreshMu.Lock()
-	s.remoteRefreshAfter = time.Time{}
+	s.remoteRefreshStates = map[string]remoteRefreshState{}
 	s.remoteRefreshMu.Unlock()
 	if w := call(s, "POST", path, "", cookie, csrf, ""); w.Code != 200 || calls.Load() != 1 {
 		t.Fatal("fresh cache refreshed again")
@@ -112,7 +115,9 @@ func TestAutomaticRemoteRefreshIsReadOnlySingleFlightAndBacksOff(t *testing.T) {
 	}
 	for _, delay := range []time.Duration{2 * time.Minute, 4 * time.Minute, 5 * time.Minute} {
 		s.remoteRefreshMu.Lock()
-		s.remoteRefreshAfter = time.Time{}
+		state := s.remoteRefreshStates[cloudflared.LegacyAccountID]
+		state.after = time.Time{}
+		s.remoteRefreshStates[cloudflared.LegacyAccountID] = state
 		s.remoteRefreshMu.Unlock()
 		w := call(s, "POST", path, "", cookie, csrf, "")
 		var result struct {
@@ -125,7 +130,7 @@ func TestAutomaticRemoteRefreshIsReadOnlySingleFlightAndBacksOff(t *testing.T) {
 			t.Fatalf("failure reported success: %+v", task)
 		}
 		s.remoteRefreshMu.Lock()
-		got := s.remoteRetryDelay
+		got := s.remoteRefreshStates[cloudflared.LegacyAccountID].retryDelay
 		s.remoteRefreshMu.Unlock()
 		if got != delay {
 			t.Fatalf("retry delay %s, want %s", got, delay)
@@ -144,7 +149,7 @@ func TestAutomaticRemoteRefreshIsReadOnlySingleFlightAndBacksOff(t *testing.T) {
 	}
 
 	s.remoteRefreshMu.Lock()
-	s.remoteRefreshAfter = time.Time{}
+	s.remoteRefreshStates = map[string]remoteRefreshState{}
 	s.remoteRefreshMu.Unlock()
 	started := make(chan struct{})
 	blocker, err := a.Tasks.Start("cloudflared.install", "cloudflared", "", nil, func(ctx context.Context, _ *tasks.Run) (map[string]any, error) {
@@ -161,5 +166,151 @@ func TestAutomaticRemoteRefreshIsReadOnlySingleFlightAndBacksOff(t *testing.T) {
 	}
 	if err := a.Tasks.Cancel(blocker.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAutomaticRemoteRefreshDoesNotStarveOtherAccounts(t *testing.T) {
+	a, s, cookie, csrf := testServerMode(t, false)
+	if err := a.Store.Write("bin/cloudflared", []byte("fixture")); err != nil {
+		t.Fatal(err)
+	}
+	a.Cloudflared.Inspect = func(context.Context, string) (string, cloudflared.Capabilities, error) {
+		return "2026.12.0", cloudflared.Capabilities{JSON: true, Login: true, NoAutoUpdate: true}, nil
+	}
+	a.Cloudflared.Invalidate()
+	oldest := time.Now().Add(-2 * time.Hour)
+	var profileIDs []string
+	var calls [2]atomic.Int32
+	for i, name := range []string{"Failing account", "Healthy account"} {
+		profile, err := a.Accounts.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity := strings.Repeat(string(rune('a'+i)), 32)
+		if err := a.Accounts.SetIdentity(profile.ID, identity); err != nil {
+			t.Fatal(err)
+		}
+		cert, err := cloudflared.NewTokenOriginCert(identity, strings.Repeat("c", 32), "fixture-token")
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := "cloudflare/accounts/" + profile.ID
+		if err := a.Store.Write(root+"/cert.pem", cert); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Store.WriteJSON(root+"/remote.json", cloudflared.RemoteSnapshot{Items: []cloudflared.RemoteTunnel{{ID: tunnelID, Name: "cached", Connections: 2, RemoteState: "connected"}}, CheckedAt: oldest.Add(time.Duration(i) * time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+		account := a.Accounts.Account(profile.ID)
+		if err := account.ReloadSnapshot(); err != nil {
+			t.Fatal(err)
+		}
+		account.Execute = func(_ context.Context, _, _ string, args []string, _ func(string)) ([]byte, error) {
+			calls[i].Add(1)
+			if args[len(args)-3] != "list" {
+				t.Error("automatic refresh issued a mutation")
+			}
+			if i == 0 {
+				return nil, &cloudflared.CommandError{Reason: "permission", Diagnostic: "API error [10000]: Authentication error"}
+			}
+			return []byte("[]"), nil
+		}
+		profileIDs = append(profileIDs, profile.ID)
+	}
+	start := func() tasks.Task {
+		t.Helper()
+		w := call(s, http.MethodPost, "/api/tunnels/refresh/automatic", "", cookie, csrf, "")
+		var body struct {
+			Task tasks.Task `json:"task"`
+		}
+		if w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatalf("automatic refresh: %d %s", w.Code, w.Body)
+		}
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+			task, err := a.Tasks.Get(body.Task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if task.State == "succeeded" || task.State == "failed" {
+				return task
+			}
+			time.Sleep(time.Millisecond)
+		}
+		t.Fatal("automatic refresh did not finish")
+		return tasks.Task{}
+	}
+	failed := start()
+	if failed.TargetID != "account:"+profileIDs[0] || failed.State != "failed" {
+		t.Fatalf("did not select the oldest snapshot: %+v", failed)
+	}
+	// A terminal task ID releases single-flight for the next account.
+	s.remoteRefreshMu.Lock()
+	s.remoteRefreshTaskID = failed.ID
+	s.remoteRefreshMu.Unlock()
+	healthy := start()
+	if healthy.TargetID != "account:"+profileIDs[1] || healthy.State != "succeeded" || calls[0].Load() != 1 || calls[1].Load() != 1 {
+		t.Fatalf("one failed account blocked a healthy account: %+v", healthy)
+	}
+	w := call(s, "POST", "/api/tunnels/refresh/automatic", "", cookie, csrf, "")
+	if w.Code != 200 || calls[0].Load() != 1 || calls[1].Load() != 1 {
+		t.Fatal("cooldown or fresh-cache protection was bypassed")
+	}
+	var persisted tasks.Task
+	if err := a.Store.ReadJSON("tasks/"+failed.ID+".json", &persisted); err != nil || !strings.Contains(persisted.Error, "[10000]") {
+		t.Fatalf("failed diagnostic missing from task log: %+v %v", persisted, err)
+	}
+	if got := a.Accounts.Account(profileIDs[0]).Snapshot(); len(got.Items) != 1 || got.Items[0].Connections != 2 {
+		t.Fatal("failure discarded the previous snapshot")
+	}
+	// A newly verified credential/cache must not inherit an old failed cooldown.
+	account := a.Accounts.Account(profileIDs[0])
+	if _, err := account.Refresh(context.Background()); err == nil {
+		t.Fatal("fixture unexpectedly stopped failing")
+	}
+	s.remoteRefreshMu.Lock()
+	state := s.remoteRefreshStates[profileIDs[0]]
+	state.after = time.Now().Add(5 * time.Minute)
+	state.checkedAt = oldest.Add(-time.Minute)
+	s.remoteRefreshStates[profileIDs[0]] = state
+	selected, id, _ := s.nextRemoteRefresh(time.Now())
+	s.remoteRefreshMu.Unlock()
+	if selected != account || id != profileIDs[0] {
+		t.Fatal("newer authorization/cache was blocked by a stale cooldown")
+	}
+}
+
+func TestAutomaticRemoteRefreshReleasesCancelledTaskID(t *testing.T) {
+	a, s, cookie, csrf := testServerMode(t, false)
+	task, err := a.Tasks.StartAutomatic("cloudflare.refresh", "cloudflare", func(context.Context, *tasks.Run) (map[string]any, error) {
+		return nil, context.Canceled
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); ; {
+		current, err := a.Tasks.Get(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.State == "cancelled" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fixture did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	s.remoteRefreshTaskID = task.ID
+	w := call(s, "POST", "/api/tunnels/refresh/automatic", "", cookie, csrf, "")
+	if w.Code != 200 || s.remoteRefreshTaskID != "" || len(a.Tasks.List()) != 1 {
+		t.Fatal("finished task without scheduler callback retained single-flight")
+	}
+}
+
+func TestCommandDiagnosticsStayInTaskLogsNotHTTPResponses(t *testing.T) {
+	w := httptest.NewRecorder()
+	errorResponse(w, &cloudflared.CommandError{Reason: "permission", Diagnostic: "API error [10000]: Authentication error"})
+	if w.Code != 502 || strings.Contains(w.Body.String(), "10000") || !strings.Contains(w.Body.String(), "upstream_failed") {
+		t.Fatalf("HTTP response exposed CLI diagnostics: %d %s", w.Code, w.Body)
 	}
 }

@@ -15,6 +15,11 @@ func TestExecuteHelper(t *testing.T) {
 	if !slices.Contains(os.Args, "cfpanel-command-fixture") {
 		return
 	}
+	if slices.Contains(os.Args, "fail") {
+		fmt.Fprintln(os.Stdout, "stdout fixture")
+		fmt.Fprintln(os.Stderr, "API error [10000]: Authentication error; Authorization: Bearer fixture-private-token")
+		os.Exit(1)
+	}
 	if slices.Contains(os.Args, "sleep") {
 		time.Sleep(time.Second)
 	}

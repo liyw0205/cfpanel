@@ -38,10 +38,10 @@ type Server struct {
 	mux              *http.ServeMux
 	legacyManagement bool
 
-	remoteRefreshMu    sync.Mutex
-	remoteRefreshAfter time.Time
-	remoteRetryDelay   time.Duration
-	resourceContentMu  sync.Mutex
+	remoteRefreshMu     sync.Mutex
+	remoteRefreshTaskID string
+	remoteRefreshStates map[string]remoteRefreshState
+	resourceContentMu   sync.Mutex
 }
 
 func New(a *app.App, assets fs.FS) *Server {
@@ -310,7 +310,7 @@ func errorResponse(w http.ResponseWriter, err error) {
 	case errors.Is(err, tunnel.ErrNotManaged), errors.Is(err, tunnel.ErrNotReady):
 		status, code, message = 422, "tunnel_not_ready", err.Error()
 	case errors.Is(err, cloudflared.ErrCommand):
-		status, code, message = 502, "upstream_failed", err.Error()
+		status, code, message = 502, "upstream_failed", cloudflared.ErrCommand.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		status, code, message = 504, "upstream_timeout", "operation timed out"
 	}

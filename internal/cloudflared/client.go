@@ -68,7 +68,7 @@ func Execute(ctx context.Context, binary, home string, args []string, line func(
 		return nil, ctx.Err()
 	}
 	if err != nil {
-		return nil, ErrCommand
+		return nil, commandFailure(stderr.buffer.String(), args)
 	}
 	return out.buffer.Bytes(), nil
 }
