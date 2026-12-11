@@ -177,6 +177,7 @@ func Open(dir, version string) (a *App, err error) {
 	a.Tunnels.SetAccountRegistry(a.Accounts)
 	a.Tunnels.SetIngressSchemaUpgrade(a.UpgradeIngressSchema)
 	a.Tunnels.SetOriginSchemaUpgrade(func() error { return a.upgradeSchema(54) })
+	a.Tunnels.SetMaintenanceSchemaUpgrade(func() error { return a.upgradeSchema(55) })
 	cf.RequiresIngress = a.Tunnels.HasIngressRouting
 	cf.SwitchRuntime = a.Tunnels.SwitchBinary
 	cf.BeforeInstall = func() error {

@@ -25,7 +25,7 @@ import (
 	"github.com/liyw0205/cfpanel/web"
 )
 
-var version = "v0.77.0"
+var version = "v0.78.0"
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -202,6 +202,10 @@ func serve(dir string) (err error) {
 		}
 		_ = a.Close()
 	}()
+	monitorCtx, stopMonitoring := context.WithCancel(context.Background())
+	monitorDone := make(chan struct{})
+	go func() { defer close(monitorDone); a.Tunnels.Monitor(monitorCtx) }()
+	defer func() { stopMonitoring(); <-monitorDone }()
 	cfg := a.Config()
 	listener, err := net.Listen("tcp", cfg.Server.Address())
 	if err != nil {

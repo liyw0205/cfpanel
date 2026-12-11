@@ -794,6 +794,9 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) > 0 && cloudflared.ValidUUID(parts[0]) {
 		id := parts[0]
+		if s.tunnelMaintenanceAPI(w, r, parts) {
+			return
+		}
 		if len(parts) == 2 && parts[1] == "diagnose" && r.Method == http.MethodPost {
 			var body struct {
 				Revision int64  `json:"revision"`
@@ -1176,6 +1179,7 @@ func (s *Server) tunnelSnapshotData() map[string]any {
 		profile, _ := s.App.Accounts.Profile(entry.ID)
 		status := entry.Account.Status()
 		snapshot := entry.Account.Snapshot()
+		s.App.Tunnels.ObserveRemoteSnapshot(entry.ID, snapshot)
 		if status.CertificatePresent {
 			stale = stale || snapshot.Stale
 			if snapshot.CheckedAt.After(checkedAt) {
@@ -1189,7 +1193,7 @@ func (s *Server) tunnelSnapshotData() map[string]any {
 			dnsErrors = append(dnsErrors, profile.Name+": "+message)
 		}
 	}
-	return map[string]any{"items": s.App.Tunnels.List(), "checkedAt": checkedAt, "stale": stale, "error": strings.Join(refreshErrors, "; "), "dnsError": strings.Join(dnsErrors, "; ")}
+	return map[string]any{"items": s.App.Tunnels.List(), "checkedAt": checkedAt, "stale": stale, "error": strings.Join(refreshErrors, "; "), "dnsError": strings.Join(dnsErrors, "; "), "events": s.App.Tunnels.TunnelEvents()}
 }
 
 type remoteRefreshState struct {

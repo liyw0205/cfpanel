@@ -33,6 +33,9 @@ func (m *Manager) WithConfigurationRestore(ctx context.Context, apply func() err
 		if m.runtime.Active(entry.Name()) {
 			return ErrRestoreBusy
 		}
+		if intent, err := m.remoteIntent(entry.Name()); err != nil || intent != nil {
+			return ErrRestoreBusy
+		}
 		if _, err := readState(m.store, entry.Name()); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return ErrRestoreBusy
 		}
@@ -137,6 +140,14 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 	}
 	result["cloudflare/accounts/registry.json"] = registry
 	count := 0
+	for name, data := range files {
+		if strings.HasPrefix(name, "tunnels/") && strings.HasSuffix(name, "/history.json") {
+			id := strings.TrimSuffix(strings.TrimPrefix(name, "tunnels/"), "/history.json")
+			if _, err := ParseConfigurationHistory(data, id); err != nil || files["tunnels/"+id+"/state.json"] == nil {
+				return nil, ErrInvalidInput
+			}
+		}
+	}
 	for name, b := range files {
 		if !strings.HasPrefix(name, "tunnels/") || !strings.HasSuffix(name, "/state.json") {
 			continue
@@ -157,6 +168,9 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 		state.AccountID = accountID
 		var routing Routing
 		if state.Ownership == "managed" {
+			if state.ConfigSource != "" && state.ConfigSource != "local" && state.ConfigSource != "cloudflare" {
+				return nil, ErrInvalidInput
+			}
 			if !validProtocol(state.Protocol) {
 				return nil, ErrInvalidInput
 			}
@@ -166,7 +180,7 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 			}
 			state.ConfigMode, state.OriginURL, state.Ingress = routing.ConfigMode, routing.OriginURL, routing.Ingress
 			state.OriginRequest = routing.OriginRequest
-			if err := ValidateInput(Input{Name: state.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, OriginRequest: routing.OriginRequest, Protocol: state.Protocol}); err != nil {
+			if err := ValidateInput(Input{Name: state.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, OriginRequest: routing.OriginRequest, Protocol: state.Protocol}); err != nil && state.ConfigSource != "cloudflare" {
 				return nil, err
 			}
 		} else if state.OriginURL != "" || state.ConfigMode != "" || state.Ingress != nil || state.OriginRequest != nil || state.AutoStart || state.RuntimeMode != "" && state.RuntimeMode != "none" || files[root+"credentials.json"] != nil {

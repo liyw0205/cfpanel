@@ -32,7 +32,7 @@ var ErrFull = errors.New("backup limit reached; delete a backup before creating 
 var ErrNotFound = errors.New("backup not found")
 var ErrRecoveryRequired = errors.New("previous backup restore needs local recovery; restart CFPanel before changing configuration")
 var idPattern = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}$`)
-var tunnelPath = regexp.MustCompile(`^tunnels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(state.json|credentials.json)$`)
+var tunnelPath = regexp.MustCompile(`^tunnels/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/(state.json|credentials.json|history.json)$`)
 var accountProfilePattern = regexp.MustCompile(`^[a-f0-9]{32}$`)
 var accountPath = regexp.MustCompile(`^cloudflare/accounts/[a-f0-9]{32}/(cert.pem|dns-token.json|dns-write-intents.json|app-token.json|workers-token.json|pages-token.json)$`)
 var legacyDNSWriteIntentPath = "cloudflare/dns-write-intents.json"
@@ -89,6 +89,9 @@ func transactionPath(name string) bool {
 }
 
 func archiveFileLimit(name string) int64 {
+	if tunnelPath.MatchString(name) && strings.HasSuffix(name, "/history.json") {
+		return 1 << 20
+	}
 	if apps.IsQueueOperationPath(name) {
 		return 1 << 20
 	}
@@ -99,6 +102,9 @@ func archiveFileLimit(name string) int64 {
 }
 
 func transactionLimit(name string) int64 {
+	if tunnelPath.MatchString(name) && strings.HasSuffix(name, "/history.json") {
+		return 1 << 20
+	}
 	if apps.IsQueueOperationPath(name) {
 		return 1 << 20
 	}
@@ -226,7 +232,7 @@ func Collect(s *store.Store) (map[string][]byte, error) {
 				if _, err := s.Stat(root + "state.json"); errors.Is(err, os.ErrNotExist) {
 					continue
 				}
-				names = append(names, root+"state.json", root+"credentials.json")
+				names = append(names, root+"state.json", root+"credentials.json", root+"history.json")
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {

@@ -12,6 +12,7 @@ type State struct {
 	DisplayName        string         `json:"displayName,omitempty"`
 	OriginURL          string         `json:"originUrl"`
 	ConfigMode         string         `json:"configMode,omitempty"`
+	ConfigSource       string         `json:"configSource,omitempty"`
 	Ingress            *Ingress       `json:"ingress,omitempty"`
 	OriginRequest      *OriginRequest `json:"originRequest,omitempty"`
 	Protocol           string         `json:"protocol"`
@@ -49,6 +50,7 @@ type DNSBinding struct {
 
 type Input struct {
 	AccountID           string         `json:"accountId,omitempty"`
+	ConfigSource        string         `json:"configSource,omitempty"`
 	Name                string         `json:"name"`
 	OriginURL           string         `json:"originUrl"`
 	ConfigMode          string         `json:"configMode,omitempty"`

@@ -89,7 +89,7 @@ func TestIngressRoutingValidation(t *testing.T) {
 		{"unconditional rule", func(r *Routing) { r.Ingress.Rules[0].Hostname, r.Ingress.Rules[0].Path = "", "" }},
 		{"invalid wildcard", func(r *Routing) { r.Ingress.Rules[0].Hostname = "api.*.example.com" }},
 		{"credentials", func(r *Routing) { r.Ingress.Rules[0].Service = "https://user:secret@example.com" }},
-		{"non HTTP", func(r *Routing) { r.Ingress.Rules[0].Service = "ssh://localhost:22" }},
+		{"unsupported protocol", func(r *Routing) { r.Ingress.Rules[0].Service = "udp://localhost:22" }},
 		{"path limit", func(r *Routing) { r.Ingress.Rules[0].Path = strings.Repeat("a", 2049) }},
 		{"missing fallback", func(r *Routing) { r.Ingress.Fallback.Service = "" }},
 		{"invalid status", func(r *Routing) { r.Ingress.Fallback.Service = "http_status:999" }},

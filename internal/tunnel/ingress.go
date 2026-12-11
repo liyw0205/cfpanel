@@ -17,6 +17,7 @@ import (
 const (
 	RoutingSimple   = "simple"
 	RoutingIngress  = "ingress"
+	RoutingRemote   = "remote"
 	MaxIngressRules = 64
 	RoutingLimit    = 64 << 10
 )
@@ -83,7 +84,7 @@ func validIngressHostname(hostname string) bool {
 }
 
 func validFallbackService(service string) bool {
-	if config.ValidOrigin(service) {
+	if validService(service) {
 		return true
 	}
 	if !strings.HasPrefix(service, "http_status:") {
@@ -104,7 +105,7 @@ func normalizeRouting(r Routing) (Routing, error) {
 	switch r.ConfigMode {
 	case RoutingSimple:
 		if !config.ValidOrigin(r.OriginURL) {
-			issue("originUrl", "invalid_origin", "origin must be HTTP(S) without credentials")
+			issue("originUrl", "invalid_origin", "single origin must be HTTP(S); use ingress for TCP, SSH or Unix sockets")
 		}
 		if r.Ingress != nil {
 			issue("ingress", "conflicting_modes", "simple mode cannot contain ingress rules")
@@ -146,8 +147,8 @@ func normalizeRouting(r Routing) (Routing, error) {
 				issue(field, "duplicate_match", "matching conditions must not be duplicated")
 			}
 			seenMatches[match] = true
-			if !config.ValidOrigin(rule.Service) {
-				issue(field+".service", "invalid_service", "rule service must be HTTP(S) without credentials")
+			if !validService(rule.Service) {
+				issue(field+".service", "invalid_service", "service must be HTTP(S), TCP, SSH or an absolute Unix socket without credentials")
 			}
 			rule.OriginRequest, originIssues = normalizeOrigin(rule.OriginRequest, field+".originRequest")
 			issues = append(issues, originIssues...)
@@ -159,6 +160,10 @@ func normalizeRouting(r Routing) (Routing, error) {
 		issues = append(issues, originIssues...)
 		if strings.HasPrefix(r.Ingress.Fallback.Service, "http_status:") && r.Ingress.Fallback.OriginRequest != nil {
 			issue("ingress.fallback.originRequest", "invalid_origin_setting", "a fixed HTTP status has no origin settings")
+		}
+	case RoutingRemote:
+		if r.OriginURL != "" || r.Ingress != nil || r.OriginRequest != nil {
+			issue("configMode", "conflicting_modes", "remote tunnels receive routing from Cloudflare")
 		}
 	default:
 		issue("configMode", "invalid_mode", "unknown routing mode")
@@ -205,15 +210,15 @@ func routingYAML(id, credentials, protocol string, r Routing) ([]byte, error) {
 	}
 	c := runtimeConfiguration{Tunnel: id, Credentials: credentials, URL: r.OriginURL, Protocol: protocol}
 	if r.ConfigMode == RoutingSimple {
-		c.simpleOriginFlags = simpleFlags(r.OriginRequest)
+		c.simpleOriginFlags = simpleFlags(wireOrigin(r.OriginRequest, credentials))
 	}
 	if r.ConfigMode == RoutingIngress {
-		c.OriginRequest = r.OriginRequest
+		c.OriginRequest = wireOrigin(r.OriginRequest, credentials)
 		c.Ingress = make([]runtimeIngressRule, 0, len(r.Ingress.Rules)+1)
 		for _, rule := range r.Ingress.Rules {
-			c.Ingress = append(c.Ingress, runtimeIngressRule{rule.Hostname, rule.Path, rule.Service, rule.OriginRequest})
+			c.Ingress = append(c.Ingress, runtimeIngressRule{rule.Hostname, rule.Path, rule.Service, wireOrigin(rule.OriginRequest, credentials)})
 		}
-		c.Ingress = append(c.Ingress, runtimeIngressRule{Service: r.Ingress.Fallback.Service, OriginRequest: r.Ingress.Fallback.OriginRequest})
+		c.Ingress = append(c.Ingress, runtimeIngressRule{Service: r.Ingress.Fallback.Service, OriginRequest: wireOrigin(r.Ingress.Fallback.OriginRequest, credentials)})
 	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -239,6 +244,9 @@ func runtimeRouting(data []byte, id, credentials string) (Routing, string, error
 		return Routing{}, "", ErrInvalidInput
 	}
 	r := Routing{ConfigMode: RoutingSimple, OriginURL: c.URL, OriginRequest: c.simpleOriginFlags.origin()}
+	if c.URL == "" && c.Ingress == nil {
+		r.ConfigMode, r.OriginRequest = RoutingRemote, nil
+	}
 	if c.Ingress != nil {
 		if len(c.Ingress) == 0 {
 			return Routing{}, "", ErrInvalidInput
@@ -254,6 +262,18 @@ func runtimeRouting(data []byte, id, credentials string) (Routing, string, error
 		}
 		r.Ingress.Fallback.Service = last.Service
 		r.Ingress.Fallback.OriginRequest = last.OriginRequest
+	}
+	options := []*OriginRequest{r.OriginRequest}
+	if r.Ingress != nil {
+		options = append(options, r.Ingress.Fallback.OriginRequest)
+		for _, rule := range r.Ingress.Rules {
+			options = append(options, rule.OriginRequest)
+		}
+	}
+	for _, o := range options {
+		if err := readWireOrigin(o, credentials); err != nil {
+			return Routing{}, "", err
+		}
 	}
 	r, err := normalizeRouting(r)
 	if err != nil {

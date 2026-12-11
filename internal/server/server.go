@@ -461,6 +461,9 @@ func (s *Server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == "/api/tunnel-events" && r.Method == http.MethodGet:
+		_ = s.tunnelSnapshotData()
+		respond(w, 200, map[string]any{"items": a.Tunnels.TunnelEvents()})
 	case strings.HasPrefix(r.URL.Path, "/api/apps/"):
 		if s.legacyManagement {
 			s.appsAPI(w, r)
@@ -809,7 +812,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		tunnels := s.tunnelSnapshotData()
-		payload, err := json.Marshal(map[string]any{"tasks": s.publicTasks(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "accounts": s.App.Accounts.Profiles(), "tunnels": tunnels})
+		payload, err := json.Marshal(map[string]any{"tasks": s.publicTasks(), "update": s.App.Cloudflared.CachedInfo(), "cloudflare": s.App.Cloudflare.Status(), "accounts": s.App.Accounts.Profiles(), "tunnels": tunnels, "tunnelEvents": s.App.Tunnels.TunnelEvents()})
 		if err != nil {
 			return
 		}

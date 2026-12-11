@@ -81,6 +81,32 @@ func probeOrigin(ctx context.Context, service string, options OriginRequest, res
 		result.Steps = append(result.Steps, DiagnosticStep{Layer: "origin", State: "skipped", Message: "固定状态码服务，无需连接源站"})
 		return nil
 	}
+	if validService(service) && !config.ValidOrigin(service) {
+		network, address := "tcp", ""
+		if strings.HasPrefix(service, "unix:") || strings.HasPrefix(service, "unix+tls:") {
+			network, address = "unix", service[strings.IndexByte(service, ':')+1:]
+		} else {
+			u, _ := url.Parse(service)
+			address = u.Host
+		}
+		if err := phase("diagnosing_tcp"); err != nil {
+			return err
+		}
+		started := time.Now()
+		dialCtx, cancel := context.WithTimeout(ctx, diagnosticTimeout(options.ConnectTimeout))
+		defer cancel()
+		conn, err := (&net.Dialer{}).DialContext(dialCtx, network, address)
+		step := DiagnosticStep{Layer: "tcp", State: "passed", Message: "源站连接成功；未发送应用协议数据", DurationMS: time.Since(started).Milliseconds()}
+		if err != nil {
+			step.State, step.Message = "failed", diagnosticError(err)
+		} else {
+			_ = conn.Close()
+			result.Reachable = true
+		}
+		result.Origin = service
+		result.Steps = append(result.Steps, step, DiagnosticStep{Layer: "http", State: "skipped", Message: "非 HTTP 地址，仅检测端口或 socket 连通性"})
+		return ctx.Err()
+	}
 	u, err := url.Parse(service)
 	if err != nil || !config.ValidOrigin(service) {
 		return ErrInvalidInput
@@ -147,7 +173,17 @@ func probeOrigin(ctx context.Context, service string, options OriginRequest, res
 			serverName = *options.OriginServerName
 		}
 		skipVerify := options.NoTLSVerify != nil && *options.NoTLSVerify
-		secure := tls.Client(conn, &tls.Config{ServerName: serverName, InsecureSkipVerify: skipVerify, NextProtos: []string{"http/1.1"}})
+		var roots *x509.CertPool
+		if options.CAPEM != nil && *options.CAPEM != "" {
+			roots, _ = x509.SystemCertPool()
+			if roots == nil {
+				roots = x509.NewCertPool()
+			}
+			if !roots.AppendCertsFromPEM([]byte(*options.CAPEM)) {
+				return ErrInvalidInput
+			}
+		}
+		secure := tls.Client(conn, &tls.Config{ServerName: serverName, RootCAs: roots, InsecureSkipVerify: skipVerify, NextProtos: []string{"http/1.1"}})
 		tlsCtx, cancel := context.WithTimeout(ctx, diagnosticTimeout(options.TLSTimeout))
 		err = secure.HandshakeContext(tlsCtx)
 		cancel()
@@ -207,6 +243,9 @@ func (m *Manager) Diagnose(ctx context.Context, run *tasks.Run, id string, revis
 	}
 	if state.Ownership != "managed" {
 		return nil, ErrNotManaged
+	}
+	if state.ConfigSource == "cloudflare" {
+		return nil, errors.New("remote routing is provided by Cloudflare; diagnose its connector in Cloudflare")
 	}
 	if revision < 1 || revision != state.Revision {
 		return nil, config.ErrRevision

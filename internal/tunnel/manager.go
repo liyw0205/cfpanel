@@ -29,20 +29,22 @@ var (
 )
 
 type Manager struct {
-	store               *store.Store
-	account             *cloudflared.Account
-	accounts            *cloudflared.AccountRegistry
-	binary              *cloudflared.Manager
-	runtime             *Runtime
-	systemd             *systemdDriver
-	config              func() config.Config
-	mu                  sync.Mutex
-	uploadMu            sync.Mutex
-	locks               map[string]*sync.Mutex
-	maintenance         sync.RWMutex
-	drainInterval       time.Duration
-	schemaUpgrade       func() error
-	originSchemaUpgrade func() error
+	store                    *store.Store
+	account                  *cloudflared.Account
+	accounts                 *cloudflared.AccountRegistry
+	binary                   *cloudflared.Manager
+	runtime                  *Runtime
+	systemd                  *systemdDriver
+	config                   func() config.Config
+	mu                       sync.Mutex
+	uploadMu                 sync.Mutex
+	locks                    map[string]*sync.Mutex
+	maintenance              sync.RWMutex
+	drainInterval            time.Duration
+	schemaUpgrade            func() error
+	originSchemaUpgrade      func() error
+	maintenanceSchemaUpgrade func() error
+	monitor                  *monitoring
 }
 
 func New(s *store.Store, account *cloudflared.Account, binary *cloudflared.Manager, cfg func() config.Config) (*Manager, error) {
@@ -50,7 +52,7 @@ func New(s *store.Store, account *cloudflared.Account, binary *cloudflared.Manag
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{store: s, account: account, binary: binary, runtime: r, systemd: newSystemdDriver(s, cfg), config: cfg, locks: map[string]*sync.Mutex{}, drainInterval: 2 * time.Second}, nil
+	return &Manager{store: s, account: account, binary: binary, runtime: r, systemd: newSystemdDriver(s, cfg), config: cfg, locks: map[string]*sync.Mutex{}, drainInterval: 2 * time.Second, monitor: newMonitoring(s)}, nil
 }
 
 func (m *Manager) SetAccountRegistry(registry *cloudflared.AccountRegistry) { m.accounts = registry }
@@ -119,6 +121,9 @@ func validDNSHostname(domain string) bool {
 func ValidDNSHostname(domain string) bool { return validDNSHostname(domain) }
 func ValidDomain(domain string) bool      { return validDomain(domain) }
 func ValidateInput(in Input) error {
+	if in.ConfigSource != "" && in.ConfigSource != "local" && in.ConfigSource != "cloudflare" {
+		return ErrInvalidInput
+	}
 	if !namePattern.MatchString(in.Name) || cloudflared.ValidUUID(strings.ToLower(in.Name)) {
 		return errors.New("invalid tunnel name")
 	}
@@ -138,6 +143,11 @@ func ValidateInput(in Input) error {
 	}
 	if _, err := normalizeRouting(Routing{ConfigMode: mode, OriginURL: in.OriginURL, Ingress: in.Ingress, OriginRequest: in.OriginRequest}); err != nil {
 		return err
+	}
+	if in.ConfigSource == "cloudflare" {
+		if _, err := creationRouting(in); err != nil {
+			return err
+		}
 	}
 	if !validProtocol(in.Protocol) {
 		return errors.New("invalid tunnel protocol")
@@ -181,7 +191,7 @@ func (m *Manager) HasIngressRouting() bool {
 			continue
 		}
 		state, err := readState(m.store, entry.Name())
-		if err != nil || state.ConfigMode != "" && state.ConfigMode != RoutingSimple && state.ConfigMode != RoutingIngress {
+		if err != nil || state.ConfigMode != "" && state.ConfigMode != RoutingSimple && state.ConfigMode != RoutingIngress && state.ConfigMode != RoutingRemote {
 			return true
 		}
 		if state.ConfigMode == RoutingIngress {
@@ -192,8 +202,7 @@ func (m *Manager) HasIngressRouting() bool {
 }
 
 func (m *Manager) validateIngress(ctx context.Context, id, protocol string, routing Routing, sample string) (*cloudflared.IngressMatch, error) {
-	configData, err := m.configYAMLFor(id, protocol, routing)
-	if err != nil {
+	if err := ensureServicePlatform(routing); err != nil {
 		return nil, err
 	}
 	dir := filepath.Join("tmp", "ingress-validate-"+store.Secret()[:24])
@@ -201,6 +210,14 @@ func (m *Manager) validateIngress(ctx context.Context, id, protocol string, rout
 		return nil, err
 	}
 	defer func() { _ = m.store.RemoveTree(dir) }()
+	credentials := m.store.Path(filepath.Join(dir, "credentials.json"))
+	configData, err := routingYAML(id, credentials, protocol, routing)
+	if err != nil {
+		return nil, err
+	}
+	if err := prepareCAAt(m.store, credentials, routing); err != nil {
+		return nil, err
+	}
 	configPath := m.store.Path(filepath.Join(dir, "config.yml"))
 	if err := m.store.Write(filepath.Join(dir, "config.yml"), configData); err != nil {
 		return nil, err
@@ -308,6 +325,9 @@ func (m *Manager) localConfigState(st State) string {
 }
 
 func (m *Manager) credentialsMatchAccount(accountID, tunnelID string, data []byte) bool {
+	if accountID == "" {
+		accountID = cloudflared.LegacyAccountID
+	}
 	credentials, err := cloudflared.ParseTunnelCredentials(data, tunnelID)
 	if err != nil {
 		return false
@@ -331,6 +351,9 @@ func (m *Manager) credentialsMatchAccount(accountID, tunnelID string, data []byt
 }
 
 func stateRouting(st State) (Routing, error) {
+	if st.ConfigSource == "cloudflare" {
+		return normalizeRouting(Routing{ConfigMode: RoutingRemote})
+	}
 	routing := Routing{ConfigMode: routingMode(st.ConfigMode), OriginURL: st.OriginURL, Ingress: st.Ingress, OriginRequest: st.OriginRequest}
 	return normalizeRouting(routing)
 }
@@ -346,6 +369,9 @@ func (m *Manager) stateFor(remote cloudflared.RemoteTunnel, st State) View {
 		st.AccountID = stateAccountID(st)
 	}
 	if remote.ID != "" {
+		if st.Ownership != "managed" {
+			st.ConfigSource = remote.ConfigSource
+		}
 		st.Name = remote.Name
 		st.RemoteState = remote.RemoteState
 		st.Connections = remote.Connections
@@ -537,6 +563,11 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 		return nil, err
 	}
 	in.OriginURL, in.Ingress, in.OriginRequest = routing.OriginURL, routing.Ingress, routing.OriginRequest
+	if (in.ConfigSource == "cloudflare" || requiresMaintenanceSchema(routing)) && m.maintenanceSchemaUpgrade != nil {
+		if err := m.maintenanceSchemaUpgrade(); err != nil {
+			return nil, err
+		}
+	}
 	if hasOriginSettings(routing) && m.originSchemaUpgrade != nil {
 		if err := m.originSchemaUpgrade(); err != nil {
 			return nil, err
@@ -591,7 +622,17 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if err := run.Phase("creating_remote_tunnel", false); err != nil {
 		return nil, err
 	}
-	remote, credentials, createErr := account.CreateRemote(ctx, in.Name, credPath)
+	var remote cloudflared.RemoteTunnel
+	var credentials []byte
+	var createErr error
+	if in.ConfigSource == "cloudflare" {
+		remote, credentials, createErr = account.CreateCloudRemote(ctx, in.Name)
+		if createErr == nil {
+			createErr = m.store.Write(filepath.Join(pendingDir, ".cloudflared", "credentials.json"), credentials)
+		}
+	} else {
+		remote, credentials, createErr = account.CreateRemote(ctx, in.Name, credPath)
+	}
 	result := map[string]any{"id": remote.ID, "name": in.Name, "tunnelCreated": createErr == nil, "configReady": false, "dnsConfigured": false, "started": false, "autoStart": in.AutoStart, "stagingTaskId": run.ID()}
 	partial := func(cause error) (map[string]any, error) { return result, tasks.Partial(cause, result) }
 	var phaseErr error
@@ -625,7 +666,13 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if _, err := m.store.Mkdir(base); err != nil {
 		return partial(err)
 	}
-	state := State{ID: remote.ID, AccountID: in.AccountID, Name: remote.Name, OriginURL: in.OriginURL, ConfigMode: routing.ConfigMode, Ingress: in.Ingress, OriginRequest: in.OriginRequest, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
+	if in.ConfigSource == "cloudflare" {
+		routing = Routing{ConfigMode: RoutingRemote}
+	}
+	state := State{ID: remote.ID, AccountID: in.AccountID, Name: remote.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, OriginRequest: routing.OriginRequest, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
+	if in.ConfigSource == "cloudflare" {
+		state.ConfigSource = "cloudflare"
+	}
 	if err := writeState(m.store, state); err != nil {
 		return partial(err)
 	}
@@ -646,6 +693,13 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	result["configReady"] = true
 	if err := m.setCreatePhase(pendingDir, &intent, "config_ready", remote.ID); err != nil {
 		return partial(err)
+	}
+	if in.ConfigSource == "cloudflare" {
+		if err := m.configureCreatedRemote(ctx, run, pendingDir, &intent, remote.ID); err != nil {
+			result["recoveryRequired"] = true
+			return partial(err)
+		}
+		result["remoteConfigured"] = true
 	}
 	if in.AutoStart && state.RuntimeMode == "systemd" {
 		if err := run.Phase("enabling_auto_start", false); err != nil {
@@ -717,6 +771,13 @@ func (m *Manager) start(ctx context.Context, id string) error {
 	if m.localConfigState(state) != "valid" {
 		return ErrNotReady
 	}
+	routing, err := stateRouting(state)
+	if err != nil {
+		return err
+	}
+	if err := ensureServicePlatform(routing); err != nil {
+		return err
+	}
 	if state.RuntimeMode != m.config().Runtime.Mode {
 		return errors.New("tunnel runtime mode differs from the current configuration; runtime switching is not automatic")
 	}
@@ -747,7 +808,22 @@ func (m *Manager) start(ctx context.Context, id string) error {
 }
 
 func (m *Manager) prepareSystemdRuntime(id string) (string, string, error) {
+	state, err := readState(m.store, id)
+	if err != nil {
+		return "", "", err
+	}
+	routing, err := stateRouting(state)
+	if err != nil {
+		return "", "", err
+	}
+	if err := prepareCA(m.store, id, routing); err != nil {
+		return "", "", err
+	}
 	data, err := m.store.Read(filepath.Join("tunnels", id, "config.yml"), 64<<10)
+	if err != nil {
+		return "", "", err
+	}
+	data, err = prepareRuntimeMetrics(m.store, id, data, m.runtimeState(id) == "running")
 	if err != nil {
 		return "", "", err
 	}
@@ -944,6 +1020,10 @@ func runtimeIsActive(state string) bool {
 func (m *Manager) Patch(ctx context.Context, run *tasks.Run, id string, p Patch) (map[string]any, error) {
 	unlock := m.tunnelLock(id)
 	defer unlock()
+	return m.patchLocked(ctx, run, id, p)
+}
+
+func (m *Manager) patchLocked(ctx context.Context, run *tasks.Run, id string, p Patch) (map[string]any, error) {
 	if err := run.Phase("saving_configuration", false); err != nil {
 		return nil, err
 	}
@@ -957,6 +1037,10 @@ func (m *Manager) Patch(ctx context.Context, run *tasks.Run, id string, p Patch)
 	if state.Ownership != "managed" {
 		return nil, ErrNotManaged
 	}
+	if state.ConfigSource == "cloudflare" {
+		return nil, errors.New("edit remote routing in the Cloudflare configuration tab")
+	}
+	previous := state
 	currentMode := routingMode(state.ConfigMode)
 	if state.ConfigMode == RoutingIngress && p.ConfigMode == "" {
 		return nil, errors.New("ingress updates require an explicit routing mode")
@@ -1017,30 +1101,9 @@ func (m *Manager) Patch(ctx context.Context, run *tasks.Run, id string, p Patch)
 			}
 		}
 	}
-	configPath := filepath.Join("tunnels", id, "config.yml")
-	oldConfig, readErr := m.store.Read(configPath, 64<<10)
-	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
-		return nil, readErr
-	}
 	state.Revision++
 	state.RestartRequired = m.runtime.Active(id) || runtimeIsActive(m.runtimeState(id))
-	configData, err := m.configYAMLFor(id, state.Protocol, routing)
-	if err != nil {
-		return nil, err
-	}
-	if err := m.store.Write(configPath, configData); err != nil {
-		return nil, err
-	}
-	if err := writeState(m.store, state); err != nil {
-		var restoreErr error
-		if readErr == nil {
-			restoreErr = m.store.Write(configPath, oldConfig)
-		} else {
-			restoreErr = m.store.Remove(configPath)
-		}
-		if restoreErr != nil {
-			return nil, errors.New("state save and configuration restore failed; inspect local files")
-		}
+	if err := m.saveConfiguration(previous, state, "configuration", nil); err != nil {
 		return nil, err
 	}
 	return map[string]any{"id": id, "revision": state.Revision, "restartRequired": state.RestartRequired}, nil

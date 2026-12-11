@@ -23,13 +23,14 @@ const (
 )
 
 type createIntent struct {
-	Schema    int       `json:"schema"`
-	DataDir   string    `json:"dataDir"`
-	TaskID    string    `json:"taskId"`
-	Input     Input     `json:"input"`
-	Phase     string    `json:"phase"`
-	RemoteID  string    `json:"remoteId,omitempty"`
-	StartedAt time.Time `json:"startedAt"`
+	Schema             int       `json:"schema"`
+	DataDir            string    `json:"dataDir"`
+	TaskID             string    `json:"taskId"`
+	Input              Input     `json:"input"`
+	Phase              string    `json:"phase"`
+	RemoteID           string    `json:"remoteId,omitempty"`
+	RemoteConfigDigest string    `json:"remoteConfigDigest,omitempty"`
+	StartedAt          time.Time `json:"startedAt"`
 }
 
 func validTaskID(id string) bool {
@@ -93,12 +94,17 @@ func (m *Manager) validCreateIntent(stage, taskID string) (createIntent, error) 
 		return intent, errors.New("invalid tunnel creation recovery input")
 	}
 	switch intent.Phase {
-	case "prepared", "creating_remote", "remote_created", "saving_local_configuration", "config_ready", "configuring_dns", "dns_configured", "starting_tunnel", "completed":
+	case "prepared", "creating_remote", "remote_created", "saving_local_configuration", "config_ready", "configuring_remote", "remote_configured", "configuring_dns", "dns_configured", "starting_tunnel", "completed":
 	default:
 		return intent, errors.New("unknown tunnel creation recovery phase")
 	}
 	if intent.RemoteID != "" && !cloudflared.ValidUUID(intent.RemoteID) {
 		return intent, errors.New("invalid tunnel creation recovery UUID")
+	}
+	if intent.RemoteConfigDigest != "" {
+		if data, err := hex.DecodeString(intent.RemoteConfigDigest); err != nil || len(data) != 32 {
+			return intent, ErrInvalidInput
+		}
 	}
 	return intent, nil
 }
@@ -147,9 +153,12 @@ func (m *Manager) pruneCreateStages(now time.Time) error {
 }
 
 func (m *Manager) createRemoteForIntent(intent createIntent, snapshot cloudflared.RemoteSnapshot) (cloudflared.RemoteTunnel, bool) {
+	matchesSource := func(item cloudflared.RemoteTunnel) bool {
+		return (intent.Input.ConfigSource == "cloudflare") == (item.ConfigSource == "cloudflare")
+	}
 	if intent.RemoteID != "" {
 		for _, item := range snapshot.Items {
-			if item.ID == intent.RemoteID && strings.EqualFold(item.Name, intent.Input.Name) {
+			if item.ID == intent.RemoteID && strings.EqualFold(item.Name, intent.Input.Name) && matchesSource(item) {
 				return item, true
 			}
 		}
@@ -157,7 +166,7 @@ func (m *Manager) createRemoteForIntent(intent createIntent, snapshot cloudflare
 	}
 	var found []cloudflared.RemoteTunnel
 	for _, item := range snapshot.Items {
-		if strings.EqualFold(item.Name, intent.Input.Name) {
+		if strings.EqualFold(item.Name, intent.Input.Name) && matchesSource(item) && (intent.Input.ConfigSource != "cloudflare" || item.CreatedAt.IsZero() || !item.CreatedAt.Before(intent.StartedAt.Add(-time.Minute))) {
 			found = append(found, item)
 		}
 	}
@@ -196,6 +205,14 @@ func (m *Manager) recoverCreateFiles(intent createIntent, remote cloudflared.Rem
 	if err != nil {
 		return State{}, err
 	}
+	if intent.Input.ConfigSource == "cloudflare" {
+		if m.maintenanceSchemaUpgrade != nil {
+			if err := m.maintenanceSchemaUpgrade(); err != nil {
+				return State{}, err
+			}
+		}
+		routing = Routing{ConfigMode: RoutingRemote}
+	}
 	if hasOriginSettings(routing) && m.originSchemaUpgrade != nil {
 		if err := m.originSchemaUpgrade(); err != nil {
 			return State{}, err
@@ -219,8 +236,11 @@ func (m *Manager) recoverCreateFiles(intent createIntent, remote cloudflared.Rem
 		Ownership: "managed", ConfigState: "valid", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped",
 		AutoStart: intent.Input.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections,
 		CredentialsPresent: true, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
+	if intent.Input.ConfigSource == "cloudflare" {
+		state.ConfigSource = "cloudflare"
+	}
 	if existing, err := readState(m.store, remote.ID); err == nil {
-		if existing.Ownership != "managed" || stateAccountID(existing) != state.AccountID || existing.Name != remote.Name || existing.OriginURL != state.OriginURL || existing.ConfigMode != state.ConfigMode || !reflect.DeepEqual(existing.Ingress, state.Ingress) || !reflect.DeepEqual(existing.OriginRequest, state.OriginRequest) || existing.Protocol != state.Protocol || existing.AutoStart != state.AutoStart || existing.RuntimeMode != state.RuntimeMode {
+		if existing.Ownership != "managed" || stateAccountID(existing) != state.AccountID || existing.Name != remote.Name || existing.ConfigSource != state.ConfigSource || existing.OriginURL != state.OriginURL || existing.ConfigMode != state.ConfigMode || !reflect.DeepEqual(existing.Ingress, state.Ingress) || !reflect.DeepEqual(existing.OriginRequest, state.OriginRequest) || existing.Protocol != state.Protocol || existing.AutoStart != state.AutoStart || existing.RuntimeMode != state.RuntimeMode {
 			return State{}, errors.New("local tunnel state conflicts with recovered creation")
 		}
 		state = existing
@@ -277,6 +297,16 @@ func (m *Manager) recoverCreation(ctx context.Context, tm *tasks.Manager, task t
 	if errors.Is(err, os.ErrNotExist) && intent.RemoteID != "" {
 		credentials, err = m.store.Read(filepath.Join("tunnels", remote.ID, "credentials.json"), cloudflared.CredentialLimit)
 	}
+	if errors.Is(err, os.ErrNotExist) && intent.Input.ConfigSource == "cloudflare" {
+		credentials, err = account.ReadTunnelToken(ctx, remote.ID)
+		if err == nil {
+			err = m.store.Write(credentialPath, credentials)
+		}
+		if err != nil {
+			result["recoveryRequired"] = true
+			return finish("partial", "cloud tunnel exists; its existing runtime token could not be read yet", result, false)
+		}
+	}
 	if err != nil {
 		result["manualReview"], result["recoveryRequired"] = true, false
 		return finish("partial", "remote tunnel exists but its local credentials need manual import", result, false)
@@ -297,9 +327,21 @@ func (m *Manager) recoverCreation(ctx context.Context, tm *tasks.Manager, task t
 		return finish("partial", "remote tunnel exists; local recovery needs attention", result, false)
 	}
 	result["configReady"] = true
+	if intent.Input.ConfigSource == "cloudflare" {
+		if intent.RemoteConfigDigest != "" || intent.Phase == "configuring_remote" || intent.Phase == "remote_configured" {
+			err = m.verifyCreatedRemote(ctx, intent, remote.ID)
+		} else {
+			err = m.configureCreatedRemote(ctx, nil, stage, &intent, remote.ID)
+		}
+		if err != nil {
+			result["recoveryRequired"] = true
+			return finish("partial", "cloud configuration needs verification; no uncertain write was replayed", result, false)
+		}
+		result["remoteConfigured"] = true
+	}
 	domainWasAttempted := intent.Phase == "configuring_dns"
 	dnsIsKnown := intent.Input.Domain == "" || slicesContainsFold(state.DNSRoutes, intent.Input.Domain)
-	dnsCanStart := intent.Phase == "creating_remote" || intent.Phase == "remote_created" || intent.Phase == "saving_local_configuration" || intent.Phase == "config_ready"
+	dnsCanStart := intent.Phase == "creating_remote" || intent.Phase == "remote_created" || intent.Phase == "saving_local_configuration" || intent.Phase == "config_ready" || intent.Phase == "configuring_remote" || intent.Phase == "remote_configured"
 	if intent.Input.Domain != "" && dnsCanStart && !dnsIsKnown {
 		if err := m.setCreatePhase(stage, &intent, "configuring_dns", remote.ID); err != nil {
 			result["recoveryRequired"] = true

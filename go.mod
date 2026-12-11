@@ -17,4 +17,11 @@ require golang.org/x/mod v0.43.0
 
 require go.yaml.in/yaml/v3 v3.0.6
 
-require github.com/klauspost/cpuid/v2 v2.0.12 // indirect
+require github.com/prometheus/common v0.62.0
+
+require (
+	github.com/klauspost/cpuid/v2 v2.0.12 // indirect
+	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
+	github.com/prometheus/client_model v0.6.1 // indirect
+	google.golang.org/protobuf v1.36.1 // indirect
+)

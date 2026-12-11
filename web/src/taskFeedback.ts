@@ -17,6 +17,9 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'tunnel.local.configure': '保存隧道本机设置',
+  'tunnel.history.save': '保存隧道快照', 'tunnel.history.rollback': '回滚隧道配置', 'tunnel.archive.preview': '预览隧道恢复', 'tunnel.archive.restore': '恢复隧道配置',
+  'tunnel.token.import': '导入隧道运行 Token', 'tunnel.remote.refresh': '读取隧道云端配置', 'tunnel.remote.configure': '保存隧道云端配置', 'tunnel.remote.verify': '核验隧道云端配置',
   'tunnel.diagnose': '隧道连通诊断',
   'apps.resources.d1.export': '导出 D1 数据库',
   'apps.resources.r2.write': '上传 R2 对象', 'apps.resources.r2.delete': '删除 R2 对象', 'apps.resources.r2.import': '导入 R2 对象', 'apps.resources.r2.resolve': '核验 R2 对象',
@@ -102,10 +105,14 @@ const successMessages: Record<string, string> = {
 }
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 export function isQuietTask(task: Task): boolean {
-  return !!task.automatic || ['tunnel.diagnose', 'cloudflare.zones.refresh', 'cloudflare.records.refresh', 'apps.worker.crons.refresh'].includes(task.kind)
+  return !!task.automatic || ['tunnel.diagnose', 'tunnel.remote.refresh', 'tunnel.archive.preview', 'cloudflare.zones.refresh', 'cloudflare.records.refresh', 'apps.worker.crons.refresh'].includes(task.kind)
 }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'
+	if (task.kind.startsWith('tunnel.remote.')) {
+		if (task.result?.acceptedCurrent === true) return { kind: 'status', message: '已保留云端现状；没有重复写入，不代表上次保存成功' }
+		if (task.result?.verifyRequired === true) return { kind: 'alert', message: '云端配置结果待核验，请在隧道云端配置中核验；不会重复写入，详情见日志' }
+	}
   if (task.kind.startsWith('apps.worker.crons.') && task.result?.verifyRequired === true) return { kind: 'alert', message: 'Cron 修改结果待核验，请在 Cron 中只读刷新或明确接受当前状态；未重复提交，详情见应用日志。' }
   if (task.kind === 'apps.refresh' && task.state === 'succeeded' && task.result?.discoveryLimited === true) return { kind: 'status', message: '应用刷新成功，已使用兼容列表；仅包含已部署脚本，详情见应用日志。' }
   if (task.kind.startsWith('apps.queues.')) {

@@ -151,6 +151,18 @@ func (r *Runtime) start(ctx context.Context, snapshot runningTunnel) error {
 
 func (r *Runtime) launch(ctx context.Context, snapshot runningTunnel) (*process, error) {
 	id, binary := snapshot.ID, snapshot.Binary
+	state, err := readState(r.store, id)
+	if err == nil {
+		routing, err := stateRouting(state)
+		if err != nil {
+			return nil, err
+		}
+		if err := prepareCA(r.store, id, routing); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
 	if snapshot.Configuration == nil {
 		data, err := r.store.Read(filepath.Join("tunnels", id, "config.yml"), 64<<10)
 		if err != nil {
@@ -162,7 +174,11 @@ func (r *Runtime) launch(ctx context.Context, snapshot runningTunnel) (*process,
 		return nil, errors.New("invalid runtime configuration size")
 	}
 	// Keep pending config edits separate from the config actually used by a connector.
-	if err := r.store.Write(filepath.Join("tunnels", id, "runtime.yml"), snapshot.Configuration); err != nil {
+	runtimeData, err := prepareRuntimeMetrics(r.store, id, snapshot.Configuration, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.store.Write(filepath.Join("tunnels", id, "runtime.yml"), runtimeData); err != nil {
 		return nil, err
 	}
 	if info, err := os.Lstat(binary); err != nil {

@@ -13,6 +13,19 @@ import (
 )
 
 func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id string, revision int64, data []byte, adopt bool, origin, protocol string) (map[string]any, error) {
+	return m.importCredentials(ctx, run, id, revision, data, adopt, origin, protocol, "")
+}
+
+func (m *Manager) ImportToken(ctx context.Context, run *tasks.Run, id string, revision int64, token string, adopt bool, protocol string) (map[string]any, error) {
+	credentials, err := cloudflared.ParseTunnelToken(token, id)
+	if err != nil {
+		return nil, err
+	}
+	data, _ := json.Marshal(credentials)
+	return m.importCredentials(ctx, run, id, revision, data, adopt, "", protocol, "cloudflare")
+}
+
+func (m *Manager) importCredentials(ctx context.Context, run *tasks.Run, id string, revision int64, data []byte, adopt bool, origin, protocol, source string) (map[string]any, error) {
 	unlock := m.tunnelLock(id)
 	defer unlock()
 	credentials, err := cloudflared.ParseTunnelCredentials(data, id)
@@ -33,8 +46,27 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 		return nil, errors.New("explicit adoption confirmation required")
 	}
 	state := item.State
+	if source == "cloudflare" {
+		account := m.accountFor(item.AccountID)
+		if account == nil {
+			return nil, os.ErrNotExist
+		}
+		remote, err := account.ReadTunnelConfiguration(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if remote.Source != "cloudflare" || !strings.EqualFold(remote.AccountID, credentials.AccountTag) {
+			return nil, cloudflared.ErrInvalidCredentials
+		}
+		if state.Ownership == "managed" && state.ConfigSource != "cloudflare" && !adopt {
+			return nil, errors.New("confirm adoption before switching to remote configuration")
+		}
+		state.ConfigSource, state.ConfigMode, state.OriginURL, state.Ingress, state.OriginRequest = "cloudflare", RoutingRemote, "", nil, nil
+	}
 	if state.Ownership != "managed" {
-		state.ConfigMode = RoutingSimple
+		if source != "cloudflare" {
+			state.ConfigMode = RoutingSimple
+		}
 		state.Ingress = nil
 		if origin != "" {
 			state.OriginURL = origin
@@ -47,6 +79,9 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 	}
 	if protocol == "" {
 		protocol = state.Protocol
+	}
+	if state.ConfigSource == "cloudflare" {
+		state.ConfigMode = RoutingRemote
 	}
 	routing, err := stateRouting(state)
 	if err != nil || !validProtocol(protocol) {
@@ -93,6 +128,18 @@ func (m *Manager) ImportCredentials(ctx context.Context, run *tasks.Run, id stri
 	state.AccountID = item.AccountID
 	if err := run.Phase("saving_tunnel_credentials", false); err != nil {
 		return nil, err
+	}
+	if source == "cloudflare" {
+		previous := item.State
+		state.Ownership, state.ConfigState, state.CredentialsPresent = "managed", "valid", true
+		state.Protocol, state.RuntimeMode, state.RuntimeState = protocol, m.config().Runtime.Mode, "stopped"
+		state.RestartRequired, state.AutoStart = false, false
+		state.Revision++
+		canonical, _ := json.Marshal(credentials)
+		if err := m.saveConfiguration(previous, state, "token_adoption", canonical); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "credentialsPresent": true, "configSource": "cloudflare", "revision": state.Revision}, nil
 	}
 	base := filepath.Join("tunnels", id)
 	canonical, _ := json.Marshal(credentials)

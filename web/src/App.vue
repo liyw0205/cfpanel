@@ -15,6 +15,7 @@ import BackupsView from './components/BackupsView.vue'
 import DownloadPicker from './components/DownloadPicker.vue'
 import PanelUpdateView from './components/PanelUpdateView.vue'
 import SettingsView from './components/SettingsView.vue'
+import TunnelNotifications from './components/TunnelNotifications.vue'
 import type { AccountProfile, AuthorizationStatus, BinaryStatus, Config, RemoteSnapshot, Status, Task, TunnelFilters, UpdateInfo } from './types'
 
 const state = ref<'loading' | 'setup' | 'login' | 'ready' | 'offline'>('loading')
@@ -45,6 +46,7 @@ watch([state, () => status.value?.instanceId, () => status.value?.version, () =>
 const cloudflare = ref<AuthorizationStatus>(), tunnelSnapshot = ref<RemoteSnapshot>()
 const accountProfiles = ref<AccountProfile[]>([])
 const tasks = ref<Task[]>([]), update = ref<UpdateInfo>(), sources = ref<{ id: string; name: string }[]>([])
+const tunnelEvents = computed(() => tunnelSnapshot.value?.events || [])
 const tunnelFilters = reactive<TunnelFilters>({ query: '', remote: 'all', local: 'all' })
 const tunnelsView = ref<InstanceType<typeof TunnelsView>>()
 const selectedVersion = ref(''), selectedSource = ref('direct')
@@ -310,7 +312,7 @@ onUnmounted(() => { stopSync(); panelChecks.setEnabled(false); window.removeEven
       <div class="sidebar-bottom"><div class="meta">{{ status?.version }}</div><button class="quiet" @click="logout"><LogOut :size="17"/>退出登录</button></div>
     </aside>
     <div class="workspace">
-      <header class="topbar"><div class="row"><button class="icon-button quiet mobile-only" title="打开导航" @click="mobileNav = true"><Menu :size="21"/></button><strong>CFPanel</strong></div><div class="row"><span class="connection" :class="{ connected: connected || polling }">{{ connected ? '已连接' : polling ? '轮询同步' : '重新连接中' }}</span><span class="mono">:{{ status?.port }}</span><button class="icon-button quiet" title="刷新" :disabled="busy" @click="refreshPage"><RefreshCw :size="18"/></button></div></header>
+      <header class="topbar"><div class="row"><button class="icon-button quiet mobile-only" title="打开导航" @click="mobileNav = true"><Menu :size="21"/></button><strong>CFPanel</strong></div><div class="row"><span class="connection" :class="{ connected: connected || polling }">{{ connected ? '已连接' : polling ? '轮询同步' : '重新连接中' }}</span><span class="mono">:{{ status?.port }}</span><TunnelNotifications :items="tunnelEvents" @logs="page = 'logs'"/><button class="icon-button quiet" title="刷新" :disabled="busy" @click="refreshPage"><RefreshCw :size="18"/></button></div></header>
       <main id="main" class="content" tabindex="-1">
         <div v-if="panelLatest?.available && panelLatest.latest && page !== 'panel-update'" class="update-notice" role="status"><span><ArrowUpCircle :size="18"/>CFPanel {{ panelLatest.latest }} 可更新</span><button class="quiet" @click="page = 'panel-update'; panelChecks.select('')">前往面板更新<ArrowRight :size="17"/></button></div>
         <div class="page-heading section-title"><h1>{{ title }}</h1><button v-if="page === 'overview'" class="primary" :disabled="createBlocked" @click="createTunnel"><Plus :size="18"/>创建隧道</button></div>
@@ -323,7 +325,7 @@ onUnmounted(() => { stopSync(); panelChecks.setEnabled(false); window.removeEven
         <CloudflareView v-if="page === 'cloudflare'" :status="cloudflare" :accounts="accountProfiles" :usable="!!binary?.usable" :tasks="tasks" :maintenance="binaryBusy" @changed="taskChanged"/>
         <TunnelsView v-if="page === 'tunnels'" ref="tunnelsView" :snapshot="tunnelSnapshot" :accounts="accountProfiles" :remote-notice="remoteNotice" :tasks="tasks" :filters="tunnelFilters" :account-busy="accountBusy || binaryBusy" :usable="!!binary?.usable" :authorized="anyAccountAuthorized" :maintenance="binaryMaintenance" :can-refresh="accountProfiles.some(account => account.certificatePresent) && !!binary?.usable && !accountBusy && !binaryBusy" :defaults="config?.tunnelDefaults" :default-auto-start="config?.runtime.autoStartDefault" :runtime-mode="config?.runtime.mode" @filters-changed="Object.assign(tunnelFilters, $event)" @changed="taskChanged"/>
         <BackupsView v-if="page === 'backups'" :tasks="tasks" :maintenance="busy || (!!running.length && !backupBusy)" :can-restore="canRestoreBackup" @changed="taskChanged"/>
-        <LogsView v-if="page === 'logs'" :tasks="tasks" :refresh-key="refreshKey" @changed="taskChanged"/>
+        <LogsView v-if="page === 'logs'" :tasks="tasks" :refresh-key="refreshKey" :tunnel-events="tunnelEvents" @changed="taskChanged"/>
         <PanelUpdateView v-if="page === 'panel-update'" :checks="panelChecks" :current-version="status?.version || ''" :platform="binary?.platform || ''" :channel="config?.update.channel || 'auto'"/>
         <template v-if="page === 'cloudflared'">
           <section class="section"><div class="section-title"><h2>本地二进制</h2><span class="badge" :class="!binarySyncPending && binary?.usable ? 'succeeded' : 'interrupted'">{{ binarySyncPending ? '状态待同步' : binary?.usable ? '可运行' : binary?.installed ? '不可运行' : '未安装' }}</span></div><dl class="details"><div><dt>当前版本</dt><dd>{{ binary?.currentVersion || '未检测到' }}</dd></div><div><dt>平台</dt><dd>{{ binary?.platform }}</dd></div></dl><p v-if="binary?.error" class="error">{{ binary.error }}</p><p v-if="binarySyncPending" class="notice" role="status">{{ binarySyncError || '正在重新检测本地版本' }}</p></section>

@@ -56,6 +56,9 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	}
 	profileIdentities["legacy"] = legacyIdentity
 	for name, data := range normalized {
+		if strings.HasPrefix(name, "tunnels/") && strings.HasSuffix(name, "/history.json") && cfg.SchemaVersion < 55 {
+			return nil, backup.ErrInvalid
+		}
 		if strings.HasPrefix(name, "tunnels/") && strings.HasSuffix(name, "/state.json") {
 			var state tunnel.State
 			if json.Unmarshal(data, &state) != nil {
@@ -69,6 +72,9 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 				}
 			}
 			if advanced && cfg.SchemaVersion < 54 {
+				return nil, backup.ErrInvalid
+			}
+			if (state.ConfigSource == "cloudflare" || tunnel.RequiresMaintenanceSchema(tunnel.Routing{ConfigMode: state.ConfigMode, Ingress: state.Ingress, OriginRequest: state.OriginRequest})) && cfg.SchemaVersion < 55 {
 				return nil, backup.ErrInvalid
 			}
 		}

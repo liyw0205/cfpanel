@@ -106,7 +106,7 @@ func TestOriginSchemaWriteAndBackupProtection(t *testing.T) {
 	if err != nil || waitTask(t, a.Tasks, task.ID).State != "succeeded" {
 		t.Fatal("advanced write failed", err)
 	}
-	if a.Config().SchemaVersion != 54 {
+	if a.Config().SchemaVersion != 55 {
 		t.Fatal("old panel could silently drop advanced settings")
 	}
 	stateData, _ := a.Store.Read("tunnels/"+tunnelID+"/state.json", tunnel.RoutingLimit)

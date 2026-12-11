@@ -97,12 +97,13 @@ func AuthorizationURL(line string) string {
 }
 
 type RemoteTunnel struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	AccountID   string    `json:"accountProfileId,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
-	Connections int       `json:"connections"`
-	RemoteState string    `json:"remoteState"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	AccountID    string    `json:"accountProfileId,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
+	Connections  int       `json:"connections"`
+	RemoteState  string    `json:"remoteState"`
+	ConfigSource string    `json:"configSource,omitempty"`
 }
 type RemoteSnapshot struct {
 	Items           []RemoteTunnel `json:"items"`
@@ -231,11 +232,12 @@ func (a *Account) Status() AuthorizationStatus {
 }
 func parseRemote(data []byte) ([]RemoteTunnel, error) {
 	var raw []struct {
-		ID          string     `json:"id"`
-		Name        string     `json:"name"`
-		CreatedAt   time.Time  `json:"created_at"`
-		DeletedAt   *time.Time `json:"deleted_at"`
-		Connections []struct {
+		ConfigSource string     `json:"config_src"`
+		ID           string     `json:"id"`
+		Name         string     `json:"name"`
+		CreatedAt    time.Time  `json:"created_at"`
+		DeletedAt    *time.Time `json:"deleted_at"`
+		Connections  []struct {
 			PendingReconnect bool `json:"is_pending_reconnect"`
 		} `json:"connections"`
 	}
@@ -263,7 +265,7 @@ func parseRemote(data []byte) ([]RemoteTunnel, error) {
 		if connections > 0 {
 			state = "connected"
 		}
-		items = append(items, RemoteTunnel{ID: id, Name: t.Name, CreatedAt: t.CreatedAt, Connections: connections, RemoteState: state})
+		items = append(items, RemoteTunnel{ID: id, Name: t.Name, CreatedAt: t.CreatedAt, Connections: connections, RemoteState: state, ConfigSource: t.ConfigSource})
 	}
 	return items, nil
 }

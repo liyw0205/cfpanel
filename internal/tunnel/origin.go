@@ -14,6 +14,8 @@ type OriginRequest struct {
 	NoTLSVerify      *bool   `json:"noTLSVerify,omitempty"`
 	ConnectTimeout   string  `json:"connectTimeout,omitempty"`
 	TLSTimeout       string  `json:"tlsTimeout,omitempty"`
+	CAPEM            *string `json:"caPem,omitempty"`
+	CAPool           *string `json:"caPool,omitempty"`
 }
 
 func normalizeOrigin(o *OriginRequest, field string) (*OriginRequest, []RoutingIssue) {
@@ -22,6 +24,17 @@ func normalizeOrigin(o *OriginRequest, field string) (*OriginRequest, []RoutingI
 	}
 	n := *o
 	issues := []RoutingIssue{}
+	if o.CAPool != nil {
+		issues = append(issues, RoutingIssue{field + ".caPool", "invalid_origin_setting", "upload CA certificates instead of supplying a host path"})
+	}
+	if o.CAPEM != nil && *o.CAPEM != "" {
+		canonical, err := normalizeCA(*o.CAPEM)
+		if err != nil {
+			issues = append(issues, RoutingIssue{field + ".caPem", "invalid_origin_setting", "valid PEM certificates (at most 16 KiB) are required"})
+		} else {
+			n.CAPEM = &canonical
+		}
+	}
 	for key, value := range map[string]*string{"httpHostHeader": o.HTTPHostHeader, "originServerName": o.OriginServerName} {
 		if value == nil || *value == "" {
 			continue
@@ -57,7 +70,7 @@ func normalizeOrigin(o *OriginRequest, field string) (*OriginRequest, []RoutingI
 			*value = strconv.FormatInt(int64(d/time.Second), 10) + "s"
 		}
 	}
-	if n.HTTPHostHeader == nil && n.OriginServerName == nil && n.NoTLSVerify == nil && n.ConnectTimeout == "" && n.TLSTimeout == "" {
+	if n.HTTPHostHeader == nil && n.OriginServerName == nil && n.NoTLSVerify == nil && n.ConnectTimeout == "" && n.TLSTimeout == "" && n.CAPEM == nil {
 		return nil, issues
 	}
 	return &n, issues
@@ -69,6 +82,9 @@ func effectiveOrigin(defaults, override *OriginRequest) OriginRequest {
 		o = *defaults
 	}
 	if override != nil {
+		if override.CAPEM != nil {
+			o.CAPEM = override.CAPEM
+		}
 		if override.HTTPHostHeader != nil {
 			o.HTTPHostHeader = override.HTTPHostHeader
 		}
@@ -111,15 +127,16 @@ type simpleOriginFlags struct {
 	NoTLSVerify      *bool   `json:"no-tls-verify,omitempty"`
 	ConnectTimeout   string  `json:"proxy-connect-timeout,omitempty"`
 	TLSTimeout       string  `json:"proxy-tls-timeout,omitempty"`
+	CAPool           *string `json:"origin-ca-pool,omitempty"`
 }
 
 func simpleFlags(o *OriginRequest) simpleOriginFlags {
 	if o == nil {
 		return simpleOriginFlags{}
 	}
-	return simpleOriginFlags{o.HTTPHostHeader, o.OriginServerName, o.NoTLSVerify, o.ConnectTimeout, o.TLSTimeout}
+	return simpleOriginFlags{o.HTTPHostHeader, o.OriginServerName, o.NoTLSVerify, o.ConnectTimeout, o.TLSTimeout, o.CAPool}
 }
 
 func (f simpleOriginFlags) origin() *OriginRequest {
-	return &OriginRequest{f.HTTPHostHeader, f.OriginServerName, f.NoTLSVerify, f.ConnectTimeout, f.TLSTimeout}
+	return &OriginRequest{HTTPHostHeader: f.HTTPHostHeader, OriginServerName: f.OriginServerName, NoTLSVerify: f.NoTLSVerify, ConnectTimeout: f.ConnectTimeout, TLSTimeout: f.TLSTimeout, CAPool: f.CAPool}
 }

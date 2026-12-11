@@ -366,7 +366,7 @@ func resourceConflict(a, b string) bool {
 	}
 	usesTunnelCLI := func(kind string) bool {
 		switch kind {
-		case "tunnel.create", "tunnel.create.recover", "tunnel.configure", "tunnel.ingress.validate", "tunnel.ingress.import.preview", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh", "cloudflare.dns":
+		case "tunnel.create", "tunnel.create.recover", "tunnel.configure", "tunnel.history.rollback", "tunnel.archive.restore", "tunnel.token.import", "tunnel.ingress.validate", "tunnel.ingress.import.preview", "tunnel.delete", "tunnel.cleanup", "tunnel.dns", "tunnel.credentials", "tunnel.migrate", "cloudflare.login", "cloudflare.import", "cloudflare.clear", "cloudflare.refresh", "cloudflare.dns":
 			return true
 		}
 		return false
