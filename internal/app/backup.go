@@ -12,6 +12,7 @@ import (
 	"github.com/liyw0205/cfpanel/internal/cloudflareapi"
 	"github.com/liyw0205/cfpanel/internal/cloudflared"
 	"github.com/liyw0205/cfpanel/internal/config"
+	"github.com/liyw0205/cfpanel/internal/tunnel"
 )
 
 func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
@@ -55,6 +56,22 @@ func (a *App) ValidateBackup(data []byte) (map[string][]byte, error) {
 	}
 	profileIdentities["legacy"] = legacyIdentity
 	for name, data := range normalized {
+		if strings.HasPrefix(name, "tunnels/") && strings.HasSuffix(name, "/state.json") {
+			var state tunnel.State
+			if json.Unmarshal(data, &state) != nil {
+				return nil, backup.ErrInvalid
+			}
+			advanced := state.OriginRequest != nil
+			if state.Ingress != nil {
+				advanced = advanced || state.Ingress.Fallback.OriginRequest != nil
+				for _, rule := range state.Ingress.Rules {
+					advanced = advanced || rule.OriginRequest != nil
+				}
+			}
+			if advanced && cfg.SchemaVersion < 54 {
+				return nil, backup.ErrInvalid
+			}
+		}
 		if apps.IsQueueOperationPath(name) {
 			file, err := apps.ParseQueueOperationFile(name, data)
 			if err != nil || cfg.SchemaVersion < 39 || file.Schema >= 2 && cfg.SchemaVersion < 40 || file.AccountID != profileIdentities[file.ProfileID] {

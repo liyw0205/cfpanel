@@ -225,6 +225,8 @@ td .badge { margin-left: 0; }
 .ingress-rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ingress-import { border-top: 1px solid var(--line); padding-top: 12px; }
 .ingress-import .section-title { margin-bottom: 8px; }
+.origin-settings summary { cursor: pointer; padding-bottom: 12px; font-weight: 600; }
+.diagnostic-details dd { overflow-wrap: anywhere; }
 .log-tabs { margin-bottom: 16px; }
 .log-count { min-width: 24px; font-variant-numeric: tabular-nums; }
 .log-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 240px); gap: 16px; margin-bottom: 8px; }

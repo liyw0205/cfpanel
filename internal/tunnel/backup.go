@@ -165,10 +165,11 @@ func (m *Manager) NormalizeBackup(files map[string][]byte, runtimeMode string) (
 				return nil, err
 			}
 			state.ConfigMode, state.OriginURL, state.Ingress = routing.ConfigMode, routing.OriginURL, routing.Ingress
-			if err := ValidateInput(Input{Name: state.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, Protocol: state.Protocol}); err != nil {
+			state.OriginRequest = routing.OriginRequest
+			if err := ValidateInput(Input{Name: state.Name, OriginURL: routing.OriginURL, ConfigMode: routing.ConfigMode, Ingress: routing.Ingress, OriginRequest: routing.OriginRequest, Protocol: state.Protocol}); err != nil {
 				return nil, err
 			}
-		} else if state.OriginURL != "" || state.ConfigMode != "" || state.Ingress != nil || state.AutoStart || state.RuntimeMode != "" && state.RuntimeMode != "none" || files[root+"credentials.json"] != nil {
+		} else if state.OriginURL != "" || state.ConfigMode != "" || state.Ingress != nil || state.OriginRequest != nil || state.AutoStart || state.RuntimeMode != "" && state.RuntimeMode != "none" || files[root+"credentials.json"] != nil {
 			return nil, ErrInvalidInput
 		}
 		if len(state.DisplayName) > 128 || !safeDisplayName(state.DisplayName) || len(state.DNSRoutes) > 256 || len(state.DNSBindings) > 256 {

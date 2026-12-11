@@ -4,6 +4,16 @@ import { createTaskFeedbackTracker, isQuietTask, taskCategory, taskNames } from 
 
 const task = (state, kind = 'cloudflare.refresh', taskId = 'fixture', extra = {}) => ({ taskId, kind, state, ...extra });
 
+test('origin diagnostics are tunnel logs without repeated feedback', () => {
+  assert.equal(taskCategory('tunnel.diagnose'), 'tunnel');
+  assert.equal(taskNames['tunnel.diagnose'], '隧道连通诊断');
+  for (const state of ['queued', 'running', 'succeeded', 'failed', 'cancelled']) {
+    const item = task(state, 'tunnel.diagnose', `diagnose-${state}`);
+    assert.equal(isQuietTask(item), true);
+    assert.equal(createTaskFeedbackTracker().accept(item), undefined);
+  }
+});
+
 test('configuration snapshots report once in application logs without implying deployment', () => {
   const kind = 'apps.worker.history.save', tracker = createTaskFeedbackTracker();
   assert.equal(taskCategory(kind), 'applications');

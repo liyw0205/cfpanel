@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, Copy, Eraser, FileText, FileUp, Globe, Pencil, Play, Plus, RefreshCw, RotateCw, Save, Search, Square, Trash2, X } from '@lucide/vue'
+import { Activity, ArrowDown, ArrowUp, Copy, Eraser, FileText, FileUp, Globe, Pencil, Play, Plus, RefreshCw, RotateCw, Save, Search, Square, Trash2, X } from '@lucide/vue'
 import { ApiError, api } from '../api'
 import { copyText } from '../clipboard'
 import { notify } from '../feedback'
-import type { AccountProfile, Config, IngressConfig, IngressRule, RemoteSnapshot, Task, TunnelFilters, TunnelView } from '../types'
+import type { AccountProfile, Config, IngressConfig, IngressRule, OriginRequest, RemoteSnapshot, Task, TunnelDiagnostic, TunnelFilters, TunnelView } from '../types'
 import EditorDialog from './EditorDialog.vue'
 import { taskNames } from '../taskFeedback'
 import ErrorNotice from './ErrorNotice.vue'
+import OriginSettings from './OriginSettings.vue'
 import { presentError } from '../errors'
 
 const props = defineProps<{ snapshot?: RemoteSnapshot; accounts: AccountProfile[]; remoteNotice?: string; tasks: Task[]; filters: TunnelFilters; accountBusy: boolean; usable: boolean; authorized: boolean; maintenance: boolean; canRefresh: boolean; defaults?: Config['tunnelDefaults']; defaultAutoStart?: boolean; runtimeMode?: string }>()
@@ -21,12 +22,23 @@ const errorDetail = ref('')
 const selectedId = ref(''), createOpen = ref(false), mode = ref('config'), deleteName = ref('')
 const logs = ref<string[]>([]), logError = ref(''), following = ref(false), selectedFile = ref<File>(), ingressFile = ref<File>(), confirmAdopt = ref(false)
 const validationTaskId = ref(''), importTaskId = ref('')
+const diagnosticTaskId = ref(''), diagnosticRule = ref('')
+const diagnosticTask = computed(() => props.tasks.find(task => task.taskId === diagnosticTaskId.value && task.targetId === selectedId.value))
+const diagnostic = computed(() => diagnosticTask.value?.state === 'succeeded' ? diagnosticTask.value.result?.diagnostic as TunnelDiagnostic | undefined : undefined)
+const diagnosticLayers: Record<string, string> = { configuration: '本地配置', process: '本机进程', remote: '远端缓存', origin: '源站', dns: 'DNS 解析', tcp: 'TCP 连接', tls: 'TLS 握手', http: 'HTTP 响应' }
+const diagnosticStates: Record<string, string> = { passed: '通过', failed: '失败', warning: '注意', info: '状态', skipped: '跳过' }
 type RoutingMode = 'simple' | 'ingress'
 function newRule(): IngressRule { return { id: `rule-${Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')}`, hostname: '', path: '', service: 'http://localhost:80' } }
 function newIngress(): IngressConfig { return { rules: [newRule()], fallback: { service: 'http_status:404' } } }
-function cloneIngress(value?: IngressConfig): IngressConfig { return value ? { rules: value.rules.map(rule => ({ ...rule })), fallback: { ...value.fallback } } : newIngress() }
-const form = reactive({ accountId: 'legacy', name: '', originUrl: 'http://localhost:80', configMode: 'simple' as RoutingMode, ingress: newIngress(), protocol: 'auto', sampleUrl: '', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
-const edit = reactive({ revision: 1, originUrl: '', configMode: 'simple' as RoutingMode, ingress: newIngress(), protocol: 'auto', displayName: '', sampleUrl: '', confirmModeChange: false })
+function cloneIngress(value?: IngressConfig): IngressConfig { return value ? { rules: value.rules.map(rule => ({ ...rule, originRequest: rule.originRequest ? { ...rule.originRequest } : undefined })), fallback: { ...value.fallback, originRequest: value.fallback.originRequest ? { ...value.fallback.originRequest } : undefined } } : newIngress() }
+function cloneOrigin(value?: OriginRequest): OriginRequest { return { ...value } }
+function routingIngress(value: IngressConfig): IngressConfig {
+  const copy = cloneIngress(value)
+  if (copy.fallback.service.startsWith('http_status:')) delete copy.fallback.originRequest
+  return copy
+}
+const form = reactive({ accountId: 'legacy', name: '', originUrl: 'http://localhost:80', configMode: 'simple' as RoutingMode, ingress: newIngress(), originRequest: {} as OriginRequest, protocol: 'auto', sampleUrl: '', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
+const edit = reactive({ revision: 1, originUrl: '', configMode: 'simple' as RoutingMode, ingress: newIngress(), originRequest: {} as OriginRequest, protocol: 'auto', displayName: '', sampleUrl: '', confirmModeChange: false })
 const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false })
 const pendingAuto = ref<Record<string, { enabled: boolean; taskId?: string }>>({})
 const selected = computed(() => props.snapshot?.items.find(item => item.id === selectedId.value))
@@ -43,31 +55,31 @@ const validationMatch = computed(() => {
   return match && typeof match === 'object' ? match as { ruleId?: string } : undefined
 })
 const importTask = computed(() => props.tasks.find(task => task.taskId === importTaskId.value))
-const importedRouting = computed(() => importTask.value?.state === 'succeeded' ? importTask.value.result?.routing as { configMode: RoutingMode; originUrl?: string; ingress?: IngressConfig } | undefined : undefined)
+const importedRouting = computed(() => importTask.value?.state === 'succeeded' ? importTask.value.result?.routing as { configMode: RoutingMode; originUrl?: string; ingress?: IngressConfig; originRequest?: OriginRequest } | undefined : undefined)
 let logEvents: EventSource | undefined
 let logRequest = 0
 let requestKey = '', requestFingerprint = '', originalEdit = ''
 
-function draft(item: TunnelView) { return { revision: item.revision, originUrl: item.originUrl || '', configMode: item.configMode || 'simple' as RoutingMode, ingress: cloneIngress(item.ingress), protocol: item.protocol || 'auto', displayName: item.displayName || '', sampleUrl: '', confirmModeChange: false } }
+function draft(item: TunnelView) { return { revision: item.revision, originUrl: item.originUrl || '', configMode: item.configMode || 'simple' as RoutingMode, ingress: cloneIngress(item.ingress), originRequest: cloneOrigin(item.originRequest), protocol: item.protocol || 'auto', displayName: item.displayName || '', sampleUrl: '', confirmModeChange: false } }
 function reloadDraft() { if (selected.value) { Object.assign(edit, draft(selected.value)); originalEdit = JSON.stringify(edit) } }
 watch(selected, item => {
   if (!item) { selectedId.value = ''; stopFollowing(); return }
   const next = draft(item)
-  const sameValues = JSON.stringify([edit.originUrl, edit.configMode, edit.ingress, edit.protocol, edit.displayName]) === JSON.stringify([next.originUrl, next.configMode, next.ingress, next.protocol, next.displayName])
+  const sameValues = JSON.stringify([edit.originUrl, edit.configMode, edit.ingress, edit.originRequest, edit.protocol, edit.displayName]) === JSON.stringify([next.originUrl, next.configMode, next.ingress, next.originRequest, next.protocol, next.displayName])
   if (JSON.stringify(edit) === originalEdit || sameValues) reloadDraft()
 })
 watch(mode, value => { stopFollowing(); if (value === 'logs') loadLogs() }, { flush: 'sync' })
-watch(selectedId, () => { stopFollowing(); logs.value = []; logError.value = ''; validationTaskId.value = ''; importTaskId.value = '' }, { flush: 'sync' })
+watch(selectedId, () => { stopFollowing(); logs.value = []; logError.value = ''; validationTaskId.value = ''; importTaskId.value = ''; diagnosticTaskId.value = ''; diagnosticRule.value = '' }, { flush: 'sync' })
 watch(() => props.tasks, tasks => {
   for (const [id, pending] of Object.entries(pendingAuto.value)) {
     const task = tasks.find(t => t.taskId === pending.taskId)
     if (task && !['queued', 'running', 'waiting_user', 'cancelling'].includes(task.state)) delete pendingAuto.value[id]
   }
 })
-watch(() => JSON.stringify([form.name, form.configMode, form.originUrl, form.ingress, form.protocol, form.sampleUrl]), () => {
+watch(() => JSON.stringify([form.name, form.configMode, form.originUrl, form.ingress, form.originRequest, form.protocol, form.sampleUrl]), () => {
   if (validationTask.value?.targetId === 'tunnel:create:ingress') validationTaskId.value = ''
 })
-watch(() => JSON.stringify([edit.configMode, edit.ingress, edit.protocol, edit.sampleUrl]), () => { validationTaskId.value = '' })
+watch(() => JSON.stringify([edit.configMode, edit.ingress, edit.originRequest, edit.protocol, edit.sampleUrl]), () => { validationTaskId.value = '' })
 watch(() => edit.configMode, () => { edit.confirmModeChange = false })
 onUnmounted(stopFollowing)
 function blocked(item: TunnelView) { return busy.value || props.maintenance || !!pendingAuto.value[item.id] || activeTasks.value.some(t => t.targetId === item.id || t.kind === 'tunnel.create.recover') }
@@ -77,7 +89,7 @@ function openCreate() {
   if (busy.value || props.maintenance || props.accountBusy || !props.authorized || !props.usable) return
   const account = props.accounts.find(item => item.state === 'authorized')
   if (!account) return
-  Object.assign(form, { accountId: account.id, name: '', originUrl: props.defaults?.originUrl || 'http://localhost:80', configMode: 'simple', ingress: newIngress(), protocol: props.defaults?.protocol || 'auto', sampleUrl: '', autoStart: !!props.defaultAutoStart, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
+  Object.assign(form, { accountId: account.id, name: '', originUrl: props.defaults?.originUrl || 'http://localhost:80', configMode: 'simple', ingress: newIngress(), originRequest: {}, protocol: props.defaults?.protocol || 'auto', sampleUrl: '', autoStart: !!props.defaultAutoStart, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
   error.value = ''; errorDetail.value = ''; createOpen.value = true
 }
 defineExpose({ openCreate })
@@ -96,12 +108,12 @@ async function submit(path: string, method = 'POST', body?: unknown) {
   const file = body instanceof FormData ? body.get('file') : undefined
   const fingerprint = JSON.stringify([path, method, file instanceof File ? [file.name, file.size] : body])
   if (fingerprint !== requestFingerprint || !requestKey) { requestKey = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join(''); requestFingerprint = fingerprint }
-  try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; emit('changed', task, `${taskNames[task.kind] || '操作'}已提交`); return task }
+  try { const task = await api<Task>(path, method, body, requestKey); requestKey = ''; emit('changed', task, task.kind === 'tunnel.diagnose' ? undefined : `${taskNames[task.kind] || '操作'}已提交`); return task }
   catch (e) { error.value = presentError(e); errorDetail.value = e instanceof ApiError ? e.detail : ''; return undefined }
   finally { busy.value = false }
 }
 async function create() {
-  const body = { ...form, originUrl: form.configMode === 'simple' ? form.originUrl : '', ingress: form.configMode === 'ingress' ? form.ingress : undefined }
+  const body = { ...form, originUrl: form.configMode === 'simple' ? form.originUrl : '', ingress: form.configMode === 'ingress' ? routingIngress(form.ingress) : undefined }
   if (await submit('tunnels', 'POST', body)) { createOpen.value = false; form.name = ''; form.domain = '' }
 }
 async function refreshSelectedAccount() {
@@ -110,7 +122,7 @@ async function refreshSelectedAccount() {
 }
 async function save() {
   if (!selected.value) return
-  const payload = { revision: edit.revision, configMode: edit.configMode, originUrl: edit.configMode === 'simple' ? edit.originUrl : '', ingress: edit.configMode === 'ingress' ? edit.ingress : undefined, protocol: edit.protocol, displayName: edit.displayName, confirmModeChange: edit.confirmModeChange }
+  const payload = { revision: edit.revision, configMode: edit.configMode, originUrl: edit.configMode === 'simple' ? edit.originUrl : '', ingress: edit.configMode === 'ingress' ? routingIngress(edit.ingress) : undefined, originRequest: edit.originRequest, protocol: edit.protocol, displayName: edit.displayName, confirmModeChange: edit.confirmModeChange }
   await submit(`tunnels/${selected.value.id}`, 'PATCH', payload)
 }
 async function action(item: TunnelView, command: string) { await submit(`tunnels/${item.id}/${command}`, 'POST', { revision: item.revision }) }
@@ -125,7 +137,7 @@ function moveRule(target: { ingress: IngressConfig }, index: number, delta: numb
 async function validateIngress(isCreate = false) {
   const target = isCreate ? form : edit
   if (!isCreate && !selected.value) return
-  const body = { ...(isCreate ? {} : { revision: edit.revision }), configMode: target.configMode, ...(target.configMode === 'simple' ? { originUrl: target.originUrl } : { ingress: target.ingress }), protocol: target.protocol, sampleUrl: target.sampleUrl }
+  const body = { ...(isCreate ? {} : { revision: edit.revision }), configMode: target.configMode, ...(target.configMode === 'simple' ? { originUrl: target.originUrl } : { ingress: routingIngress(target.ingress) }), originRequest: target.originRequest, protocol: target.protocol, sampleUrl: target.sampleUrl }
   const path = isCreate ? 'tunnels/ingress/validate' : `tunnels/${selected.value?.id}/ingress/validate`
   const task = await submit(path, 'POST', body)
   if (task) validationTaskId.value = task.taskId
@@ -143,11 +155,18 @@ function applyIngressImport() {
   edit.configMode = importedRouting.value.configMode
   edit.originUrl = importedRouting.value.originUrl || ''
   edit.ingress = cloneIngress(importedRouting.value.ingress)
+  edit.originRequest = cloneOrigin(importedRouting.value.originRequest)
   const protocol = importTask.value?.result?.protocol
   if (typeof protocol === 'string') edit.protocol = protocol
   edit.confirmModeChange = false
   ingressFile.value = undefined
   importTaskId.value = ''
+}
+async function diagnose() {
+  if (!selected.value) return
+  diagnosticTaskId.value = ''
+  const task = await submit(`tunnels/${selected.value.id}/diagnose`, 'POST', { revision: selected.value.revision, ruleId: diagnosticRule.value })
+  if (task) diagnosticTaskId.value = task.taskId
 }
 function closeDetails() {
   if (selected.value && JSON.stringify(edit) !== originalEdit && !window.confirm('配置草稿尚未保存，确定关闭吗？')) return
@@ -221,17 +240,29 @@ function openDetails(item: TunnelView) { error.value = ''; errorDetail.value = '
   </div></section>
   <EditorDialog v-if="createOpen" title="创建隧道" wide :busy="busy" @close="createOpen = false">
     <form class="form-stack" @submit.prevent="create"><label>Cloudflare 账号<select v-model="form.accountId" required><option v-for="account in accounts" :key="account.id" :value="account.id" :disabled="account.state !== 'authorized'">{{ account.name }}{{ account.state === 'authorized' ? '' : '（未授权）' }}</option></select></label><label>远端名称<input v-model="form.name" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,62}" maxlength="63"/></label><label>路由模式<select v-model="form.configMode"><option value="simple">单源站</option><option value="ingress">多规则</option></select></label>
+      <OriginSettings v-model="form.originRequest"/>
       <label v-if="form.configMode === 'simple'">源站地址<input v-model="form.originUrl" type="url" required/></label>
-      <div v-else class="ingress-editor"><div class="section-title"><h3>匹配规则</h3><button type="button" @click="addRule(form)"><Plus :size="18"/>添加规则</button></div><div v-for="(rule, index) in form.ingress.rules" :key="rule.id" class="ingress-rule"><div class="ingress-rule-heading"><strong>规则 {{ index + 1 }}</strong><div class="row"><button type="button" class="icon-button quiet" title="上移" aria-label="上移" :disabled="index === 0" @click="moveRule(form, index, -1)"><ArrowUp :size="18"/></button><button type="button" class="icon-button quiet" title="下移" aria-label="下移" :disabled="index === form.ingress.rules.length - 1" @click="moveRule(form, index, 1)"><ArrowDown :size="18"/></button><button type="button" class="icon-button quiet" title="删除规则" aria-label="删除规则" @click="removeRule(form, index)"><X :size="18"/></button></div></div><div class="ingress-rule-grid"><label>Hostname<input v-model="rule.hostname" spellcheck="false" placeholder="app.example.com 或 *.example.com"/></label><label>Path 正则<input v-model="rule.path" spellcheck="false" placeholder="可选，例如 ^/api/.*"/></label></div><label>服务地址<input v-model="rule.service" type="url" required placeholder="http://localhost:8080"/></label></div><label>兜底服务<input v-model="form.ingress.fallback.service" required placeholder="http_status:404 或 HTTP(S) 地址"/></label><label>样例 URL<input v-model="form.sampleUrl" type="url" placeholder="https://app.example.com/api/health"/></label><p class="meta">规则按列表顺序匹配，兜底始终最后执行。</p></div>
+      <div v-else class="ingress-editor"><div class="section-title"><h3>匹配规则</h3><button type="button" @click="addRule(form)"><Plus :size="18"/>添加规则</button></div><div v-for="(rule, index) in form.ingress.rules" :key="rule.id" class="ingress-rule"><div class="ingress-rule-heading"><strong>规则 {{ index + 1 }}</strong><div class="row"><button type="button" class="icon-button quiet" title="上移" aria-label="上移" :disabled="index === 0" @click="moveRule(form, index, -1)"><ArrowUp :size="18"/></button><button type="button" class="icon-button quiet" title="下移" aria-label="下移" :disabled="index === form.ingress.rules.length - 1" @click="moveRule(form, index, 1)"><ArrowDown :size="18"/></button><button type="button" class="icon-button quiet" title="删除规则" aria-label="删除规则" @click="removeRule(form, index)"><X :size="18"/></button></div></div><div class="ingress-rule-grid"><label>Hostname<input v-model="rule.hostname" spellcheck="false" placeholder="app.example.com 或 *.example.com"/></label><label>Path 正则<input v-model="rule.path" spellcheck="false" placeholder="可选，例如 ^/api/.*"/></label></div><label>服务地址<input v-model="rule.service" type="url" required placeholder="http://localhost:8080"/></label><OriginSettings v-model="rule.originRequest" override/></div><label>兜底服务<input v-model="form.ingress.fallback.service" required placeholder="http_status:404 或 HTTP(S) 地址"/></label><OriginSettings v-if="!form.ingress.fallback.service.startsWith('http_status:')" v-model="form.ingress.fallback.originRequest" override/><label>样例 URL<input v-model="form.sampleUrl" type="url" placeholder="https://app.example.com/api/health"/></label><p class="meta">规则按列表顺序匹配，兜底始终最后执行。</p></div>
       <label>连接协议<select v-model="form.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label>DNS 域名<input v-model="form.domain" spellcheck="false" placeholder="可选"/></label><label class="check-label"><input v-model="form.startAfterCreate" type="checkbox"/>创建后启动</label><label class="check-label"><input v-model="form.autoStart" type="checkbox"/>{{ autoStartLabel() }}</label><p v-if="createAccount?.state !== 'authorized'" class="notice">请先在 Cloudflare 授权页完成此账号授权。</p><p v-if="error" class="error" role="alert">{{ error }}</p><div class="form-actions"><button v-if="form.configMode === 'ingress'" type="button" :disabled="busy || !form.name" @click="validateIngress(true)"><Pencil :size="18"/>验证规则</button><button class="primary" :disabled="busy || maintenance || accountBusy || createAccount?.state !== 'authorized'"><Plus :size="18"/>创建</button></div>
     </form>
     <p v-if="validationTask?.kind === 'tunnel.ingress.validate' && validationTask.targetId === 'tunnel:create:ingress'" class="notice">{{ validationTask.state === 'succeeded' ? '规则校验通过' : validationTask.state === 'running' || validationTask.state === 'queued' ? '正在校验规则' : validationTask.error || '' }}</p>
   </EditorDialog>
   <EditorDialog v-if="selected" :title="selected.displayName || selected.name" wide :busy="busy" @close="closeDetails">
     <dl class="details"><div><dt>UUID</dt><dd class="mono">{{ selected.id }}<button class="icon-button quiet" title="复制 UUID" aria-label="复制 UUID" @click="copy(selected.id)"><Copy :size="16"/></button></dd></div><div><dt>远端名称</dt><dd>{{ selected.name }}</dd></div><div><dt>Cloudflare 账号</dt><dd>{{ selectedAccount?.name || '账号资料不可用' }}</dd></div><div><dt>本机 / 远端</dt><dd>{{ selected.ownership === 'managed' ? labels[selected.localRuntimeState] : '未接管' }} / {{ remoteLabel(selected) }}</dd></div><div><dt>路由</dt><dd>{{ routingSummary(selected) }}</dd></div><div><dt>配置</dt><dd>{{ configLabels[selected.localConfigState] || selected.localConfigState }}</dd></div><div v-if="selected.lastError && (mode === 'logs' || ['failed', 'backoff', 'unknown'].includes(selected.localRuntimeState) || selected.localConfigState !== 'valid')"><dt>最近错误</dt><dd class="error">{{ selected.lastError }}</dd></div></dl>
-    <div class="tunnel-modes" role="tablist" aria-label="隧道详情"><button :class="{ selected: mode === 'config' }" title="配置" @click="mode = 'config'"><Pencil :size="18"/>配置</button><button :class="{ selected: mode === 'dns' }" title="DNS" @click="mode = 'dns'"><Globe :size="18"/>DNS</button><button :class="{ selected: mode === 'logs' }" title="日志" @click="mode = 'logs'"><FileText :size="18"/>日志</button><button :class="{ selected: mode === 'credentials' }" title="凭据" @click="mode = 'credentials'"><FileUp :size="18"/>凭据</button></div>
+    <div class="tunnel-modes" role="tablist" aria-label="隧道详情"><button :class="{ selected: mode === 'config' }" title="配置" @click="mode = 'config'"><Pencil :size="18"/>配置</button><button :class="{ selected: mode === 'dns' }" title="DNS" @click="mode = 'dns'"><Globe :size="18"/>DNS</button><button v-if="selected.ownership === 'managed'" :class="{ selected: mode === 'diagnostics' }" title="诊断" @click="mode = 'diagnostics'"><Activity :size="18"/>诊断</button><button :class="{ selected: mode === 'logs' }" title="日志" @click="mode = 'logs'"><FileText :size="18"/>日志</button><button :class="{ selected: mode === 'credentials' }" title="凭据" @click="mode = 'credentials'"><FileUp :size="18"/>凭据</button></div>
+    <div v-if="mode === 'diagnostics'" class="form-stack">
+      <div class="section-title"><h3>连通诊断</h3><button type="button" :disabled="selectedBusy" @click="diagnose"><Activity :size="18"/>开始诊断</button></div>
+      <label v-if="selected.configMode === 'ingress'">检测规则<select v-model="diagnosticRule"><option value="">兜底规则</option><option v-for="(rule, index) in selected.ingress?.rules" :key="rule.id" :value="rule.id">规则 {{ index + 1 }} · {{ rule.hostname || rule.path }}</option></select></label>
+      <p v-if="diagnosticTask && ['queued', 'running', 'cancelling'].includes(diagnosticTask.state)" class="notice" role="status">正在诊断</p>
+      <p v-else-if="diagnosticTask?.state === 'failed'" class="notice" role="status">诊断未完成，详情见日志</p>
+      <div v-if="diagnostic" class="form-stack" role="status">
+        <p class="meta">{{ new Date(diagnostic.checkedAt).toLocaleString() }} · 配置版本 {{ diagnostic.revision }}{{ diagnostic.revision !== selected.revision ? '（配置已变化，请重新诊断）' : '' }}</p>
+        <p v-if="diagnostic.origin" class="mono meta">{{ diagnostic.origin }}</p>
+        <dl class="details diagnostic-details"><div v-for="step in diagnostic.steps" :key="step.layer"><dt>{{ diagnosticLayers[step.layer] || step.layer }}</dt><dd><span class="badge" :class="step.state === 'failed' ? 'failed' : step.state === 'passed' ? 'succeeded' : 'interrupted'">{{ diagnosticStates[step.state] || step.state }}</span> {{ step.message }}<span v-if="step.durationMs" class="meta"> · {{ step.durationMs }} ms</span></dd></div></dl>
+      </div>
+    </div>
     <label v-if="mode === 'config' && selected.ownership === 'managed' && edit.configMode !== (selected.configMode || 'simple')" class="check-label"><input v-model="edit.confirmModeChange" type="checkbox"/>确认切换路由模式并按当前配置保存</label>
-    <form v-if="mode === 'config' && selected.ownership === 'managed'" class="form-stack" @submit.prevent="save"><label>显示名称<input v-model="edit.displayName" maxlength="128"/></label><label>路由模式<select v-model="edit.configMode"><option value="simple">单源站</option><option value="ingress">多规则</option></select></label><label v-if="edit.configMode === 'simple'">源站地址<input v-model="edit.originUrl" type="url" required/></label><div v-else class="ingress-editor"><div class="section-title"><h3>匹配规则</h3><button type="button" @click="addRule(edit)"><Plus :size="18"/>添加规则</button></div><div v-for="(rule, index) in edit.ingress.rules" :key="rule.id" class="ingress-rule"><div class="ingress-rule-heading"><strong>规则 {{ index + 1 }}</strong><div class="row"><button type="button" class="icon-button quiet" title="上移" aria-label="上移" :disabled="index === 0" @click="moveRule(edit, index, -1)"><ArrowUp :size="18"/></button><button type="button" class="icon-button quiet" title="下移" aria-label="下移" :disabled="index === edit.ingress.rules.length - 1" @click="moveRule(edit, index, 1)"><ArrowDown :size="18"/></button><button type="button" class="icon-button quiet" title="删除规则" aria-label="删除规则" @click="removeRule(edit, index)"><X :size="18"/></button></div></div><div class="ingress-rule-grid"><label>Hostname<input v-model="rule.hostname" spellcheck="false" placeholder="app.example.com 或 *.example.com"/></label><label>Path 正则<input v-model="rule.path" spellcheck="false" placeholder="可选，例如 ^/api/.*"/></label></div><label>服务地址<input v-model="rule.service" type="url" required placeholder="http://localhost:8080"/></label></div><label>兜底服务<input v-model="edit.ingress.fallback.service" required placeholder="http_status:404 或 HTTP(S) 地址"/></label><label>样例 URL<input v-model="edit.sampleUrl" type="url" placeholder="https://app.example.com/api/health"/></label><div class="form-actions"><button type="button" :disabled="selectedBusy || editConflict" @click="validateIngress()"><Pencil :size="18"/>验证规则</button></div><p v-if="validationTask?.targetId === selected.id && validationTask.kind === 'tunnel.ingress.validate'" :class="validationTask.state === 'failed' ? 'error' : 'notice'">{{ validationTask.state === 'succeeded' ? `规则校验通过${validationMatch ? ` · 命中 ${validationMatch.ruleId || '兜底规则'}` : ''}` : validationTask.state === 'running' || validationTask.state === 'queued' ? '正在校验规则' : validationTask.error || '' }}</p><div class="ingress-import"><div class="section-title"><h3>导入 YAML</h3><button type="button" :disabled="selectedBusy || editConflict || !ingressFile" @click="previewIngressImport"><FileUp :size="18"/>预览</button></div><input type="file" accept=".yml,.yaml,text/yaml,application/yaml" aria-label="选择 YAML 配置" :disabled="selectedBusy" @change="ingressFile = ($event.target as HTMLInputElement).files?.[0]; importTaskId = ''"/><p v-if="importTask?.targetId === selected.id" :class="importTask.state === 'failed' ? 'error' : 'notice'">{{ importTask.state === 'succeeded' ? `导入预览通过${importTask.result?.credentialsReplaced ? '，凭据路径会替换为面板路径' : ''}` : importTask.state === 'running' || importTask.state === 'queued' ? '正在解析并校验' : importTask.error || '' }}</p><div v-if="importedRouting && importTask?.targetId === selected.id" class="form-actions"><button type="button" @click="applyIngressImport"><FileUp :size="18"/>采用导入配置</button></div></div></div><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label class="check-label"><input type="checkbox" :checked="autoChecked(selected)" :disabled="selectedBusy" @change="autoStart(selected, $event)"/>{{ autoStartLabel(selected) }}</label><p v-if="editConflict" class="notice">配置版本已变化<button type="button" class="quiet" @click="reloadDraft">重新载入</button></p><p v-if="selected.restartRequired" class="notice">配置已保存，等待重启生效</p><div class="form-actions"><button :disabled="selectedBusy || editConflict || (edit.configMode !== (selected.configMode || 'simple') && !edit.confirmModeChange)"><Save :size="18"/>保存</button><button type="button" :disabled="selectedBusy || !usable || selected.localConfigState !== 'valid'" @click="action(selected, 'restart')"><RotateCw :size="18"/>重启</button></div></form>
+    <form v-if="mode === 'config' && selected.ownership === 'managed'" class="form-stack" @submit.prevent="save"><label>显示名称<input v-model="edit.displayName" maxlength="128"/></label><label>路由模式<select v-model="edit.configMode"><option value="simple">单源站</option><option value="ingress">多规则</option></select></label><OriginSettings v-model="edit.originRequest"/><label v-if="edit.configMode === 'simple'">源站地址<input v-model="edit.originUrl" type="url" required/></label><div v-else class="ingress-editor"><div class="section-title"><h3>匹配规则</h3><button type="button" @click="addRule(edit)"><Plus :size="18"/>添加规则</button></div><div v-for="(rule, index) in edit.ingress.rules" :key="rule.id" class="ingress-rule"><div class="ingress-rule-heading"><strong>规则 {{ index + 1 }}</strong><div class="row"><button type="button" class="icon-button quiet" title="上移" aria-label="上移" :disabled="index === 0" @click="moveRule(edit, index, -1)"><ArrowUp :size="18"/></button><button type="button" class="icon-button quiet" title="下移" aria-label="下移" :disabled="index === edit.ingress.rules.length - 1" @click="moveRule(edit, index, 1)"><ArrowDown :size="18"/></button><button type="button" class="icon-button quiet" title="删除规则" aria-label="删除规则" @click="removeRule(edit, index)"><X :size="18"/></button></div></div><div class="ingress-rule-grid"><label>Hostname<input v-model="rule.hostname" spellcheck="false" placeholder="app.example.com 或 *.example.com"/></label><label>Path 正则<input v-model="rule.path" spellcheck="false" placeholder="可选，例如 ^/api/.*"/></label></div><label>服务地址<input v-model="rule.service" type="url" required placeholder="http://localhost:8080"/></label><OriginSettings v-model="rule.originRequest" override/></div><label>兜底服务<input v-model="edit.ingress.fallback.service" required placeholder="http_status:404 或 HTTP(S) 地址"/></label><OriginSettings v-if="!edit.ingress.fallback.service.startsWith('http_status:')" v-model="edit.ingress.fallback.originRequest" override/><label>样例 URL<input v-model="edit.sampleUrl" type="url" placeholder="https://app.example.com/api/health"/></label><div class="form-actions"><button type="button" :disabled="selectedBusy || editConflict" @click="validateIngress()"><Pencil :size="18"/>验证规则</button></div><p v-if="validationTask?.targetId === selected.id && validationTask.kind === 'tunnel.ingress.validate'" :class="validationTask.state === 'failed' ? 'error' : 'notice'">{{ validationTask.state === 'succeeded' ? `规则校验通过${validationMatch ? ` · 命中 ${validationMatch.ruleId || '兜底规则'}` : ''}` : validationTask.state === 'running' || validationTask.state === 'queued' ? '正在校验规则' : validationTask.error || '' }}</p><div class="ingress-import"><div class="section-title"><h3>导入 YAML</h3><button type="button" :disabled="selectedBusy || editConflict || !ingressFile" @click="previewIngressImport"><FileUp :size="18"/>预览</button></div><input type="file" accept=".yml,.yaml,text/yaml,application/yaml" aria-label="选择 YAML 配置" :disabled="selectedBusy" @change="ingressFile = ($event.target as HTMLInputElement).files?.[0]; importTaskId = ''"/><p v-if="importTask?.targetId === selected.id" :class="importTask.state === 'failed' ? 'error' : 'notice'">{{ importTask.state === 'succeeded' ? `导入预览通过${importTask.result?.credentialsReplaced ? '，凭据路径会替换为面板路径' : ''}` : importTask.state === 'running' || importTask.state === 'queued' ? '正在解析并校验' : importTask.error || '' }}</p><div v-if="importedRouting && importTask?.targetId === selected.id" class="form-actions"><button type="button" @click="applyIngressImport"><FileUp :size="18"/>采用导入配置</button></div></div></div><label>连接协议<select v-model="edit.protocol"><option value="auto">自动</option><option value="quic">QUIC</option><option value="http2">HTTP/2</option></select></label><label class="check-label"><input type="checkbox" :checked="autoChecked(selected)" :disabled="selectedBusy" @change="autoStart(selected, $event)"/>{{ autoStartLabel(selected) }}</label><p v-if="editConflict" class="notice">配置版本已变化<button type="button" class="quiet" @click="reloadDraft">重新载入</button></p><p v-if="selected.restartRequired" class="notice">配置已保存，等待重启生效</p><div class="form-actions"><button :disabled="selectedBusy || editConflict || (edit.configMode !== (selected.configMode || 'simple') && !edit.confirmModeChange)"><Save :size="18"/>保存</button><button type="button" :disabled="selectedBusy || !usable || selected.localConfigState !== 'valid'" @click="action(selected, 'restart')"><RotateCw :size="18"/>重启</button></div></form>
     <p v-else-if="mode === 'config'" class="notice">缺少本机托管配置和凭据</p>
     <div v-if="mode === 'dns'" class="form-stack">
       <div class="section-title"><h3>已有域名</h3><button v-if="(selected.accountId || 'legacy') === 'legacy'" type="button" class="icon-button quiet" title="同步旧域名" :disabled="busy || accountBusy || selectedAccount?.state !== 'authorized'" @click="submit('tunnels/dns/refresh')"><RefreshCw :size="18"/></button></div>

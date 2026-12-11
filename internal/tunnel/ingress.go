@@ -22,14 +22,16 @@ const (
 )
 
 type IngressRule struct {
-	ID       string `json:"id"`
-	Hostname string `json:"hostname,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Service  string `json:"service"`
+	ID            string         `json:"id"`
+	Hostname      string         `json:"hostname,omitempty"`
+	Path          string         `json:"path,omitempty"`
+	Service       string         `json:"service"`
+	OriginRequest *OriginRequest `json:"originRequest,omitempty"`
 }
 
 type IngressService struct {
-	Service string `json:"service"`
+	Service       string         `json:"service"`
+	OriginRequest *OriginRequest `json:"originRequest,omitempty"`
 }
 
 type Ingress struct {
@@ -38,9 +40,10 @@ type Ingress struct {
 }
 
 type Routing struct {
-	ConfigMode string   `json:"configMode"`
-	OriginURL  string   `json:"originUrl,omitempty"`
-	Ingress    *Ingress `json:"ingress,omitempty"`
+	ConfigMode    string         `json:"configMode"`
+	OriginURL     string         `json:"originUrl,omitempty"`
+	Ingress       *Ingress       `json:"ingress,omitempty"`
+	OriginRequest *OriginRequest `json:"originRequest,omitempty"`
 }
 
 type RoutingIssue struct {
@@ -95,6 +98,9 @@ func normalizeRouting(r Routing) (Routing, error) {
 	r.ConfigMode = routingMode(r.ConfigMode)
 	issues := []RoutingIssue{}
 	issue := func(field, code, message string) { issues = append(issues, RoutingIssue{field, code, message}) }
+	var originIssues []RoutingIssue
+	r.OriginRequest, originIssues = normalizeOrigin(r.OriginRequest, "originRequest")
+	issues = append(issues, originIssues...)
 	switch r.ConfigMode {
 	case RoutingSimple:
 		if !config.ValidOrigin(r.OriginURL) {
@@ -143,9 +149,16 @@ func normalizeRouting(r Routing) (Routing, error) {
 			if !config.ValidOrigin(rule.Service) {
 				issue(field+".service", "invalid_service", "rule service must be HTTP(S) without credentials")
 			}
+			rule.OriginRequest, originIssues = normalizeOrigin(rule.OriginRequest, field+".originRequest")
+			issues = append(issues, originIssues...)
 		}
 		if !validFallbackService(r.Ingress.Fallback.Service) {
 			issue("ingress.fallback.service", "invalid_fallback", "fallback must be HTTP(S) or a valid fixed HTTP status")
+		}
+		r.Ingress.Fallback.OriginRequest, originIssues = normalizeOrigin(r.Ingress.Fallback.OriginRequest, "ingress.fallback.originRequest")
+		issues = append(issues, originIssues...)
+		if strings.HasPrefix(r.Ingress.Fallback.Service, "http_status:") && r.Ingress.Fallback.OriginRequest != nil {
+			issue("ingress.fallback.originRequest", "invalid_origin_setting", "a fixed HTTP status has no origin settings")
 		}
 	default:
 		issue("configMode", "invalid_mode", "unknown routing mode")
@@ -166,17 +179,20 @@ func normalizeRouting(r Routing) (Routing, error) {
 }
 
 type runtimeIngressRule struct {
-	Hostname string `json:"hostname,omitempty"`
-	Path     string `json:"path,omitempty"`
-	Service  string `json:"service"`
+	Hostname      string         `json:"hostname,omitempty"`
+	Path          string         `json:"path,omitempty"`
+	Service       string         `json:"service"`
+	OriginRequest *OriginRequest `json:"originRequest,omitempty"`
 }
 
 type runtimeConfiguration struct {
-	Tunnel      string               `json:"tunnel"`
-	Credentials string               `json:"credentials-file"`
-	URL         string               `json:"url,omitempty"`
-	Protocol    string               `json:"protocol"`
-	Ingress     []runtimeIngressRule `json:"ingress,omitempty"`
+	Tunnel        string               `json:"tunnel"`
+	Credentials   string               `json:"credentials-file"`
+	URL           string               `json:"url,omitempty"`
+	Protocol      string               `json:"protocol"`
+	Ingress       []runtimeIngressRule `json:"ingress,omitempty"`
+	OriginRequest *OriginRequest       `json:"originRequest,omitempty"`
+	simpleOriginFlags
 }
 
 func routingYAML(id, credentials, protocol string, r Routing) ([]byte, error) {
@@ -188,12 +204,16 @@ func routingYAML(id, credentials, protocol string, r Routing) ([]byte, error) {
 		return nil, err
 	}
 	c := runtimeConfiguration{Tunnel: id, Credentials: credentials, URL: r.OriginURL, Protocol: protocol}
+	if r.ConfigMode == RoutingSimple {
+		c.simpleOriginFlags = simpleFlags(r.OriginRequest)
+	}
 	if r.ConfigMode == RoutingIngress {
+		c.OriginRequest = r.OriginRequest
 		c.Ingress = make([]runtimeIngressRule, 0, len(r.Ingress.Rules)+1)
 		for _, rule := range r.Ingress.Rules {
-			c.Ingress = append(c.Ingress, runtimeIngressRule{rule.Hostname, rule.Path, rule.Service})
+			c.Ingress = append(c.Ingress, runtimeIngressRule{rule.Hostname, rule.Path, rule.Service, rule.OriginRequest})
 		}
-		c.Ingress = append(c.Ingress, runtimeIngressRule{Service: r.Ingress.Fallback.Service})
+		c.Ingress = append(c.Ingress, runtimeIngressRule{Service: r.Ingress.Fallback.Service, OriginRequest: r.Ingress.Fallback.OriginRequest})
 	}
 	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
@@ -218,20 +238,22 @@ func runtimeRouting(data []byte, id, credentials string) (Routing, string, error
 	if d.Decode(&struct{}{}) != io.EOF || c.Tunnel != id || c.Credentials != credentials {
 		return Routing{}, "", ErrInvalidInput
 	}
-	r := Routing{ConfigMode: RoutingSimple, OriginURL: c.URL}
+	r := Routing{ConfigMode: RoutingSimple, OriginURL: c.URL, OriginRequest: c.simpleOriginFlags.origin()}
 	if c.Ingress != nil {
 		if len(c.Ingress) == 0 {
 			return Routing{}, "", ErrInvalidInput
 		}
 		r.ConfigMode, r.Ingress = RoutingIngress, &Ingress{Rules: []IngressRule{}}
+		r.OriginRequest = c.OriginRequest
 		for i, rule := range c.Ingress[:len(c.Ingress)-1] {
-			r.Ingress.Rules = append(r.Ingress.Rules, IngressRule{fmt.Sprintf("rule-%d", i), rule.Hostname, rule.Path, rule.Service})
+			r.Ingress.Rules = append(r.Ingress.Rules, IngressRule{fmt.Sprintf("rule-%d", i), rule.Hostname, rule.Path, rule.Service, rule.OriginRequest})
 		}
 		last := c.Ingress[len(c.Ingress)-1]
 		if last.Hostname != "" || last.Path != "" {
 			return Routing{}, "", ErrInvalidInput
 		}
 		r.Ingress.Fallback.Service = last.Service
+		r.Ingress.Fallback.OriginRequest = last.OriginRequest
 	}
 	r, err := normalizeRouting(r)
 	if err != nil {

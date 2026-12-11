@@ -81,6 +81,7 @@ async function resumeCreation() {
 const states: Record<string, string> = { queued: '排队中', running: '进行中', waiting_user: '等待授权', succeeded: '已完成', failed: '失败', partial: '部分完成', cancelling: '取消中', cancelled: '已取消', interrupted: '已中断' }
 Object.assign(states, { rolled_back: '已回滚' })
 const phases: Record<string, string> = { queued: '排队', preparing: '准备', downloading: '下载', verifying: '校验', switching: '替换', authorizing: '发起授权', waiting_user: '等待浏览器授权', verifying_authorization: '验证授权', saving_authorization: '保存授权', clearing_local_authorization: '清除本机证书', reading_remote_tunnels: '读取远端隧道' }
+Object.assign(phases, { diagnosing_configuration: '检查本地配置', diagnosing_dns: '诊断源站 DNS', diagnosing_tcp: '诊断源站 TCP', diagnosing_tls: '诊断源站 TLS', diagnosing_http: '诊断源站 HTTP' })
 Object.assign(phases, { checking_worker_name: '检查 Worker 名称', uploading_worker: '上传 Worker 与配置', verifying_worker: '核验代码与配置', reading_worker_settings: '读取 Worker 配置', adopting_worker: '接管 Worker', releasing_worker_reference: '解除本机管理' })
 Object.assign(phases, { uploading_worker_assets: '上传 Worker 静态资源' })
 Object.assign(phases, { checking_source_build: '检查源码与执行器', building_source_container: '独立构建源码', validating_build_artifact: '校验构建产物' })

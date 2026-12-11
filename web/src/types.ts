@@ -22,10 +22,12 @@ export type DNSRecord = { id: string; type: string; name: string; content: strin
 export type DNSRecordPage = { items: DNSRecord[]; zoneId: string; zoneName: string; accountId: string; page: number; perPage: number; totalPages: number; totalCount: number; search?: string; type?: string; checkedAt: string; stale: boolean; cacheMiss?: boolean; truncated?: boolean }
 export type DNSPendingWrite = { id: string; operation: 'create' | 'update' | 'delete'; zoneId: string; recordId?: string; name: string; type: string; createdAt: string; state: 'needs_review' }
 export type RemoteTunnel = { id: string; accountId?: string; name: string; createdAt: string; connections: number; remoteState: string }
-export type IngressRule = { id: string; hostname?: string; path?: string; service: string }
-export type IngressConfig = { rules: IngressRule[]; fallback: { service: string } }
+export type OriginRequest = { httpHostHeader?: string; originServerName?: string; noTLSVerify?: boolean; connectTimeout?: string; tlsTimeout?: string }
+export type IngressRule = { id: string; hostname?: string; path?: string; service: string; originRequest?: OriginRequest }
+export type IngressConfig = { rules: IngressRule[]; fallback: { service: string; originRequest?: OriginRequest } }
+export type TunnelDiagnostic = { id: string; revision: number; ruleId?: string; checkedAt: string; origin?: string; reachable: boolean; steps: { layer: string; state: string; message: string; durationMs?: number; statusCode?: number }[] }
 export type TunnelView = RemoteTunnel & {
-  displayName?: string; originUrl: string; configMode?: 'simple' | 'ingress'; ingress?: IngressConfig
+  displayName?: string; originUrl: string; configMode?: 'simple' | 'ingress'; ingress?: IngressConfig; originRequest?: OriginRequest
   ingressRuleCount?: number; ingressHosts?: string[]; protocol: string; revision: number
   ownership: 'managed' | 'external' | 'remote_only'; localConfigState: string
   runtimeMode: string; localRuntimeState: string; autoStart: boolean

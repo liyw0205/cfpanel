@@ -125,7 +125,7 @@ func TestIngressImportNoLossOrFileAccess(t *testing.T) {
 	for _, test := range []string{
 		"ingress:\n  - hostname: app.example.com\n    service: http://localhost:80\n",
 		"ingress:\n  - service: http_status:404\n    originRequest: {noTLSVerify: true}\n",
-		"originRequest: {noTLSVerify: true}\nurl: http://localhost:80\n",
+		"originRequest: {caPool: /private/ca.pem}\nurl: http://localhost:80\n",
 		"url: http://localhost:80\nurl: http://localhost:81\n",
 		"ingress:\n  - service: http_status:404\n    service: http_status:403\n",
 		"url: http://localhost:80\n---\nurl: http://localhost:81\n",

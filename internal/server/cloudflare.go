@@ -690,16 +690,17 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	a := s.App
 	if r.URL.Path == "/api/tunnels/ingress/validate" && r.Method == "POST" {
 		var body struct {
-			ConfigMode string          `json:"configMode"`
-			OriginURL  string          `json:"originUrl"`
-			Ingress    *tunnel.Ingress `json:"ingress"`
-			Protocol   string          `json:"protocol"`
-			SampleURL  string          `json:"sampleUrl"`
+			ConfigMode    string                `json:"configMode"`
+			OriginURL     string                `json:"originUrl"`
+			OriginRequest *tunnel.OriginRequest `json:"originRequest"`
+			Ingress       *tunnel.Ingress       `json:"ingress"`
+			Protocol      string                `json:"protocol"`
+			SampleURL     string                `json:"sampleUrl"`
 		}
 		if !decode(w, r, &body) {
 			return
 		}
-		routing := tunnel.Routing{ConfigMode: body.ConfigMode, OriginURL: body.OriginURL, Ingress: body.Ingress}
+		routing := tunnel.Routing{ConfigMode: body.ConfigMode, OriginURL: body.OriginURL, Ingress: body.Ingress, OriginRequest: body.OriginRequest}
 		if routing.ConfigMode != tunnel.RoutingIngress {
 			fail(w, 400, "invalid_input", "ingress mode is required")
 			return
@@ -793,18 +794,36 @@ func (s *Server) tunnelsAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(parts) > 0 && cloudflared.ValidUUID(parts[0]) {
 		id := parts[0]
-		if len(parts) == 3 && parts[1] == "ingress" && parts[2] == "validate" && r.Method == "POST" {
+		if len(parts) == 2 && parts[1] == "diagnose" && r.Method == http.MethodPost {
 			var body struct {
-				Revision   int64           `json:"revision"`
-				ConfigMode string          `json:"configMode"`
-				Ingress    *tunnel.Ingress `json:"ingress"`
-				Protocol   string          `json:"protocol"`
-				SampleURL  string          `json:"sampleUrl"`
+				Revision int64  `json:"revision"`
+				RuleID   string `json:"ruleId"`
 			}
 			if !decode(w, r, &body) {
 				return
 			}
-			routing := tunnel.Routing{ConfigMode: body.ConfigMode, Ingress: body.Ingress}
+			if body.Revision < 1 || len(body.RuleID) > 64 {
+				errorResponse(w, tunnel.ErrInvalidInput)
+				return
+			}
+			s.startTask(w, r, "tunnel.diagnose", id, body, func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
+				return a.Tunnels.Diagnose(ctx, run, id, body.Revision, body.RuleID)
+			})
+			return
+		}
+		if len(parts) == 3 && parts[1] == "ingress" && parts[2] == "validate" && r.Method == "POST" {
+			var body struct {
+				Revision      int64                 `json:"revision"`
+				ConfigMode    string                `json:"configMode"`
+				OriginRequest *tunnel.OriginRequest `json:"originRequest"`
+				Ingress       *tunnel.Ingress       `json:"ingress"`
+				Protocol      string                `json:"protocol"`
+				SampleURL     string                `json:"sampleUrl"`
+			}
+			if !decode(w, r, &body) {
+				return
+			}
+			routing := tunnel.Routing{ConfigMode: body.ConfigMode, Ingress: body.Ingress, OriginRequest: body.OriginRequest}
 			if routing.ConfigMode != tunnel.RoutingIngress || body.Revision < 1 || !tunnel.ValidProtocol(body.Protocol) {
 				fail(w, 400, "invalid_input", "revision, ingress mode and protocol are required")
 				return

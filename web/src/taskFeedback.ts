@@ -17,6 +17,7 @@ export function taskCategory(kind: string): TaskCategory {
 }
 
 export const taskNames: Record<string, string> = {
+  'tunnel.diagnose': '隧道连通诊断',
   'apps.resources.d1.export': '导出 D1 数据库',
   'apps.resources.r2.write': '上传 R2 对象', 'apps.resources.r2.delete': '删除 R2 对象', 'apps.resources.r2.import': '导入 R2 对象', 'apps.resources.r2.resolve': '核验 R2 对象',
   'apps.resources.d1.execute': '执行 D1 SQL', 'apps.resources.d1.resolve': '核验 D1 SQL 结果',
@@ -101,7 +102,7 @@ const successMessages: Record<string, string> = {
 }
 type TaskFeedback = { message: string; kind: 'status' | 'alert' }
 export function isQuietTask(task: Task): boolean {
-  return !!task.automatic || ['cloudflare.zones.refresh', 'cloudflare.records.refresh', 'apps.worker.crons.refresh'].includes(task.kind)
+  return !!task.automatic || ['tunnel.diagnose', 'cloudflare.zones.refresh', 'cloudflare.records.refresh', 'apps.worker.crons.refresh'].includes(task.kind)
 }
 function terminalFeedback(task: Task): TaskFeedback | undefined {
   const name = taskNames[task.kind] || '操作'

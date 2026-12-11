@@ -68,7 +68,7 @@ func importIngressYAML(data []byte, id string) (IngressImport, error) {
 	}
 	for field := range fields {
 		switch field {
-		case "tunnel", "credentials-file", "protocol", "url", "ingress":
+		case "tunnel", "credentials-file", "protocol", "url", "ingress", "originRequest", "http-host-header", "origin-server-name", "no-tls-verify", "proxy-connect-timeout", "proxy-tls-timeout":
 		default:
 			return result, importIssue(field, "this configuration field is not supported")
 		}
@@ -100,23 +100,46 @@ func importIngressYAML(data []byte, id string) (IngressImport, error) {
 		return result, importIssue("url", "URL must be a string")
 	}
 	result.ConfigMode = RoutingSimple
+	result.OriginRequest, err = importOriginYAML(fields["originRequest"], "originRequest")
+	if err != nil {
+		return result, err
+	}
+	flagFields := map[string]*yaml.Node{}
+	for flag, key := range map[string]string{"http-host-header": "httpHostHeader", "origin-server-name": "originServerName", "no-tls-verify": "noTLSVerify", "proxy-connect-timeout": "connectTimeout", "proxy-tls-timeout": "tlsTimeout"} {
+		if node := fields[flag]; node != nil {
+			flagFields[key] = node
+		}
+	}
+	if len(flagFields) > 0 {
+		if fields["originRequest"] != nil || fields["ingress"] != nil {
+			return result, importIssue("originRequest", "single-origin flags cannot be mixed with ingress or originRequest")
+		}
+		result.OriginRequest, err = importOriginFields(flagFields, "originRequest")
+		if err != nil {
+			return result, err
+		}
+	}
 	if node := fields["ingress"]; node != nil {
 		if node.Kind != yaml.SequenceNode || len(node.Content) == 0 || len(node.Content) > MaxIngressRules {
 			return result, importIssue("ingress", "ingress must contain 1 to 64 rules including fallback")
 		}
 		result.ConfigMode, result.Ingress = RoutingIngress, &Ingress{Rules: []IngressRule{}}
-		for i, node := range node.Content {
+		for i, ruleNode := range node.Content {
 			prefix := fmt.Sprintf("ingress[%d]", i)
-			fields, err := ingressYAMLMap(node, prefix)
+			fields, err := ingressYAMLMap(ruleNode, prefix)
 			if err != nil {
 				return result, err
 			}
 			for field := range fields {
-				if field != "hostname" && field != "path" && field != "service" {
+				if field != "hostname" && field != "path" && field != "service" && field != "originRequest" {
 					return result, importIssue(prefix+"."+field, "this rule field is not supported")
 				}
 			}
 			rule := IngressRule{ID: fmt.Sprintf("rule-%d", i)}
+			rule.OriginRequest, err = importOriginYAML(fields["originRequest"], prefix+".originRequest")
+			if err != nil {
+				return result, err
+			}
 			for key, dst := range map[string]*string{"hostname": &rule.Hostname, "path": &rule.Path, "service": &rule.Service} {
 				*dst, err = yamlString(fields, key)
 				if err != nil {
@@ -128,6 +151,7 @@ func importIngressYAML(data []byte, id string) (IngressImport, error) {
 					return result, importIssue(prefix, "last rule must be an unconditional fallback")
 				}
 				result.Ingress.Fallback.Service = rule.Service
+				result.Ingress.Fallback.OriginRequest = rule.OriginRequest
 			} else {
 				result.Ingress.Rules = append(result.Ingress.Rules, rule)
 			}
@@ -135,4 +159,50 @@ func importIngressYAML(data []byte, id string) (IngressImport, error) {
 	}
 	result.Routing, err = normalizeRouting(result.Routing)
 	return result, err
+}
+
+func importOriginYAML(node *yaml.Node, prefix string) (*OriginRequest, error) {
+	if node == nil {
+		return nil, nil
+	}
+	fields, err := ingressYAMLMap(node, prefix)
+	if err != nil {
+		return nil, err
+	}
+	return importOriginFields(fields, prefix)
+}
+
+func importOriginFields(fields map[string]*yaml.Node, prefix string) (*OriginRequest, error) {
+	o := &OriginRequest{}
+	for key, node := range fields {
+		switch key {
+		case "httpHostHeader", "originServerName", "connectTimeout", "tlsTimeout":
+			if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+				return nil, importIssue(prefix+"."+key, "a string is required")
+			}
+			value := node.Value
+			switch key {
+			case "httpHostHeader":
+				o.HTTPHostHeader = &value
+			case "originServerName":
+				o.OriginServerName = &value
+			case "connectTimeout":
+				o.ConnectTimeout = value
+			case "tlsTimeout":
+				o.TLSTimeout = value
+			}
+		case "noTLSVerify":
+			if node.Kind != yaml.ScalarNode || node.Tag != "!!bool" {
+				return nil, importIssue(prefix+"."+key, "a boolean is required")
+			}
+			var value bool
+			if node.Decode(&value) != nil {
+				return nil, importIssue(prefix+"."+key, "a boolean is required")
+			}
+			o.NoTLSVerify = &value
+		default:
+			return nil, importIssue(prefix+"."+key, "this origin setting is not supported")
+		}
+	}
+	return o, nil
 }

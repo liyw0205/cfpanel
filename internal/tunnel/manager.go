@@ -29,19 +29,20 @@ var (
 )
 
 type Manager struct {
-	store         *store.Store
-	account       *cloudflared.Account
-	accounts      *cloudflared.AccountRegistry
-	binary        *cloudflared.Manager
-	runtime       *Runtime
-	systemd       *systemdDriver
-	config        func() config.Config
-	mu            sync.Mutex
-	uploadMu      sync.Mutex
-	locks         map[string]*sync.Mutex
-	maintenance   sync.RWMutex
-	drainInterval time.Duration
-	schemaUpgrade func() error
+	store               *store.Store
+	account             *cloudflared.Account
+	accounts            *cloudflared.AccountRegistry
+	binary              *cloudflared.Manager
+	runtime             *Runtime
+	systemd             *systemdDriver
+	config              func() config.Config
+	mu                  sync.Mutex
+	uploadMu            sync.Mutex
+	locks               map[string]*sync.Mutex
+	maintenance         sync.RWMutex
+	drainInterval       time.Duration
+	schemaUpgrade       func() error
+	originSchemaUpgrade func() error
 }
 
 func New(s *store.Store, account *cloudflared.Account, binary *cloudflared.Manager, cfg func() config.Config) (*Manager, error) {
@@ -134,7 +135,8 @@ func ValidateInput(in Input) error {
 		}
 	} else if in.OriginURL != "" || in.Ingress == nil {
 		return ErrInvalidInput
-	} else if _, err := normalizeRouting(Routing{ConfigMode: mode, Ingress: in.Ingress}); err != nil {
+	}
+	if _, err := normalizeRouting(Routing{ConfigMode: mode, OriginURL: in.OriginURL, Ingress: in.Ingress, OriginRequest: in.OriginRequest}); err != nil {
 		return err
 	}
 	if !validProtocol(in.Protocol) {
@@ -164,6 +166,7 @@ func (m *Manager) configYAML(id, origin, protocol string) []byte {
 }
 
 func (m *Manager) SetIngressSchemaUpgrade(upgrade func() error) { m.schemaUpgrade = upgrade }
+func (m *Manager) SetOriginSchemaUpgrade(upgrade func() error)  { m.originSchemaUpgrade = upgrade }
 
 func (m *Manager) HasIngressRouting() bool {
 	entries, err := os.ReadDir(m.store.Path("tunnels"))
@@ -328,7 +331,7 @@ func (m *Manager) credentialsMatchAccount(accountID, tunnelID string, data []byt
 }
 
 func stateRouting(st State) (Routing, error) {
-	routing := Routing{ConfigMode: routingMode(st.ConfigMode), OriginURL: st.OriginURL, Ingress: st.Ingress}
+	routing := Routing{ConfigMode: routingMode(st.ConfigMode), OriginURL: st.OriginURL, Ingress: st.Ingress, OriginRequest: st.OriginRequest}
 	return normalizeRouting(routing)
 }
 
@@ -528,10 +531,16 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if !m.binary.Status(ctx).Usable {
 		return nil, cloudflared.ErrUnavailable
 	}
-	routing := Routing{ConfigMode: routingMode(in.ConfigMode), OriginURL: in.OriginURL, Ingress: in.Ingress}
+	routing := Routing{ConfigMode: routingMode(in.ConfigMode), OriginURL: in.OriginURL, Ingress: in.Ingress, OriginRequest: in.OriginRequest}
 	routing, err := normalizeRouting(routing)
 	if err != nil {
 		return nil, err
+	}
+	in.OriginURL, in.Ingress, in.OriginRequest = routing.OriginURL, routing.Ingress, routing.OriginRequest
+	if hasOriginSettings(routing) && m.originSchemaUpgrade != nil {
+		if err := m.originSchemaUpgrade(); err != nil {
+			return nil, err
+		}
 	}
 	if routing.ConfigMode == RoutingIngress {
 		if err := run.Phase("validating_ingress", true); err != nil {
@@ -616,7 +625,7 @@ func (m *Manager) Create(ctx context.Context, run *tasks.Run, in Input) (map[str
 	if _, err := m.store.Mkdir(base); err != nil {
 		return partial(err)
 	}
-	state := State{ID: remote.ID, AccountID: in.AccountID, Name: remote.Name, OriginURL: in.OriginURL, ConfigMode: routing.ConfigMode, Ingress: in.Ingress, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
+	state := State{ID: remote.ID, AccountID: in.AccountID, Name: remote.Name, OriginURL: in.OriginURL, ConfigMode: routing.ConfigMode, Ingress: in.Ingress, OriginRequest: in.OriginRequest, Protocol: in.Protocol, Revision: 1, Ownership: "managed", ConfigState: "missing_credentials", RuntimeMode: m.config().Runtime.Mode, RuntimeState: "stopped", AutoStart: in.AutoStart, RemoteState: remote.RemoteState, Connections: remote.Connections, CreatedAt: remote.CreatedAt, UpdatedAt: time.Now().UTC()}
 	if err := writeState(m.store, state); err != nil {
 		return partial(err)
 	}
@@ -967,6 +976,10 @@ func (m *Manager) Patch(ctx context.Context, run *tasks.Run, id string, p Patch)
 	}
 	state.ConfigMode = targetMode
 	state.Ingress = p.Ingress
+	// Omission preserves advanced settings for older clients; an empty object resets them.
+	if p.OriginRequest != nil {
+		state.OriginRequest = p.OriginRequest
+	}
 	if targetMode == RoutingSimple {
 		state.Ingress = nil
 	}
@@ -985,6 +998,12 @@ func (m *Manager) Patch(ctx context.Context, run *tasks.Run, id string, p Patch)
 		return nil, ErrInvalidInput
 	}
 	state.ConfigMode, state.OriginURL, state.Ingress = routing.ConfigMode, routing.OriginURL, routing.Ingress
+	state.OriginRequest = routing.OriginRequest
+	if hasOriginSettings(routing) && m.originSchemaUpgrade != nil {
+		if err := m.originSchemaUpgrade(); err != nil {
+			return nil, err
+		}
+	}
 	if targetMode == RoutingIngress {
 		if err := run.Phase("validating_ingress", true); err != nil {
 			return nil, err

@@ -6,31 +6,32 @@ import (
 )
 
 type State struct {
-	ID                 string       `json:"id"`
-	AccountID          string       `json:"accountId,omitempty"`
-	Name               string       `json:"name"`
-	DisplayName        string       `json:"displayName,omitempty"`
-	OriginURL          string       `json:"originUrl"`
-	ConfigMode         string       `json:"configMode,omitempty"`
-	Ingress            *Ingress     `json:"ingress,omitempty"`
-	Protocol           string       `json:"protocol"`
-	Revision           int64        `json:"revision"`
-	Ownership          string       `json:"ownership"`
-	ConfigState        string       `json:"localConfigState"`
-	RuntimeMode        string       `json:"runtimeMode"`
-	RuntimeState       string       `json:"localRuntimeState"`
-	AutoStart          bool         `json:"autoStart"`
-	RemoteState        string       `json:"remoteState"`
-	Connections        int          `json:"connections"`
-	CredentialsPresent bool         `json:"credentialsPresent"`
-	RestartRequired    bool         `json:"restartRequired"`
-	IngressRuleCount   int          `json:"ingressRuleCount,omitempty"`
-	IngressHosts       []string     `json:"ingressHosts,omitempty"`
-	CreatedAt          time.Time    `json:"createdAt"`
-	UpdatedAt          time.Time    `json:"updatedAt"`
-	LastError          string       `json:"lastError,omitempty"`
-	DNSRoutes          []string     `json:"dnsRoutes,omitempty"`
-	DNSBindings        []DNSBinding `json:"dnsBindings,omitempty"`
+	ID                 string         `json:"id"`
+	AccountID          string         `json:"accountId,omitempty"`
+	Name               string         `json:"name"`
+	DisplayName        string         `json:"displayName,omitempty"`
+	OriginURL          string         `json:"originUrl"`
+	ConfigMode         string         `json:"configMode,omitempty"`
+	Ingress            *Ingress       `json:"ingress,omitempty"`
+	OriginRequest      *OriginRequest `json:"originRequest,omitempty"`
+	Protocol           string         `json:"protocol"`
+	Revision           int64          `json:"revision"`
+	Ownership          string         `json:"ownership"`
+	ConfigState        string         `json:"localConfigState"`
+	RuntimeMode        string         `json:"runtimeMode"`
+	RuntimeState       string         `json:"localRuntimeState"`
+	AutoStart          bool           `json:"autoStart"`
+	RemoteState        string         `json:"remoteState"`
+	Connections        int            `json:"connections"`
+	CredentialsPresent bool           `json:"credentialsPresent"`
+	RestartRequired    bool           `json:"restartRequired"`
+	IngressRuleCount   int            `json:"ingressRuleCount,omitempty"`
+	IngressHosts       []string       `json:"ingressHosts,omitempty"`
+	CreatedAt          time.Time      `json:"createdAt"`
+	UpdatedAt          time.Time      `json:"updatedAt"`
+	LastError          string         `json:"lastError,omitempty"`
+	DNSRoutes          []string       `json:"dnsRoutes,omitempty"`
+	DNSBindings        []DNSBinding   `json:"dnsBindings,omitempty"`
 }
 
 type DNSBinding struct {
@@ -47,27 +48,29 @@ type DNSBinding struct {
 }
 
 type Input struct {
-	AccountID           string   `json:"accountId,omitempty"`
-	Name                string   `json:"name"`
-	OriginURL           string   `json:"originUrl"`
-	ConfigMode          string   `json:"configMode,omitempty"`
-	Ingress             *Ingress `json:"ingress,omitempty"`
-	Protocol            string   `json:"protocol"`
-	AutoStart           bool     `json:"autoStart"`
-	StartAfterCreate    bool     `json:"startAfterCreate"`
-	Domain              string   `json:"domain"`
-	OverwriteDNS        bool     `json:"overwriteDNS"`
-	ConfirmOverwriteDNS bool     `json:"confirmOverwriteDNS"`
+	AccountID           string         `json:"accountId,omitempty"`
+	Name                string         `json:"name"`
+	OriginURL           string         `json:"originUrl"`
+	ConfigMode          string         `json:"configMode,omitempty"`
+	Ingress             *Ingress       `json:"ingress,omitempty"`
+	OriginRequest       *OriginRequest `json:"originRequest,omitempty"`
+	Protocol            string         `json:"protocol"`
+	AutoStart           bool           `json:"autoStart"`
+	StartAfterCreate    bool           `json:"startAfterCreate"`
+	Domain              string         `json:"domain"`
+	OverwriteDNS        bool           `json:"overwriteDNS"`
+	ConfirmOverwriteDNS bool           `json:"confirmOverwriteDNS"`
 }
 
 type Patch struct {
-	Revision          int64    `json:"revision"`
-	ConfigMode        string   `json:"configMode,omitempty"`
-	Ingress           *Ingress `json:"ingress,omitempty"`
-	ConfirmModeChange bool     `json:"confirmModeChange,omitempty"`
-	OriginURL         string   `json:"originUrl"`
-	Protocol          string   `json:"protocol"`
-	DisplayName       string   `json:"displayName"`
+	Revision          int64          `json:"revision"`
+	ConfigMode        string         `json:"configMode,omitempty"`
+	Ingress           *Ingress       `json:"ingress,omitempty"`
+	OriginRequest     *OriginRequest `json:"originRequest"`
+	ConfirmModeChange bool           `json:"confirmModeChange,omitempty"`
+	OriginURL         string         `json:"originUrl"`
+	Protocol          string         `json:"protocol"`
+	DisplayName       string         `json:"displayName"`
 }
 
 type View struct {
