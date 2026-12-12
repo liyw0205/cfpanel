@@ -87,6 +87,7 @@ export default async function tunnelMaintenanceCheck(browserPage, { baseURL = 'h
     await page.setViewportSize({ width: 1280, height: 900 })
     await dialog.getByRole('button', { name: '云端配置', exact: true }).click()
     await dialog.getByText('云端版本 1 · 远程管理', { exact: true }).waitFor()
+    await dialog.getByRole('button', { name: '手动', exact: true }).click()
     await dialog.getByLabel('服务地址', { exact: true }).fill('ssh://localhost:22')
     await dialog.getByRole('button', { name: '保存云端配置', exact: true }).click()
     await dialog.getByText('云端版本 2 · 远程管理', { exact: true }).waitFor()

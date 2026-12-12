@@ -228,9 +228,24 @@ td .badge { margin-left: 0; }
 .tunnel-modes button.selected { background: var(--accent-soft); border-color: #f3d0af; color: var(--accent-ink); }
 .ingress-editor { display: grid; gap: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
 .ingress-editor h3, .ingress-import h3 { margin: 0; font-size: 15px; }
-.ingress-rule { display: grid; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.ingress-rule { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .ingress-rule-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.ingress-rule-heading .row { gap: 2px; }
+.ingress-rule-heading { padding: 12px; cursor: pointer; list-style: none; }
+.ingress-rule-heading::-webkit-details-marker { display: none; }
+.ingress-rule-heading .row { gap: 2px; flex-wrap: nowrap; flex-shrink: 0; }
+.rule-summary { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.rule-fields { padding: 12px; border-top: 1px solid var(--line); }
+.ingress-fallback, .proxy-editor { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 16px; min-width: 0; }
+.matched-rule { border-color: var(--accent); }
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.segmented button { border: 0; border-radius: 0; box-shadow: none; }
+.segmented button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-ink); }
+.service-preview, .proxy-result, .access-command { overflow-wrap: anywhere; min-width: 0; }
+.proxy-result { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.access-command { display: flex; align-items: flex-start; gap: 8px; padding: 12px; background: var(--subtle); border: 1px solid var(--line); border-radius: 6px; }
+.access-command code { flex: 1; min-width: 0; }
+.access-command button { flex-shrink: 0; }
+.borderless { min-width: 0; margin: 0; padding: 0; border: 0; }
 .ingress-rule-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ingress-import { border-top: 1px solid var(--line); padding-top: 12px; }
 .ingress-import .section-title { margin-bottom: 8px; }
@@ -278,6 +293,8 @@ td .badge { margin-left: 0; }
   .form-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .download-choices { grid-template-columns: minmax(0, 1fr); }
   .ingress-rule-grid { grid-template-columns: minmax(0, 1fr); }
+  .ingress-rule-heading { align-items: flex-start; flex-wrap: wrap; }
+  .ingress-rule-heading .row { margin-left: auto; }
   .backup-row { flex-wrap: wrap; }
   .details > div { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
   .task-heading { gap: 8px; }

@@ -50,7 +50,7 @@ export default async function originSettingsCheck(browserPage, { baseURL = 'http
     await emit()
     check(await rule.getByLabel('HTTP Host 设置').inputValue() === 'default', 'SSE discarded draft')
     await dialog.getByRole('button', { name: '验证规则', exact: true }).click()
-    await dialog.getByText('规则校验通过 · 命中 api', { exact: true }).waitFor()
+    await dialog.getByText('规则校验通过 · 命中规则 1 ·', { exact: true }).waitFor()
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await emit()
     const saved = requests.find(r => r.method === 'PATCH')?.body

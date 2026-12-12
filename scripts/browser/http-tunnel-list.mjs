@@ -38,6 +38,7 @@ export default async function httpTunnelList(page, { assetURL = 'http://127.0.0.
     if (path === '/api/tunnels') return send({ items, checkedAt: now, stale: false });
     if (path === '/api/tasks') return send({ items: tasks });
     if (path === '/api/update/sources') return send({ items: [] });
+    if (path === '/api/panel-update') return send({ current: 'fixture', latest: 'fixture', available: false, installable: false, checkedAt: now, stale: false });
     throw new Error(`Unexpected read: ${path}`);
   });
   try {

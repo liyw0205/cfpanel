@@ -6,6 +6,8 @@ CFPanel 是自托管的 Cloudflare Tunnel Web 管理面板。可通过 Cloudflar
 
 隧道配置支持单源站和多规则 ingress，以及 HTTP Host、TLS SNI、证书校验和连接超时设置。详情浮窗可按需检测源站 DNS、TCP、TLS 和 HTTP 连通情况，结果也保存在日志中。
 
+多规则支持可视化服务与路径匹配、复制和排序，并保留手动字段及 YAML 导入。代理模式可快速转发现有 HTTP/SOCKS5 服务；详情提供客户端连接命令，不自动安装代理，也不支持 UDP。
+
 本机隧道支持最近 10 份配置历史、差异比较、回滚及独立 ZIP 导出与选择恢复。远程管理隧道可导入运行 Token 接管连接器，并读取和编辑 Cloudflare 云端 ingress；本机 ingress 还支持自定义 CA、TCP、SSH 和 Unix socket 源站。
 
 创建时可选择本机或云端管理。云端管理隧道也可单独调整本机显示名、连接协议和自启策略。详情提供连接器明细、本机请求与 QUIC 流量趋势；断连及恢复事件可在通知浮窗和日志中查看。
@@ -65,6 +67,7 @@ go build -o cfpanel ./cmd/cfpanel
 - [首次配置与面板认证](docs/usage.md#首次配置与登录)
 - [Cloudflare 证书授权](docs/usage.md#cloudflare-授权)
 - [隧道管理](docs/usage.md#隧道管理)
+- [HTTP/SOCKS5 代理模式](docs/usage.md#代理模式与客户端访问)
 - [配置备份](docs/usage.md#备份管理)
 - [cloudflared 与面板更新](docs/usage.md#下载与更新)
 - [运行数据与自启](docs/usage.md#运行与数据)
