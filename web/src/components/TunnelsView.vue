@@ -6,6 +6,7 @@ import { copyText } from '../clipboard'
 import { notify } from '../feedback'
 import type { AccountProfile, Config, IngressConfig, OriginRequest, RemoteSnapshot, Task, TunnelDiagnostic, TunnelFilters, TunnelView } from '../types'
 import { newIngressRule, cloneIngress as copyIngress } from '../ingressDraft.mjs'
+import { tunnelDraftKey } from '../tunnelDraft.mjs'
 import EditorDialog from './EditorDialog.vue'
 import { taskNames } from '../taskFeedback'
 import ErrorNotice from './ErrorNotice.vue'
@@ -67,6 +68,8 @@ const editRoute = computed({ get: () => edit.configMode === 'simple' ? 'simple' 
 const dns = reactive({ domain: '', overwrite: false, confirmOverwrite: false })
 const pendingAuto = ref<Record<string, { enabled: boolean; taskId?: string }>>({})
 const selected = computed(() => props.snapshot?.items.find(item => item.id === selectedId.value))
+const pendingEditSave = ref<{ id: string; taskId: string; revision: number; key: string }>()
+const editSaveTask = computed(() => props.tasks.find(task => task.taskId === pendingEditSave.value?.taskId && task.targetId === pendingEditSave.value?.id && task.kind === 'tunnel.configure'))
 const selectedAccount = computed(() => props.accounts.find(account => account.id === (selected.value?.accountId || 'legacy')))
 const activeTasks = computed(() => props.tasks.filter(t => ['queued', 'running', 'waiting_user', 'cancelling'].includes(t.state)))
 const visible = computed(() => (props.snapshot?.items || []).filter(item => (accountFilter.value === 'all' || (item.accountId || 'legacy') === accountFilter.value) && `${item.displayName || ''} ${item.name} ${item.id} ${item.dnsRoutes?.join(' ') || ''}`.toLowerCase().includes(query.value.toLowerCase()) && (filter.value === 'all' || item.remoteState === filter.value) && (localFilter.value === 'all' || (localFilter.value === 'unmanaged' ? item.ownership !== 'managed' : item.ownership === 'managed' && item.localRuntimeState === localFilter.value))))
@@ -87,15 +90,22 @@ let logRequest = 0
 let requestKey = '', requestFingerprint = '', originalEdit = '', originalCreate = ''
 
 function draft(item: TunnelView) { return { revision: item.revision, originUrl: item.originUrl || '', configMode: item.configMode || 'simple' as RoutingMode, ingress: cloneIngress(item.ingress), originRequest: cloneOrigin(item.originRequest), protocol: item.protocol || 'auto', displayName: item.displayName || '', sampleUrl: '', confirmModeChange: false } }
-function reloadDraft() { if (selected.value) { Object.assign(edit, draft(selected.value)); originalEdit = JSON.stringify(edit) } }
-watch(selected, item => {
+function reloadDraft() { if (selected.value) { Object.assign(edit, draft(selected.value)); originalEdit = tunnelDraftKey(edit) } }
+watch([selected, editSaveTask], ([item, task]) => {
   if (!item) { selectedId.value = ''; stopFollowing(); return }
-  const next = draft(item)
-  const sameValues = JSON.stringify([edit.originUrl, edit.configMode, edit.ingress, edit.originRequest, edit.protocol, edit.displayName]) === JSON.stringify([next.originUrl, next.configMode, next.ingress, next.originRequest, next.protocol, next.displayName])
-  if (JSON.stringify(edit) === originalEdit || sameValues) reloadDraft()
+  const pending = pendingEditSave.value
+  if (pending?.id === item.id) {
+    if (task?.state === 'succeeded' && task.result?.id === item.id && task.result.revision === item.revision && item.revision > pending.revision) {
+      if (tunnelDraftKey(edit) === pending.key) reloadDraft()
+      else { originalEdit = tunnelDraftKey(item); edit.revision = item.revision; edit.confirmModeChange = false }
+      pendingEditSave.value = undefined
+    } else if (task && !['queued', 'running', 'waiting_user', 'cancelling', 'succeeded'].includes(task.state)) pendingEditSave.value = undefined
+    return
+  }
+  if (tunnelDraftKey(edit) === originalEdit || tunnelDraftKey(edit) === tunnelDraftKey(item)) reloadDraft()
 })
 watch(mode, value => { stopFollowing(); if (value === 'logs') loadLogs() }, { flush: 'sync' })
-watch(selectedId, () => { stopFollowing(); logs.value = []; logError.value = ''; validationTaskId.value = ''; importTaskId.value = ''; diagnosticTaskId.value = ''; diagnosticRule.value = '' }, { flush: 'sync' })
+watch(selectedId, () => { pendingEditSave.value = undefined; stopFollowing(); logs.value = []; logError.value = ''; validationTaskId.value = ''; importTaskId.value = ''; diagnosticTaskId.value = ''; diagnosticRule.value = '' }, { flush: 'sync' })
 watch(() => props.tasks, tasks => {
   for (const [id, pending] of Object.entries(pendingAuto.value)) {
     const task = tasks.find(t => t.taskId === pending.taskId)
@@ -152,8 +162,12 @@ async function refreshSelectedAccount() {
 }
 async function save() {
   if (!selected.value || editProxy.value && !editProxyReady.value) return
+  const pending = { id: selected.value.id, taskId: '', revision: edit.revision, key: tunnelDraftKey(edit) }
   const payload = { revision: edit.revision, configMode: edit.configMode, originUrl: edit.configMode === 'simple' ? edit.originUrl : '', ingress: edit.configMode === 'ingress' ? routingIngress(edit.ingress) : undefined, originRequest: edit.originRequest, protocol: edit.protocol, displayName: edit.displayName, confirmModeChange: edit.confirmModeChange }
-  await submit(`tunnels/${selected.value.id}`, 'PATCH', payload)
+  pendingEditSave.value = pending
+  const submitted = pendingEditSave.value
+  const task = await submit(`tunnels/${pending.id}`, 'PATCH', payload)
+  if (selectedId.value === pending.id && pendingEditSave.value === submitted) pendingEditSave.value = task ? { ...pending, taskId: task.taskId } : undefined
 }
 async function action(item: TunnelView, command: string) { await submit(`tunnels/${item.id}/${command}`, 'POST', { revision: item.revision }) }
 async function validateIngress(isCreate = false) {
@@ -193,7 +207,7 @@ async function diagnose() {
   if (task) diagnosticTaskId.value = task.taskId
 }
 function closeDetails() {
-  if (selected.value && (JSON.stringify(edit) !== originalEdit || remotePane.value?.hasUnsaved() || editProxyPane.value?.hasUnsaved()) && !window.confirm('配置草稿尚未保存或应用，确定关闭吗？')) return
+  if (selected.value && (tunnelDraftKey(edit) !== originalEdit || remotePane.value?.hasUnsaved() || editProxyPane.value?.hasUnsaved()) && !window.confirm('配置草稿尚未保存或应用，确定关闭吗？')) return
   selectedId.value = ''
 }
 function closeCreate() {

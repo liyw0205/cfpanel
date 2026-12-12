@@ -205,7 +205,8 @@ func (d *systemdDriver) unitPath(id string) (string, error) {
 
 func (d *systemdDriver) invalidate(id string) {
 	d.mu.Lock()
-	delete(d.cache, id)
+	delete(d.cache, "user:"+id)
+	delete(d.cache, "system:"+id)
 	d.mu.Unlock()
 }
 
@@ -330,15 +331,16 @@ func (d *systemdDriver) Inspect(ctx context.Context, id string) (systemdInfo, er
 	if !validID(id) {
 		return systemdInfo{}, errors.New("invalid tunnel UUID")
 	}
+	key := d.config().Runtime.SystemdScope + ":" + id
 	d.mu.Lock()
-	if cached, ok := d.cache[id]; ok && time.Since(cached.at) < time.Second {
+	if cached, ok := d.cache[key]; ok && time.Since(cached.at) < time.Second {
 		d.mu.Unlock()
 		return cached.info, cached.err
 	}
 	d.mu.Unlock()
 	info, err := d.inspect(ctx, id)
 	d.mu.Lock()
-	d.cache[id] = systemdCacheEntry{info: info, err: err, at: time.Now()}
+	d.cache[key] = systemdCacheEntry{info: info, err: err, at: time.Now()}
 	d.mu.Unlock()
 	return info, err
 }
@@ -680,7 +682,8 @@ func (d *systemdDriver) LogsSince(ctx context.Context, id, raw string, limit int
 }
 
 func (d *systemdDriver) Remove(ctx context.Context, id string) error {
-	info, err := d.Inspect(ctx, id)
+	defer d.invalidate(id)
+	info, err := d.inspect(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -693,6 +696,9 @@ func (d *systemdDriver) Remove(ctx context.Context, id string) error {
 	if errors.Is(readErr, os.ErrNotExist) {
 		if info.Present {
 			return errors.New("managed systemd unit file is missing")
+		}
+		if _, err := d.command(ctx, "daemon-reload"); err != nil {
+			return errors.New("systemd reload failed after unit removal")
 		}
 		return nil
 	}
@@ -708,13 +714,11 @@ func (d *systemdDriver) Remove(ctx context.Context, id string) error {
 			return errors.New("systemd failed to stop the tunnel before removal")
 		}
 	}
-	if info.Enabled {
+	// disable also removes links created by systemctl link, even for non-enabled units.
+	if info.Present {
 		if _, err := d.command(ctx, "disable", unit); err != nil {
 			return errors.New("systemd failed to disable the tunnel before removal")
 		}
-	}
-	if _, err := d.command(ctx, "unlink", path); err != nil {
-		return errors.New("systemd failed to unlink the managed unit")
 	}
 	if err := d.store.Remove(unitRel); err != nil {
 		return err
@@ -722,6 +726,5 @@ func (d *systemdDriver) Remove(ctx context.Context, id string) error {
 	if _, err := d.command(ctx, "daemon-reload"); err != nil {
 		return errors.New("systemd reload failed after unit removal")
 	}
-	d.invalidate(id)
 	return nil
 }

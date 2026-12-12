@@ -150,14 +150,14 @@ func TestDeleteCleanupRetriesManagedUnitRemovalInOriginalScope(t *testing.T) {
 	input := defaultInput()
 	input.AutoStart = true
 	requireSuccess(t, createFixture(t, f, input))
-	driver.fail["unlink"] = os.ErrPermission
+	driver.fail["disable"] = os.ErrPermission
 	original := workTask(t, f, "tunnel.delete", func(ctx context.Context, run *tasks.Run) (map[string]any, error) {
 		return f.manager.Delete(ctx, run, testID, 1, "fixture")
 	})
 	if original.State != "partial" || original.Result["localSystemdScope"] != "user" || !DeleteCleanupAvailable(original) {
 		t.Fatalf("unit removal failure did not preserve cleanup evidence: %+v", original)
 	}
-	delete(driver.fail, "unlink")
+	delete(driver.fail, "disable")
 	cfg.Runtime.SystemdScope = "system"
 	if task := cleanupDeleteFixture(t, f, original); task.State != "failed" {
 		t.Fatalf("cleanup accepted a different systemd scope: %+v", task)

@@ -34,7 +34,7 @@ export default async function ingressProxyCheck(page, { assetURL = 'http://127.0
         else { cloud = clone(body.routing.ingress); version++; task.result = { remoteVerified: true } }
       }
       if (kind === 'tunnel.ingress.validate') task.result = { valid: true, match: { ruleId: body.ingress.rules[0]?.id, ruleIndex: 0, service: body.ingress.rules[0]?.service, fallback: !body.ingress.rules.length } }
-      if (kind === 'tunnel.configure') Object.assign(local, body, { revision: local.revision + 1 })
+      if (kind === 'tunnel.configure') { Object.assign(local, body, { revision: local.revision + 1 }); task.result = { id, revision: local.revision, restartRequired: false } }
       tasks.unshift(task)
       return send(task, 202)
     }

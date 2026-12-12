@@ -52,18 +52,16 @@ func (f *systemdFixture) run(_ context.Context, args ...string) ([]byte, error) 
 	case "is-system-running":
 		return []byte(f.status), nil
 	case "show":
-		if !f.linked {
+		if !f.linked && f.active == "inactive" {
 			return []byte("LoadState=not-found\n"), nil
 		}
-		fileState := "disabled"
+		fileState := "linked"
 		if f.enabled {
 			fileState = "enabled"
 		}
 		return []byte("LoadState=loaded\nActiveState=" + f.active + "\nSubState=" + f.active + "\nUnitFileState=" + fileState + "\nFragmentPath=" + f.fragmentPath + "\n"), nil
 	case "link":
 		f.linked, f.fragmentPath = true, verbArgs[len(verbArgs)-1]
-	case "unlink":
-		f.linked, f.enabled, f.active = false, false, "inactive"
 	case "start", "restart":
 		f.active = "active"
 	case "stop":
@@ -71,7 +69,7 @@ func (f *systemdFixture) run(_ context.Context, args ...string) ([]byte, error) 
 	case "enable":
 		f.enabled = true
 	case "disable":
-		f.enabled = false
+		f.linked, f.enabled = false, false
 	case "daemon-reload":
 	default:
 		return nil, errors.New("unexpected systemctl command: " + verb)
@@ -224,13 +222,86 @@ func TestSystemdLifecycleKeepsEnablePolicySeparateFromStop(t *testing.T) {
 	if _, err := os.Stat(d.store.Path(filepath.Join("systemd", "user", systemdUnitPrefix+testID+".service"))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unit file remains: %v", err)
 	}
-	if !hasSystemdCommand(f.commands, "stop") || !hasSystemdCommand(f.commands, "disable") || !hasSystemdCommand(f.commands, "unlink") {
+	if !hasSystemdCommand(f.commands, "stop") || !hasSystemdCommand(f.commands, "disable") || hasSystemdCommand(f.commands, "unlink") {
 		t.Fatalf("missing lifecycle commands: %#v", f.commands)
 	}
 	for _, args := range f.commands {
 		if len(args) > 0 && args[0] != "loginctl" && args[0] != "--user" {
 			t.Fatalf("user manager command omitted --user scope: %#v", args)
 		}
+	}
+}
+
+func TestSystemdRemoveUsesDisableForLinkedUnitsAndIsIdempotent(t *testing.T) {
+	for _, scope := range []string{"user", "system"} {
+		for _, mode := range []string{"linked", "enabled", "running", "unlinked"} {
+			t.Run(scope+"/"+mode, func(t *testing.T) {
+				d, f := newSystemdTestDriver(t)
+				cfg := d.config()
+				cfg.Runtime.SystemdScope = scope
+				d.config = func() config.Config { return cfg }
+				ctx := context.Background()
+				if err := d.ensureUnit(ctx, testID, d.store.Path("bin/cloudflared"), d.store.Path(filepath.Join("tunnels", testID, "runtime.yml")), d.store.Path("cloudflare/home")); err != nil {
+					t.Fatal(err)
+				}
+				f.enabled = mode == "enabled"
+				if mode == "running" {
+					f.active = "active"
+				}
+				if mode == "unlinked" {
+					f.linked = false
+				}
+				f.commands = nil
+				for attempt := 0; attempt < 2; attempt++ {
+					if err := d.Remove(ctx, testID); err != nil {
+						t.Fatalf("remove attempt %d: %v", attempt, err)
+					}
+				}
+				if f.linked || f.enabled || f.active != "inactive" || hasSystemdCommand(f.commands, "unlink") {
+					t.Fatalf("incorrect unit cleanup: %+v", f)
+				}
+				if mode != "unlinked" && !hasSystemdCommand(f.commands, "disable") {
+					t.Fatalf("linked unit was not disabled: %v", f.commands)
+				}
+				path, _ := d.unitPath(testID)
+				if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("managed unit file remains: %v", err)
+				}
+				for _, args := range f.commands {
+					if (args[0] == "--user") != (scope == "user") {
+						t.Fatalf("incorrect cleanup scope: %v", args)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSystemdRemovePreservesDisableErrorsAndRetriesReload(t *testing.T) {
+	d, f := newSystemdTestDriver(t)
+	ctx := context.Background()
+	if err := d.ensureUnit(ctx, testID, d.store.Path("bin/cloudflared"), d.store.Path(filepath.Join("tunnels", testID, "runtime.yml")), d.store.Path("cloudflare/home")); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := d.unitPath(testID)
+	f.fail["disable"] = os.ErrPermission
+	if err := d.Remove(ctx, testID); err == nil || !strings.Contains(err.Error(), "disable") {
+		t.Fatalf("disable permission error was ignored: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil || !f.linked {
+		t.Fatalf("failed disable deleted the managed unit: %v", err)
+	}
+	delete(f.fail, "disable")
+	f.fail["daemon-reload"] = os.ErrPermission
+	if err := d.Remove(ctx, testID); err == nil || !strings.Contains(err.Error(), "reload") {
+		t.Fatalf("reload failure was ignored: %v", err)
+	}
+	if err := d.Remove(ctx, testID); err == nil || !strings.Contains(err.Error(), "reload") {
+		t.Fatalf("retry ignored unresolved reload failure: %v", err)
+	}
+	delete(f.fail, "daemon-reload")
+	if err := d.Remove(ctx, testID); err != nil {
+		t.Fatalf("reload cleanup retry failed: %v", err)
 	}
 }
 
@@ -257,6 +328,12 @@ func TestSystemdRejectsUnmanagedAndIdentityMismatch(t *testing.T) {
 		if f.linked || hasSystemdCommand(f.commands, "link") {
 			t.Fatalf("unmanaged unit was linked: %#v", f.commands)
 		}
+		if err := d.Remove(context.Background(), testID); err == nil || !strings.Contains(err.Error(), "unmanaged") {
+			t.Fatalf("unmanaged local unit was removed: %v", err)
+		}
+		if hasSystemdCommand(f.commands, "disable") {
+			t.Fatalf("unmanaged local unit was disabled: %v", f.commands)
+		}
 	})
 
 	t.Run("foreign loaded unit", func(t *testing.T) {
@@ -272,6 +349,12 @@ func TestSystemdRejectsUnmanagedAndIdentityMismatch(t *testing.T) {
 		}
 		if f.active != "inactive" || hasSystemdCommand(f.commands, "start") {
 			t.Fatalf("foreign unit was affected: path=%s commands=%#v", unit, f.commands)
+		}
+		if err := d.Remove(context.Background(), testID); !errors.Is(err, errSystemdIdentityMismatch) {
+			t.Fatalf("foreign loaded unit was removed: %v", err)
+		}
+		if hasSystemdCommand(f.commands, "disable") {
+			t.Fatalf("foreign loaded unit was disabled: %v", f.commands)
 		}
 	})
 }
