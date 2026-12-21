@@ -1,8 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { tunnelDraftKey } from '../src/tunnelDraft.mjs'
+import { tunnelCreatePayload, tunnelDraftKey } from '../src/tunnelDraft.mjs'
 
 const ingress = { rules: [{ id: 'proxy', hostname: 'socks.example.com', path: '', service: 'tcp://127.0.0.1:10801', originRequest: {} }], fallback: { service: 'http_status:404' } }
+
+test('create payload excludes validation-only form fields', () => {
+  const body = tunnelCreatePayload({ accountId: 'acc', configSource: 'local', name: 'new', originUrl: 'http://localhost:80', configMode: 'simple', sampleUrl: 'https://app.example.com', autoStart: false, startAfterCreate: false, domain: '', overwriteDNS: false, confirmOverwriteDNS: false })
+  assert.equal('sampleUrl' in body, false)
+  assert.equal(body.originUrl, 'http://localhost:80')
+  assert.equal('ingress' in body, false)
+})
+
+test('create payload keeps ingress routing for ingress mode', () => {
+  const body = tunnelCreatePayload({ name: 'rules', configMode: 'ingress', ingress, originUrl: 'http://ignored', sampleUrl: 'https://socks.example.com' })
+  assert.deepEqual(body.ingress, ingress)
+  assert.equal(body.originUrl, '')
+  assert.equal('sampleUrl' in body, false)
+})
 
 test('proxy save comparison ignores old origin URL, revision and temporary form fields', () => {
   const edit = { configMode: 'ingress', originUrl: 'http://localhost:80', ingress, revision: 1, sampleUrl: 'https://socks.example.com', confirmModeChange: true }

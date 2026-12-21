@@ -1,2 +1,3 @@
 import type { IngressConfig, OriginRequest } from './types'
+export function tunnelCreatePayload(value: { accountId?: string; configSource?: string; name?: string; originUrl?: string; configMode?: string; ingress?: IngressConfig; originRequest?: OriginRequest; protocol?: string; autoStart?: boolean; startAfterCreate?: boolean; domain?: string; overwriteDNS?: boolean; confirmOverwriteDNS?: boolean }): Record<string, unknown>
 export function tunnelDraftKey(value: { configMode?: string; originUrl?: string; ingress?: IngressConfig; originRequest?: OriginRequest; protocol?: string; displayName?: string }): string

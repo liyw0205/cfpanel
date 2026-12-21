@@ -6,7 +6,7 @@ import { copyText } from '../clipboard'
 import { notify } from '../feedback'
 import type { AccountProfile, Config, IngressConfig, OriginRequest, RemoteSnapshot, Task, TunnelDiagnostic, TunnelFilters, TunnelView } from '../types'
 import { newIngressRule, cloneIngress as copyIngress } from '../ingressDraft.mjs'
-import { tunnelDraftKey } from '../tunnelDraft.mjs'
+import { tunnelCreatePayload, tunnelDraftKey } from '../tunnelDraft.mjs'
 import EditorDialog from './EditorDialog.vue'
 import { taskNames } from '../taskFeedback'
 import ErrorNotice from './ErrorNotice.vue'
@@ -153,7 +153,7 @@ async function submit(path: string, method = 'POST', body?: unknown) {
 }
 async function create() {
   if (createProxy.value && !createProxyReady.value) return
-  const body = { ...form, originUrl: form.configMode === 'simple' ? form.originUrl : '', ingress: form.configMode === 'ingress' ? routingIngress(form.ingress) : undefined }
+  const body = tunnelCreatePayload({ ...form, ingress: form.configMode === 'ingress' ? routingIngress(form.ingress) : undefined })
   if (await submit('tunnels', 'POST', body)) { createOpen.value = false; form.name = ''; form.domain = '' }
 }
 async function refreshSelectedAccount() {
